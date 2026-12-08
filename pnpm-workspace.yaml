@@ -5,3 +5,8 @@ allowBuilds:
   unrs-resolver: true
 overrides:
   proxy-addr: ^2.0.8
+# A test file references the `vite/client` types. vite is a dependency of
+# vitest, not of this package, so link it at the top of node_modules where the
+# type check in `next build` can find it.
+publicHoistPattern:
+  - vite
