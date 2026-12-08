@@ -252,9 +252,9 @@ describe('Colibri HTTP transport: limits at the socket', () => {
     // What looking up took is taken off what the request may take.
     const base = await serve(() => { /* never answers */ })
     from = Date.now()
-    const slow: Resolver = async () => { await sleep(40); return [{ address: '127.0.0.1', family: 4 }] }
+    const slow: Resolver = async () => { await sleep(60); return [{ address: '127.0.0.1', family: 4 }] }
     await expect(httpSend(`http://slow.test:${new URL(base).port}/x`, { method: 'GET', maxBytes: 10, timeoutMs: 80, allowLoopbackHttp: true, resolve: slow })).rejects.toThrow('the server did not answer in time')
-    expect(Date.now() - from).toBeLessThan(140)
+    expect(Date.now() - from).toBeLessThan(120)
   })
 
   it('says whether a failed request can have been sent: not when nothing listened, yes once a connection stood', async () => {
@@ -613,7 +613,7 @@ describe('Colibri HTTP transport: letting go', () => {
     release()
     expect((await third).ok).toBe(true)
     // A look-up that forget() cut short is not held against the account.
-    expect((await t.xrpc({ host: w.agent, method: 'GET', nsid: 'a.b', auth: none })).ok).toBe(true)
+    expect((await t.xrpc({ host: w.alice, method: 'GET', nsid: 'a.b', auth: none })).ok).toBe(true)
   })
 
   it('waits for an account look-up only as long as the request\'s own signal allows', async () => {

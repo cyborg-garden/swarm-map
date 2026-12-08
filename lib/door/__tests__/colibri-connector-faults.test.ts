@@ -1621,11 +1621,15 @@ describe('Colibri connector: fifth review', () => {
     b.fake.setRoles(b.org, b.alice, [STAFF_ROLE])
     await b.connector.pollNow()
     b.fake.setRoles(b.org, b.bob, [STAFF_ROLE])
-    b.fake.clearLog(b.org, b.fake.membersSpace(b.org))
+    // Root's member record is taken away, and then the log starts over: only the whole repo shows it is gone.
+    const members = b.fake.membersSpace(b.org)
+    const rootRecord = b.fake.records(b.org, members).find((r) => (r.value as { subject?: string }).subject === b.root)
+    b.fake.remove(b.org, members, rootRecord?.rkey ?? '', MEMBER)
+    b.fake.clearLog(b.org, members)
     for (let i = 0; i < 3; i++) await b.connector.pollNow()
-    b.fake.say(b.alice, b.room, 'a'); b.fake.say(b.bob, b.room, 'b'); b.fake.say(b.mallory, b.room, 'm')
+    b.fake.say(b.alice, b.room, 'a'); b.fake.say(b.bob, b.room, 'b'); b.fake.say(b.root, b.room, 'r')
     await b.connector.pollNow()
-    expect(Object.fromEntries(inbound(b).map((e) => [e.text, e.sender.roles]))).toMatchObject({ a: [STAFF_ROLE], b: [STAFF_ROLE] })
+    expect(Object.fromEntries(inbound(b).map((e) => [e.text, e.sender.roles]))).toEqual({ a: [STAFF_ROLE], b: [STAFF_ROLE], r: [] })
     expect(b.logs).toContain(WHOLE)
   })
 
@@ -1734,6 +1738,37 @@ describe('Colibri connector: fifth review', () => {
     // Never longer than two slots' worth of servers that do not answer, and soon no longer than its own server takes.
     expect(Math.max(...waits)).toBeLessThan(600)
     expect(Math.max(...waits.slice(3))).toBeLessThan(200)
+  })
+
+  it('[fair turns] writers that keep failing go after the others, and never hold both slow slots at once [r5 item 2]', async () => {
+    const bench = colibriBench()
+    const tar = new Set(people(bench, ['t0', 't1', 't2']))
+    const inner = bench.fake.transport()
+    const hanging = new Set<() => void>()
+    let most = 0
+    // Servers that answer only when the test lets them, and then with a failure.
+    const transport: ColibriTransport = { ...inner, xrpc: (req) => {
+      if (!(req.nsid === OPS && tar.has(String(req.params?.repo)))) return inner.xrpc(req)
+      return new Promise((_, reject) => { const fail = (): void => { hanging.delete(fail); reject(new Error('down')) }; hanging.add(fail); most = Math.max(most, hanging.size) })
+    } }
+    const b = await start({ bench, transport, requestTimeoutMs: 5000, readWaitMs: 10 })
+    for (const t of tar) b.fake.say(t, b.room, 'moves once')
+    const round = async (): Promise<void> => { await b.connector.pollNow(); await sleep(15); for (const fail of [...hanging]) fail(); await sleep(5) }
+    // Until each has failed three times in a row, they are read like anyone.
+    for (let i = 0; i < 6; i++) await round()
+    most = 0
+    for (let i = 0; i < 20; i++) await round()
+    expect(most).toBe(1)
+    // And with one read slot a time for the room, a writer in good standing is never kept waiting by them.
+    const tight = colibriBench()
+    const bad = people(tight, ['e0', 'e1'])
+    const good = people(tight, ['g0'])
+    const c = await start({ bench: tight, transport: endless(tight, new Set(bad), () => 4), pageSize: 4, maxOpsPerTick: 4 })
+    for (const w of bad) c.fake.say(w, c.room, 'moves once')
+    for (let i = 0; i < 8; i++) await c.connector.pollNow()
+    const heard: number[] = []
+    for (let i = 0; i < 20; i++) { c.fake.say(good[0], c.room, `good ${i}`); const before = texts(c).length; await c.connector.pollNow(); heard.push(texts(c).length - before) }
+    expect(heard).toEqual(Array.from({ length: 20 }, () => 1))
   })
 
   it('[fair turns] a writer whose server keeps failing is asked less and less often, and is heard again once it answers [r5 item 2]', async () => {
