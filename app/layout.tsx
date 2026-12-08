@@ -2,6 +2,7 @@ import type { Metadata } from 'next'
 import { Inter, JetBrains_Mono } from 'next/font/google'
 import { ThemeProvider } from 'next-themes'
 import { AuthGuard } from '@/components/auth/auth-guard'
+import { Toaster } from '@/components/ui/sonner'
 import './globals.css'
 
 const inter = Inter({
@@ -32,6 +33,8 @@ export default function RootLayout({
               wizard too, which runs before the dashboard layout mounts. */}
           <AuthGuard />
           {children}
+          {/* Every toast() in the app shows here. Without it they are silent. */}
+          <Toaster />
         </ThemeProvider>
       </body>
     </html>
