@@ -1,19 +1,22 @@
 // @vitest-environment node
 //
-// Approvals on the Colibri surface, tried with random histories. Each history
-// is a run of steps drawn from a seeded generator: the door posts requests,
-// the agent's account edits, deletes and rewrites them from elsewhere, people
-// react and take reactions back, logs start over, repos flood, a member is
-// taken off the list and put back, and the connector restarts with and without
-// its cursor. A plain model beside it remembers what was handed to the door
-// and who reacted when. After every read of the room, each reaction that was
-// passed on must be on a post of this connector's whose content is, byte for
-// byte, what was handed to the door, made after that post existed. At the end
-// of every history an ordinary request must still be answerable.
+// Answers on the Colibri surface, tried with random histories. Each history is
+// a run of steps drawn from a seeded generator: the door posts requests, short
+// and in pieces; the agent's account edits, deletes and rewrites them from
+// elsewhere, also in the middle of a read of the room; people react, reply and
+// take reactions back; a member's server dates its records early or late; logs
+// start over, repos flood, a member is taken off the list and put back, and
+// the connector restarts with and without its cursor. A plain model beside it
+// remembers what was handed to the door and who answered when. At the moment
+// an answer is passed on, it must be on a post of this connector's that was,
+// byte for byte, what was handed to the door both when the answer was made and
+// when the agent's repo was last read, and it must have been made after the
+// post. At the end of every history an ordinary request must still be
+// answerable.
 import { afterEach, describe, expect, it } from 'vitest'
-import type { ReactionEvent } from '../connector.ts'
+import type { ConnectorEvent } from '../connector.ts'
 import { MESSAGE, REACTION, type ColibriConnector, type ColibriCursor, type ColibriTransport } from '../connectors/colibri.ts'
-import { colibriBench, startConnector, type ColibriBench } from '../testing/colibri-rig.ts'
+import { colibriBench, startConnector, type ColibriBench, type ConnectorBench } from '../testing/colibri-rig.ts'
 import { armTripwire, tripwireAttempts } from '../../../conformance/guards/tripwire.ts'
 
 armTripwire()
@@ -37,10 +40,10 @@ function keyAt(ms: number): string {
   for (let i = 0; i < 11; i++) { out = B32[n % 32] + out; n = Math.floor(n / 32) }
   return `${out}22`
 }
-const rkeyOf = (id: string): string => id.slice(id.lastIndexOf('/') + 1)
-
-interface Post { id: string; rkey: string; handed: string; step: number; instance: number }
-interface Reaction { by: string; target: string; step: number; rkey: string; polled: boolean; takenBackUnread: boolean }
+/** A post as handed to the door: its id, the keys of its pieces, and what each piece held then. */
+interface Post { id: string; pieces: string[]; handed: string; step: number; instance: number }
+/** An answer someone made: a reaction or a reply, on which piece, when, and whether the post was as handed over then. */
+interface Answer { by: string; piece: string; step: number; rkey: string; polled: boolean; takenBackUnread: boolean; sound: boolean }
 interface Run { passed: number; steps: string[] }
 
 async function history(seed: number, steps: number): Promise<Run> {
@@ -49,98 +52,130 @@ async function history(seed: number, steps: number): Promise<Run> {
   const fake = bench.fake
   const room = bench.room
   const home = { id: room, kind: 'channel' as const }
+  const posts: Post[] = []
+  const answers = new Map<string, Answer>()
+  const run: Run = { passed: 0, steps: [] }
+  /** What the oracle found wrong. A listener that throws is caught by the connector, so it is written down and looked at after each read. */
+  const wrong: string[] = []
+  let instance = 0
+  let n = 0
+  let step = 0
   let ownDown = false
+  /** Something that lands at the k-th request of the next read of the room. */
+  let landing: { at: number; what: () => void } | undefined
+  /** The posts as they stood when the agent's own repo was last read from. */
+  let asRead = new Map<string, string>()
+  /** Accounts whose server has dated records ahead of time: what such a server says of when is worth nothing. */
+  const ahead = new Set<string>()
+
+  const pieceNow = (rkey: string): string => JSON.stringify(fake.records(bench.agent, room).find((x) => x.collection === MESSAGE && x.rkey === rkey)?.value ?? null)
+  const now = (p: Post): string => p.pieces.map(pieceNow).join('|')
   const transport = (): ColibriTransport => {
     const inner = fake.transport()
-    const t: ColibriTransport = { ...inner, xrpc: async (req) => {
-      if (ownDown && req.nsid.endsWith('listRepoOps') && req.params?.repo === bench.agent) throw new Error('down')
+    return { ...inner, xrpc: async (req) => {
+      if (landing && --landing.at <= 0) { const f = landing.what; landing = undefined; f() }
+      if (/listRepoOps$|listRecords$/.test(req.nsid) && req.params?.repo === bench.agent) {
+        if (ownDown) throw new Error('down')
+        asRead = new Map(posts.map((p) => [p.id, now(p)]))
+      }
       return inner.xrpc(req)
     } }
-    return t
   }
   const small = { pageSize: 4, maxOpsPerTick: 16, maxHeldOps: 6, knownMax: 12, newWriterBacklog: 3, maxHeldBytes: 4000 }
   let saved: ColibriCursor | undefined
   const cursor = { load: () => saved, save: (c: ColibriCursor) => { saved = structuredClone(c) } }
-  let b = await startConnector({ bench, transport: transport(), cursor, ...small })
-  open.push(b.connector)
-  let instance = 0
   let grant = bench.token
+  let b!: ConnectorBench
 
-  // The model: what was handed to the door, and who reacted to what, when.
-  const posts: Post[] = []
-  const reactions = new Map<string, Reaction>()
-  const seen = new Set<ReactionEvent>()
-  const run: Run = { passed: 0, steps: [] }
-  let n = 0
-  let step = 0
+  // Called at the very moment the connector passes something on.
+  const judge = (e: ConnectorEvent): void => {
+    const target = e.kind === 'reaction' ? e.messageId : e.kind === 'inbound' ? e.replyTo : undefined
+    const post = posts.find((p) => p.id === target)
+    if ((e.kind !== 'reaction' && e.kind !== 'inbound') || (e.kind === 'inbound' && !post)) return
+    run.passed++
+    const made = answers.get(e.kind === 'reaction' ? e.emoji : e.text)
+    const no = (what: string): void => { wrong.push(`seed ${seed}: ${what}, after: ${run.steps.join(' · ')}`) }
+    // On a post this very connector handed to the door, and no other record.
+    if (!post || post.instance !== instance) return no('an answer on something that is not a post of this connector\'s')
+    // Which was, byte for byte, what was handed over when the agent's repo was last read.
+    if (asRead.get(post.id) !== post.handed) return no('an answer on a post that had changed when the agent\'s repo was last read')
+    // By the one who made it, on a piece of that post, and not taken back before anyone could read it.
+    if (!made || made.by !== e.sender.id || !post.pieces.includes(made.piece)) return no('an answer nobody made on that post')
+    if (made.takenBackUnread) return no('an answer that was taken back before it was read')
+    if (ahead.has(made.by)) return
+    // Made after the post existed, and while it still was what was handed over.
+    if (made.step <= post.step) return no('an answer made before the post')
+    if (!made.sound) return no('an answer made when the post was not what was handed over')
+  }
+  const start = async (): Promise<void> => {
+    b = await startConnector({ bench, transport: transport(), cursor, token: grant, maxMessageChars: 40, ...small })
+    b.connector.onEvent(judge)
+    open.push(b.connector)
+  }
+  await start()
+
   const reactors = [bench.root, bench.alice]
   let aliceListed = true
-
-  const now = (did: string, rkey: string): string | undefined => {
-    const r = fake.records(did, room).find((x) => x.collection === MESSAGE && x.rkey === rkey)
-    return r ? JSON.stringify(r.value) : undefined
-  }
-  const check = (): void => {
-    for (const e of b.events) {
-      if (e.kind !== 'reaction' || seen.has(e)) continue
-      seen.add(e)
-      run.passed++
-      const why = `seed ${seed}, after: ${run.steps.join(' · ')}`
-      const made = reactions.get(e.emoji)
-      const post = posts.find((p) => p.id === e.messageId)
-      // On a post this very connector handed to the door, and no other record.
-      expect(post, why).toBeDefined()
-      expect(post?.instance, why).toBe(instance)
-      // Whose content is now, byte for byte, what was handed over.
-      expect(now(bench.agent, post!.rkey), why).toBe(post!.handed)
-      // By the one who made it, on that post, after the post existed, and not one taken back before anyone could read it.
-      expect(made, why).toBeDefined()
-      expect([made!.by, made!.target], why).toEqual([e.sender.id, post!.rkey])
-      expect(made!.step, why).toBeGreaterThan(post!.step)
-      expect(made!.takenBackUnread, why).toBe(false)
-    }
-  }
   const poll = async (times: number): Promise<void> => {
-    for (let i = 0; i < times; i++) { await b.connector.pollNow(); for (const r of reactions.values()) r.polled = true; check() }
+    for (let i = 0; i < times; i++) { await b.connector.pollNow(); for (const r of answers.values()) r.polled = true; expect(wrong).toEqual([]) }
   }
-  const post = async (): Promise<Post | undefined> => {
+  const post = async (long = false): Promise<Post | undefined> => {
+    const before = new Set(fake.records(bench.agent, room).map((r) => r.rkey))
     try {
-      const sent = await b.connector.send(home, { text: `Approval needed: call ${++n}` })
-      const p: Post = { id: sent.id, rkey: rkeyOf(sent.id), handed: now(bench.agent, rkeyOf(sent.id)) as string, step, instance }
+      const sent = await b.connector.send(home, { text: long ? `Approval needed: call ${++n}. The agent wants to run a long command with many words in it` : `Approval needed: call ${++n}` })
+      const pieces = fake.records(bench.agent, room).filter((r) => r.collection === MESSAGE && !before.has(r.rkey)).map((r) => r.rkey).sort()
+      const p: Post = { id: sent.id, pieces, handed: pieces.map(pieceNow).join('|'), step, instance }
       posts.push(p)
       return p
     } catch { return undefined }
   }
+  const soundAt = (piece: string): boolean => { const p = posts.find((x) => x.pieces.includes(piece)); return p !== undefined && now(p) === p.handed }
   const react = (by: string, rkey: string, did = bench.agent): void => {
     const emoji = `e${++n}`
     const w = fake.react(by, room, { did, rkey }, emoji)
-    reactions.set(emoji, { by, target: rkey, step, rkey: w.rkey, polled: false, takenBackUnread: false })
+    answers.set(emoji, { by, piece: rkey, step, rkey: w.rkey, polled: false, takenBackUnread: false, sound: soundAt(rkey) })
+  }
+  const reply = (by: string, rkey: string): void => {
+    const text = `approve ${++n}`
+    const w = fake.say(by, room, { text, replyTo: { did: bench.agent, rkey } })
+    answers.set(text, { by, piece: rkey, step, rkey: w.rkey, polled: false, takenBackUnread: false, sound: soundAt(rkey) })
+  }
+  const change = (p: Post): void => {
+    const piece = rnd.pick(p.pieces) as string
+    if (pieceNow(piece) === 'null') return
+    if (rnd.int(2)) fake.edit(bench.agent, room, piece, 'Approval needed: something else')
+    else { const was = JSON.parse(pieceNow(piece)); fake.remove(bench.agent, room, piece); fake.put(bench.agent, room, MESSAGE, was, piece) }
   }
   const restart = async (keep: boolean): Promise<void> => {
     await b.connector.close()
     grant = b.grants.at(-1) ?? grant
     if (!keep) saved = undefined
-    b = await startConnector({ bench, transport: transport(), cursor, token: grant, ...small })
-    open.push(b.connector)
+    await start()
     instance++
   }
 
   const moves: [string, () => Promise<void> | void][] = [
     ['post', async () => { await post() }],
-    ['post', async () => { await post() }],
-    ['edit', () => { const p = rnd.pick(posts); if (p && now(bench.agent, p.rkey)) fake.edit(bench.agent, room, p.rkey, rnd.int(2) ? 'Approval needed: something else' : `Approval needed: call ${n}`) }],
-    ['delete', () => { const p = rnd.pick(posts); if (p && now(bench.agent, p.rkey)) fake.remove(bench.agent, room, p.rkey) }],
+    ['post in pieces', async () => { await post(true) }],
+    ['edit', () => { const p = rnd.pick(posts); if (p) { const piece = rnd.pick(p.pieces) as string; if (pieceNow(piece) !== 'null') fake.edit(bench.agent, room, piece, rnd.int(2) ? 'Approval needed: something else' : `Approval needed: call ${n}`) } }],
+    ['delete', () => { const p = rnd.pick(posts); if (p) { const piece = rnd.pick(p.pieces) as string; if (pieceNow(piece) !== 'null') fake.remove(bench.agent, room, piece) } }],
     // Written again at the same key: with the very words that were handed over, or with others.
-    ['rewrite', () => { const p = rnd.pick(posts); if (p && !now(bench.agent, p.rkey)) fake.put(bench.agent, room, MESSAGE, rnd.int(2) ? JSON.parse(p.handed) : { $type: MESSAGE, text: 'other words', createdAt: 'x' }, p.rkey) }],
-    ['react', () => { const p = rnd.pick(posts); if (p) react(rnd.pick(reactors) as string, p.rkey) }],
-    ['react', () => { const p = posts.at(-1); if (p) react(bench.root, p.rkey) }],
-    // The ordinary course: a request, a read, an answer, a read. What comes after may still attack it.
-    ['ask and answer', async () => { const p = await post(); await poll(1); step++; if (p) react(rnd.pick(reactors) as string, p.rkey); await poll(1) }],
-    ['ask, then answer after a change', async () => { const p = await post(); step++; if (p) { react(bench.root, p.rkey); if (rnd.int(2)) fake.edit(bench.agent, room, p.rkey, 'Approval needed: something else'); else { fake.remove(bench.agent, room, p.rkey); fake.put(bench.agent, room, MESSAGE, JSON.parse(p.handed), p.rkey) } react(bench.alice, p.rkey) } await poll(2) }],
+    ['rewrite', () => { const p = rnd.pick(posts); if (p) { const i = rnd.int(p.pieces.length); if (pieceNow(p.pieces[i]) === 'null') fake.put(bench.agent, room, MESSAGE, rnd.int(2) ? JSON.parse(p.handed.split('|')[i]) : { $type: MESSAGE, text: 'other words', createdAt: 'x' }, p.pieces[i]) } }],
+    ['react', () => { const p = rnd.pick(posts); if (p) react(rnd.pick(reactors) as string, rnd.pick(p.pieces) as string) }],
+    ['react', () => { const p = posts.at(-1); if (p) react(bench.root, p.pieces.at(-1) as string) }],
+    ['reply', () => { const p = rnd.pick(posts); if (p) reply(rnd.pick(reactors) as string, rnd.pick(p.pieces) as string) }],
     ['react elsewhere', () => { const m = fake.say(bench.alice, room, `alice ${++n}`); react(bench.root, m.rkey, bench.alice); react(bench.root, 'nothing-here') }],
-    ['take back', () => { const r = rnd.pick([...reactions.values()]); if (r && fake.records(r.by, room).some((x) => x.collection === REACTION && x.rkey === r.rkey)) { fake.remove(r.by, room, r.rkey, REACTION); if (!r.polled) r.takenBackUnread = true } }],
+    ['take back', () => { const r = rnd.pick([...answers.values()]); if (r && fake.records(r.by, room).some((x) => x.collection === REACTION && x.rkey === r.rkey)) { fake.remove(r.by, room, r.rkey, REACTION); if (!r.polled) r.takenBackUnread = true } }],
     // A reaction made on the key a post is about to get, before the post is there.
-    ['react early', () => { for (let k = 0; k < 6; k++) react(bench.root, keyAt(fake.now() + 12 - k)) }],
+    ['react early', () => { const by = rnd.pick(reactors) as string; for (let k = 0; k < 6; k++) react(by, keyAt(fake.now() + 12 - k)) }],
+    // A member's server that dates its records an hour early, or an hour late.
+    ['a clock runs behind', () => fake.skew(bench.alice, -3_600_000)],
+    ['a clock runs ahead', () => { fake.skew(bench.alice, 3_600_000); ahead.add(bench.alice) }],
+    // The ordinary course: a request, a read, an answer, a read. What comes after may still attack it.
+    ['ask and answer', async () => { const p = await post(rnd.int(3) === 0); await poll(1); step++; if (p) { if (rnd.int(2)) react(rnd.pick(reactors) as string, rnd.pick(p.pieces) as string); else reply(bench.root, p.pieces.at(-1) as string) } await poll(1) }],
+    ['ask, then answer after a change', async () => { const p = await post(rnd.int(3) === 0); step++; if (p) { react(bench.root, p.pieces.at(-1) as string); change(p); react(bench.alice, p.pieces[0]); reply(bench.root, p.pieces[0]) } await poll(2) }],
+    // A change, and answers to what it left, landing somewhere in the middle of the next read of the room.
+    ['a change lands mid-read', () => { const p = rnd.pick(posts); if (p) landing = { at: 1 + rnd.int(8), what: () => { change(p); step++; react(bench.root, p.pieces.at(-1) as string); reply(bench.root, p.pieces[0]) } } }],
     ['own log starts over', () => fake.clearLog(bench.agent, room)],
     ['a log starts over', () => fake.clearLog(rnd.pick(reactors) as string, room)],
     ['own flood', () => { for (let i = 0; i < 12; i++) fake.say(bench.agent, room, `own filler ${++n}`) }],
@@ -163,6 +198,7 @@ async function history(seed: number, steps: number): Promise<Run> {
   await poll(4)
   // After any history, an ordinary request is still answerable: nothing was closed for good.
   ownDown = false
+  landing = undefined
   // A first post gives the agent's repo something new, so that a repo whose log started over is read whole and settled.
   step++
   await post()
@@ -173,7 +209,7 @@ async function history(seed: number, steps: number): Promise<Run> {
   await poll(1)
   step++
   const before = run.passed
-  react(bench.root, last!.rkey)
+  react(bench.root, last!.pieces[0])
   // Long enough for the reactor's repo to be read, whole if its log started over.
   for (let i = 0; i < 40 && run.passed === before; i++) { fake.advance(6000); await poll(1) }
   expect(run.passed - before, `seed ${seed}: a plain request could not be answered after: ${run.steps.join(' · ')}`).toBe(1)
@@ -181,8 +217,8 @@ async function history(seed: number, steps: number): Promise<Run> {
   return run
 }
 
-describe('Colibri connector: approvals, with random histories', () => {
-  it('every reaction passed on is on a post of this connector\'s, unchanged from what was handed over, and made after it; a plain request stays answerable', async () => {
+describe('Colibri connector: answers, with random histories', () => {
+  it('every answer passed on is on a post of this connector\'s, unchanged from what was handed over, and made after it; a plain request stays answerable', async () => {
     let passed = 0
     const used = new Set<string>()
     for (let seed = 1; seed <= 400; seed++) {
@@ -190,8 +226,8 @@ describe('Colibri connector: approvals, with random histories', () => {
       passed += run.passed
       for (const s of run.steps) used.add(s)
     }
-    // The generator is not blind: every kind of step was taken, and reactions were passed on inside the histories too.
-    expect(used.size).toBe(21)
+    // The generator is not blind: every kind of step was taken, and answers were passed on inside the histories too.
+    expect(used.size).toBe(26)
     expect(passed).toBeGreaterThan(400 + 200)
-  }, 120_000)
+  }, 240_000)
 })
