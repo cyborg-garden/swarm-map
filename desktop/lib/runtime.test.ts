@@ -5,7 +5,21 @@ import os from 'os'
 import path from 'path'
 import runtime from './runtime.cjs'
 
-const { augmentPath, bindHost, buildServerEnv, choosePort, connectHost, ensureOperatorToken, parseBridgeAddress, parseEnvFile, PortBusyError } = runtime
+const {
+  AlreadyRunningError,
+  BadPortError,
+  augmentPath,
+  bindHost,
+  buildServerEnv,
+  choosePort,
+  connectHost,
+  ensureOperatorToken,
+  parseBridgeAddress,
+  parseEnvFile,
+  PortBusyError,
+  readJson,
+  writeJson,
+} = runtime
 
 describe('augmentPath', () => {
   it('adds the macOS Docker install locations after the existing PATH', () => {
@@ -40,6 +54,31 @@ describe('parseEnvFile', () => {
   it('ignores lines without a valid name', () => {
     expect(parseEnvFile('=novalue\n1BAD=x\nnot a line\nGOOD=y')).toEqual({ GOOD: 'y' })
   })
+
+  it('reads a file copied from a checkout the way the checkout does', () => {
+    const text = [
+      '\uFEFFexport A=1',
+      'B=2 # trailing comment',
+      'C="x" # after a quote',
+      'D="line\\nbreak"',
+      "E='kept\\nliteral'",
+      'F="has # hash"',
+      'G=a#b',
+      'H="a # b" # c',
+      'I="unterminated',
+    ].join('\r\n')
+    expect(parseEnvFile(text)).toEqual({
+      A: '1',
+      B: '2',
+      C: 'x',
+      D: 'line\nbreak',
+      E: 'kept\\nliteral',
+      F: 'has # hash',
+      G: 'a#b',
+      H: 'a # b',
+      I: '"unterminated',
+    })
+  })
 })
 
 describe('ensureOperatorToken', () => {
@@ -67,10 +106,22 @@ describe('ensureOperatorToken', () => {
     expect(ensureOperatorToken(file, {})).toBe(first)
   })
 
-  it('replaces an empty token file', () => {
+  it('replaces an empty token file and makes it owner-only', () => {
     const file = path.join(dir, 'operator-token')
-    fs.writeFileSync(file, '\n')
+    fs.writeFileSync(file, '\n', { mode: 0o644 })
     expect(ensureOperatorToken(file, {})).toMatch(/^[0-9a-f]{64}$/)
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+    }
+  })
+
+  it('tightens a token file that already exists with loose permissions', () => {
+    const file = path.join(dir, 'operator-token')
+    fs.writeFileSync(file, 'restored-token\n', { mode: 0o644 })
+    expect(ensureOperatorToken(file, {})).toBe('restored-token')
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+    }
   })
 })
 
@@ -93,8 +144,37 @@ describe('choosePort', () => {
     expect(await choosePort({ pinned: '4000', saved: 3002, isFree: freeExcept() })).toBe(4000)
   })
 
-  it('ignores a pinned value that is not a port', async () => {
-    expect(await choosePort({ pinned: 'nope', saved: 3005, isFree: freeExcept() })).toBe(3005)
+  it('refuses a pinned value that is not a port instead of dropping it', async () => {
+    await expect(choosePort({ pinned: 'nope', saved: 3005, isFree: freeExcept() })).rejects.toBeInstanceOf(BadPortError)
+    await expect(choosePort({ pinned: '70000', isFree: freeExcept() })).rejects.toBeInstanceOf(BadPortError)
+  })
+
+  it('treats an empty pin as no pin', async () => {
+    expect(await choosePort({ pinned: ' ', saved: 3005, isFree: freeExcept() })).toBe(3005)
+  })
+
+  it('does not fall back to the saved port when the pinned one is busy', async () => {
+    await expect(choosePort({ pinned: '4000', saved: 3002, isFree: freeExcept(4000) })).rejects.toMatchObject({
+      name: 'PortBusyError',
+      port: 4000,
+    })
+  })
+
+  it('scans up to the last port of the first-run range and no further', async () => {
+    const busy = Array.from({ length: 10 }, (_, i) => 3002 + i)
+    expect(await choosePort({ isFree: freeExcept(...busy) })).toBe(3012)
+    await expect(choosePort({ isFree: freeExcept(...busy, 3012) })).rejects.toBeInstanceOf(PortBusyError)
+  })
+
+  it('stops a first run when the busy port is another Swarm Map', async () => {
+    await expect(
+      choosePort({ isFree: freeExcept(3002), isSwarmMap: async (p: number) => p === 3002 }),
+    ).rejects.toMatchObject({ name: 'AlreadyRunningError', port: 3002 })
+    expect(new AlreadyRunningError(1)).toBeInstanceOf(Error)
+  })
+
+  it('steps past a first-run port some other program holds', async () => {
+    expect(await choosePort({ isFree: freeExcept(3002), isSwarmMap: async () => false })).toBe(3003)
   })
 
   it('fails when the whole first-run range is taken', async () => {
@@ -150,7 +230,17 @@ describe('connectHost', () => {
 })
 
 describe('buildServerEnv', () => {
-  it('lets the env file override the inherited environment but not the shell-owned values', () => {
+  it('folds the Windows Path spellings into one, the env file first', () => {
+    const base = { baseEnv: { Path: 'C:\\Windows' }, platform: 'win32', home: 'C:\\Users\\op', port: 1, host: 'h', token: 't' }
+    const inherited = buildServerEnv({ ...base, fileEnv: {} })
+    expect(inherited.PATH).toBe('C:\\Windows')
+    expect(Object.keys(inherited).filter((k) => k.toUpperCase() === 'PATH')).toEqual(['PATH'])
+    const fromFile = buildServerEnv({ ...base, fileEnv: { path: 'D:\\Docker' } })
+    expect(fromFile.PATH).toBe('D:\\Docker')
+    expect(Object.keys(fromFile).filter((k) => k.toUpperCase() === 'PATH')).toEqual(['PATH'])
+  })
+
+  it('lets the env file override the inherited environment but not the port, address or mode', () => {
     const env = buildServerEnv({
       baseEnv: { PATH: '/usr/bin', HERMES_DIR: '/a', PORT: '9' },
       fileEnv: { HERMES_DIR: '/b', HSM_OPERATOR_TOKEN: 'from-file', NODE_ENV: 'development' },
@@ -166,5 +256,31 @@ describe('buildServerEnv', () => {
     expect(env.NODE_ENV).toBe('production')
     expect(env.HSM_OPERATOR_TOKEN).toBe('tok')
     expect(env.PATH?.split(':')).toContain('/usr/local/bin')
+  })
+})
+
+describe('readJson and writeJson', () => {
+  let dir: string
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-desktop-'))
+  })
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('round-trips an object and leaves no temporary file', () => {
+    const file = path.join(dir, 'nested', 'desktop.json')
+    writeJson(file, { port: 3004 })
+    expect(readJson(file)).toEqual({ port: 3004 })
+    expect(fs.readdirSync(path.dirname(file))).toEqual(['desktop.json'])
+  })
+
+  it('reads anything that is not an object as empty settings', () => {
+    const file = path.join(dir, 'desktop.json')
+    expect(readJson(file)).toEqual({})
+    for (const text of ['null', '[1]', '3', '{"port":', '']) {
+      fs.writeFileSync(file, text)
+      expect(readJson(file)).toEqual({})
+    }
   })
 })

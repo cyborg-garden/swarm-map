@@ -13,6 +13,8 @@ const net = require('net')
 const os = require('os')
 const path = require('path')
 const {
+  AlreadyRunningError,
+  BadPortError,
   PortBusyError,
   bindHost,
   buildServerEnv,
@@ -81,12 +83,31 @@ function isPortFree(host) {
   return async (port) => !(await answers(port)) && binds(port)
 }
 
+/**
+ * Whether the thing holding a port is a Swarm Map server: its public health
+ * route answers with the shape only that route has.
+ */
+function isSwarmMapOn(host) {
+  const base = `http://${connectHost(host)}`
+  return async (port) => {
+    try {
+      const res = await fetch(`${base}:${port}/api/health/docker`, { signal: AbortSignal.timeout(12_000) })
+      const body = await res.json()
+      return typeof body?.available === 'boolean'
+    } catch {
+      return false
+    }
+  }
+}
+
 /** The default Docker bridge's address on Linux, or null. */
 function dockerBridgeAddress(env) {
   if (process.platform !== 'linux') return null
   try {
+    // A desktop session's PATH often leaves out the sbin directories `ip` lives in.
+    const PATH = [env.PATH, '/usr/sbin', '/sbin', '/usr/bin', '/bin'].filter(Boolean).join(':')
     const out = execFileSync('ip', ['-4', '-o', 'addr', 'show', 'dev', 'docker0'], {
-      env,
+      env: { ...env, PATH },
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 3000,
     })
@@ -96,19 +117,47 @@ function dockerBridgeAddress(env) {
   }
 }
 
+/**
+ * The server log: one file plus one older generation, each capped near
+ * LOG_ROTATE_BYTES, checked at launch and as output arrives so an app left
+ * open for weeks cannot fill the disk.
+ */
 function openLog(userData) {
   const dir = path.join(userData, 'logs')
-  fs.mkdirSync(dir, { recursive: true })
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const file = path.join(dir, 'server.log')
-  try {
-    if (fs.statSync(file).size > LOG_ROTATE_BYTES) fs.renameSync(file, `${file}.1`)
-  } catch {
-    // No log yet.
+  let stream = null
+  let size = 0
+  const open = () => {
+    try {
+      size = fs.statSync(file).size
+    } catch {
+      size = 0 // No log yet.
+    }
+    if (size > LOG_ROTATE_BYTES) {
+      try {
+        fs.renameSync(file, `${file}.1`)
+      } catch {
+        // Still held open (Windows): keep appending and try again a cap later.
+      }
+      size = 0
+    }
+    stream = fs.createWriteStream(file, { flags: 'a', mode: 0o600 })
+    // A full disk or a vanished directory must not take the app down with it.
+    stream.on('error', () => {})
   }
-  const stream = fs.createWriteStream(file, { flags: 'a' })
-  // A full disk or a vanished directory must not take the app down with it.
-  stream.on('error', () => {})
-  return { file, stream }
+  open()
+  return {
+    file,
+    write(chunk) {
+      if (size > LOG_ROTATE_BYTES) {
+        stream.end()
+        open()
+      }
+      size += chunk.length
+      stream.write(chunk)
+    },
+  }
 }
 
 async function waitForServer(base, isAlive) {
@@ -208,7 +257,7 @@ function lockDown(origin) {
     }
   }
   const openOutside = (url) => {
-    if (/^https?:\/\//i.test(url) && !isOurs(url)) shell.openExternal(url)
+    if (/^https?:\/\//i.test(url) && !isOurs(url)) shell.openExternal(url).catch(() => {})
   }
   app.on('web-contents-created', (_event, contents) => {
     const guard = (event, url) => {
@@ -219,7 +268,7 @@ function lockDown(origin) {
     contents.on('will-navigate', guard)
     contents.on('will-redirect', guard)
     contents.setWindowOpenHandler(({ url }) => {
-      if (isOurs(url)) contents.loadURL(url)
+      if (isOurs(url)) contents.loadURL(url).catch(() => {})
       else openOutside(url)
       return { action: 'deny' }
     })
@@ -250,7 +299,23 @@ function createWindow(base) {
   mainWindow.on('closed', () => {
     mainWindow = null
   })
-  mainWindow.loadURL(base)
+  mainWindow.loadURL(base).catch((err) => {
+    // A navigation that replaces this load aborts it, which is not a failure.
+    if (err.code === 'ERR_ABORTED') return
+    fail('Swarm Map could not open its window', `${err.message}\n\nThe server is at ${base}.`)
+  })
+}
+
+/**
+ * The window must reach the server directly. Chromium skips a configured proxy
+ * for loopback only, and on Linux the server sits on the Docker bridge address:
+ * through a proxy the window would come up blank and hand the proxy its session
+ * cookie. When this session would send the dashboard's address to a proxy, it
+ * stops using one.
+ */
+async function reachDirectly(base) {
+  const route = await session.defaultSession.resolveProxy(base)
+  if (route.trim().toUpperCase() !== 'DIRECT') await session.defaultSession.setProxy({ mode: 'direct' })
 }
 
 function fail(title, detail) {
@@ -293,13 +358,35 @@ async function start() {
   const host = bindHost(process.platform, merged, dockerBridgeAddress(merged))
   let port
   try {
-    port = await choosePort({ pinned: merged.SWARM_MAP_DESKTOP_PORT, saved: settings.port, isFree: isPortFree(host) })
+    port = await choosePort({
+      // `PORT` counts only from the app's own env file, where it is a copied
+      // checkout setting; one inherited from the environment is somebody else's.
+      pinned: merged.SWARM_MAP_DESKTOP_PORT || fileEnv.PORT,
+      saved: settings.port,
+      isFree: isPortFree(host),
+      isSwarmMap: isSwarmMapOn(host),
+    })
   } catch (err) {
     if (err instanceof PortBusyError) {
       return fail(
         'Swarm Map cannot start',
-        `Port ${err.port} is already in use. Swarm Map keeps the same port between launches because ` +
-          `agents are configured to call back on it.\n\nIf another copy of Swarm Map is running, stop it and try again.`,
+        `Port ${err.port} is already in use, or this account may not listen on it. Swarm Map keeps the same ` +
+          `port between launches because agents are configured to call back on it.\n\n` +
+          `If another copy of Swarm Map is running, stop it and try again.`,
+      )
+    }
+    if (err instanceof AlreadyRunningError) {
+      return fail(
+        'Swarm Map is already running',
+        `Another Swarm Map answers on port ${err.port}. Two copies would both work on the same agents and data, ` +
+          `so this one will not start.\n\nTo use the desktop app instead, stop the other copy, then set ` +
+          `SWARM_MAP_DESKTOP_PORT=${err.port} so existing agents can still call back.`,
+      )
+    }
+    if (err instanceof BadPortError) {
+      return fail(
+        'Swarm Map cannot start',
+        `The configured port "${err.value}" is not a port number. Check SWARM_MAP_DESKTOP_PORT, or PORT in swarm-map.env.`,
       )
     }
     return fail('Swarm Map cannot start', err.message)
@@ -318,15 +405,15 @@ async function start() {
   })
 
   const log = openLog(userData)
-  log.stream.write(`\n--- ${new Date().toISOString()} starting on ${host}:${port} ---\n`)
+  log.write(`\n--- ${new Date().toISOString()} starting on ${host}:${port} ---\n`)
   serverProcess = utilityProcess.fork(entry, [], {
     cwd: dir,
     env,
     stdio: 'pipe',
     serviceName: 'Swarm Map Server',
   })
-  serverProcess.stdout?.on('data', (chunk) => log.stream.write(chunk))
-  serverProcess.stderr?.on('data', (chunk) => log.stream.write(chunk))
+  serverProcess.stdout?.on('data', (chunk) => log.write(chunk))
+  serverProcess.stderr?.on('data', (chunk) => log.write(chunk))
   serverProcess.once('exit', (code) => {
     serverProcess = null
     if (quitting) return
@@ -337,6 +424,7 @@ async function start() {
   lockDown(new URL(base).origin)
   try {
     await waitForServer(base, () => serverProcess !== null)
+    await reachDirectly(base)
     const cookie = await signIn(base, token)
     if (SMOKE) {
       await smoke(base, dir, cookie)

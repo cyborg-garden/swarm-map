@@ -42,24 +42,36 @@ function augmentPath(currentPath, platform, home) {
 }
 
 /**
- * Parse `KEY=value` lines. Comments and blank lines are skipped, one layer of
- * matching quotes is removed, and a line without a valid name is ignored.
+ * Parse `KEY=value` lines the way a checkout's `.env` is read, so a copied file
+ * means the same thing here. Blank lines and comments are skipped, a leading
+ * `export` is allowed, a quoted value loses its quotes (and a comment after the
+ * closing quote), `\n` inside double quotes is a newline, and an unquoted value
+ * ends at ` #`. A line without a valid name is ignored.
  *
  * @param {string} text
  * @returns {Record<string, string>}
  */
 function parseEnvFile(text) {
   const out = {}
-  for (const raw of String(text).split(/\r?\n/)) {
-    const line = raw.trim()
+  for (const raw of String(text).replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const line = raw.trim().replace(/^export\s+/, '')
     if (!line || line.startsWith('#')) continue
     const eq = line.indexOf('=')
     if (eq <= 0) continue
     const key = line.slice(0, eq).trim()
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue
     let value = line.slice(eq + 1).trim()
-    if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value[value.length - 1] === value[0]) {
-      value = value.slice(1, -1)
+    const quote = value[0]
+    if (quote === '"' || quote === "'") {
+      // The closing quote is the first one with nothing but a comment after it.
+      for (let end = value.indexOf(quote, 1); end > 0; end = value.indexOf(quote, end + 1)) {
+        if (!/^\s*(#.*)?$/.test(value.slice(end + 1))) continue
+        value = value.slice(1, end)
+        if (quote === '"') value = value.replace(/\\n/g, '\n')
+        break
+      }
+    } else {
+      value = value.replace(/\s+#.*$/, '')
     }
     out[key] = value
   }
@@ -82,11 +94,21 @@ function parseEnvFile(text) {
 function ensureOperatorToken(tokenFile, env = {}) {
   const fromEnv = (env[OPERATOR_TOKEN_ENV] || '').trim()
   if (fromEnv) return fromEnv
+  let existing = ''
   try {
-    const existing = fs.readFileSync(tokenFile, 'utf8').trim()
-    if (existing) return existing
+    existing = fs.readFileSync(tokenFile, 'utf8').trim()
   } catch {
     // No token file yet: fall through and create one.
+  }
+  if (existing) {
+    // The file is the operator's secret however it got here: a restored backup
+    // or a hand-made file is tightened to owner-only as well.
+    try {
+      fs.chmodSync(tokenFile, 0o600)
+    } catch {
+      // Not ours to change (or a filesystem without modes): still usable.
+    }
+    return existing
   }
   const token = crypto.randomBytes(32).toString('hex')
   fs.mkdirSync(path.dirname(tokenFile), { recursive: true })
@@ -104,6 +126,24 @@ class PortBusyError extends Error {
   }
 }
 
+/** Another Swarm Map already serves this machine: starting a second one would run two servers over the same data. */
+class AlreadyRunningError extends Error {
+  constructor(port) {
+    super(`Swarm Map is already running on port ${port}`)
+    this.name = 'AlreadyRunningError'
+    this.port = port
+  }
+}
+
+/** The operator asked for a port that is not one. */
+class BadPortError extends Error {
+  constructor(value) {
+    super(`"${value}" is not a port number`)
+    this.name = 'BadPortError'
+    this.value = value
+  }
+}
+
 function validPort(value) {
   const n = Number(value)
   return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : null
@@ -115,26 +155,35 @@ function validPort(value) {
  * Agents are created with this port written into their `.env` (the policy
  * callback URL), so it must not drift between launches. A port that was
  * chosen before — by the operator (`pinned`) or on an earlier run (`saved`) —
- * is used as-is or refused with PortBusyError. Only a first run scans upward
- * from the default.
+ * is used as-is or refused with PortBusyError. A pinned value that is not a
+ * port is refused with BadPortError instead of being dropped, because the
+ * operator pins a port to match what agents already call.
+ *
+ * Only a first run scans upward from the default. The scan steps past a port
+ * some other program holds, but not past another Swarm Map: that one owns the
+ * data this one would open, so the scan stops with AlreadyRunningError.
  *
  * @param {{
  *   pinned?: unknown,
  *   saved?: unknown,
  *   isFree: (port: number) => boolean | Promise<boolean>,
+ *   isSwarmMap?: (port: number) => boolean | Promise<boolean>,
  *   start?: number,
  *   width?: number,
  * }} opts
  * @returns {Promise<number>}
  */
-async function choosePort({ pinned, saved, isFree, start = DEFAULT_PORT, width = PORT_SCAN_WIDTH }) {
-  const fixed = validPort(pinned) ?? validPort(saved)
+async function choosePort({ pinned, saved, isFree, isSwarmMap, start = DEFAULT_PORT, width = PORT_SCAN_WIDTH }) {
+  const asked = pinned === undefined || pinned === null ? '' : String(pinned).trim()
+  if (asked && validPort(asked) === null) throw new BadPortError(asked)
+  const fixed = validPort(asked || null) ?? validPort(saved)
   if (fixed !== null) {
     if (await isFree(fixed)) return fixed
     throw new PortBusyError(fixed)
   }
   for (let port = start; port <= start + width; port++) {
     if (await isFree(port)) return port
+    if (isSwarmMap && (await isSwarmMap(port))) throw new AlreadyRunningError(port)
   }
   throw new PortBusyError(start)
 }
@@ -209,9 +258,21 @@ function connectHost(host) {
  */
 function buildServerEnv({ baseEnv, fileEnv, platform, home, port, host, token }) {
   const merged = { ...baseEnv, ...fileEnv }
+  let currentPath = merged.PATH
+  if (platform === 'win32') {
+    // Windows names it `Path` and matches names without regard to case, so an
+    // inherited `Path` beside a `PATH` from the env file would leave the child
+    // with whichever the OS happened to keep. Fold them into one.
+    const pathOf = (env) => {
+      const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH')
+      return key ? env[key] : undefined
+    }
+    currentPath = pathOf(fileEnv) ?? pathOf(baseEnv)
+    for (const key of Object.keys(merged)) if (key.toUpperCase() === 'PATH') delete merged[key]
+  }
   return {
     ...merged,
-    PATH: augmentPath(merged.PATH || merged.Path, platform, home),
+    PATH: augmentPath(currentPath, platform, home),
     NODE_ENV: 'production',
     PORT: String(port),
     HOSTNAME: host,
@@ -220,20 +281,27 @@ function buildServerEnv({ baseEnv, fileEnv, platform, home, port, host, token })
   }
 }
 
+/** The object in a JSON file, or `{}` when the file is missing, damaged, or holds anything else. */
 function readJson(file) {
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'))
+    const value = JSON.parse(fs.readFileSync(file, 'utf8'))
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
   } catch {
     return {}
   }
 }
 
+/** Write through a temporary file and a rename, so a crash never leaves half a file behind. */
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`)
+  const tmp = `${file}.${process.pid}.tmp`
+  fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`)
+  fs.renameSync(tmp, file)
 }
 
 module.exports = {
+  AlreadyRunningError,
+  BadPortError,
   DEFAULT_PORT,
   OPERATOR_TOKEN_ENV,
   PortBusyError,
