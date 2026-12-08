@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { AccountError, removeAccount, updateAccount } from '@/lib/auth/accounts'
 import { auditAuth } from '@/lib/auth/audit'
 import { requireOwner } from '@/lib/auth/require-owner'
+import type { Identity } from '@/lib/auth/identity'
 
 function failure(err: unknown): NextResponse {
   if (err instanceof AccountError) {
@@ -17,8 +18,9 @@ const PATCH_KEYS = new Set(['role', 'disabled', 'resetCode'])
  * leaves you signed out mid-request, with a new code the page can no longer
  * show you. Another owner, or the operator token, changes an owner's account.
  */
-function ownAccount(id: string, ownerId: string): NextResponse | null {
-  if (id !== ownerId) return null
+function ownAccount(id: string, owner: Identity): NextResponse | null {
+  // The operator token is not an account and has no row of its own.
+  if (owner.kind !== 'account' || id !== owner.id) return null
   return NextResponse.json({ error: 'Another owner changes your own account.' }, { status: 409 })
 }
 
@@ -35,7 +37,7 @@ export async function PATCH(
   if (owner instanceof NextResponse) return owner
 
   const { id } = await params
-  const own = ownAccount(id, owner.id)
+  const own = ownAccount(id, owner)
   if (own) return own
   const body = await request.json().catch(() => null)
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
@@ -70,7 +72,7 @@ export async function DELETE(
   if (owner instanceof NextResponse) return owner
 
   const { id } = await params
-  const own = ownAccount(id, owner.id)
+  const own = ownAccount(id, owner)
   if (own) return own
   try {
     const account = removeAccount(id)

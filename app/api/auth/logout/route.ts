@@ -76,7 +76,7 @@ export async function POST(request: Request): Promise<NextResponse> {
   }
 
   const response = failed
-    ? NextResponse.json({ error: 'sessions on other devices could not be ended' }, { status: 500 })
+    ? NextResponse.json({ error: 'sessions on other devices could not be ended', sessionsEnded: false }, { status: 500 })
     : NextResponse.json({ ok: true, sessionsEnded })
   response.cookies.set(SESSION_COOKIE, '', {
     httpOnly: true,

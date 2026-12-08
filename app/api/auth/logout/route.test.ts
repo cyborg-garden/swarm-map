@@ -144,7 +144,7 @@ describe('POST /api/auth/logout', () => {
       breakIt()
       const res = await POST(logout(jar(cookie)))
       expect(res.status).toBe(500)
-      expect((await res.json()).error).toMatch(/could not be ended/)
+      expect(await res.json()).toEqual({ error: 'sessions on other devices could not be ended', sessionsEnded: false })
       expect(cleared(res)).toBe(true)
       expect(auditLines()).toEqual([])
 
@@ -155,11 +155,11 @@ describe('POST /api/auth/logout', () => {
       expect(await resolveIdentity(cookie, TOKEN)).not.toBeNull()
     })
 
-    it('but a cookie this server never signed is no reason to fail', async () => {
+    it('but a cookie this server never signed, or the operator cookie, is no reason to fail', async () => {
       await rowan()
       fs.writeFileSync(path.join(dir, 'accounts.json'), '{ nope')
-      const res = await POST(logout(jar('u1.abc.def')))
-      expect(res.status).toBe(200)
+      expect((await POST(logout(jar('u1.abc.def')))).status).toBe(200)
+      expect((await POST(logout(jar(await computeSessionValue(TOKEN))))).status).toBe(200)
     })
   })
 

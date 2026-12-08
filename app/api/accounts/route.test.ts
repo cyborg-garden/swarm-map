@@ -125,6 +125,10 @@ describe('account routes', () => {
     expect(listAccounts()).toEqual([mine])
     expect(auditLines().map((l) => l.what)).toEqual(['account.create'])
 
+    // The operator has no account: an id that happens to read "operator" is just unknown.
+    expect((await PATCH(request('PATCH', OPERATOR_IDENTITY, { disabled: true }), at('operator'))).status).toBe(404)
+    expect((await DELETE(request('DELETE', OPERATOR_IDENTITY), at('operator'))).status).toBe(404)
+
     // Another owner, and the operator, still can.
     expect((await PATCH(request('PATCH', OWNER, { role: 'admin' }), at(mine.id))).status).toBe(200)
     expect((await DELETE(request('DELETE', OPERATOR_IDENTITY), at(mine.id))).status).toBe(200)

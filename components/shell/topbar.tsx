@@ -25,21 +25,28 @@ export function Topbar() {
 
   const [leaving, setLeaving] = useState(false)
   async function signOut() {
-    if (leaving) return
+    // The button is disabled while this runs, so it cannot run twice.
     setLeaving(true)
     const res = await fetch('/api/auth/logout', {
       method: 'POST',
       headers: { 'X-SM-Sign-Out': 'everywhere' },
+      signal: AbortSignal.timeout(10_000),
     }).catch(() => null)
-    if (!res) {
-      // Nothing reached the server: the cookie and the session are both live.
-      setLeaving(false)
-      toast.error('Could not reach the server. You are still signed in.')
+    if (res?.ok) {
+      navigate('/login')
       return
     }
-    // The cookie is cleared either way. A refusal means sessions on other
-    // devices are still open; the login page says so.
-    navigate(res.ok ? '/login' : '/login?notice=sessions-open')
+    // The route's own refusal, told apart by its body: the cookie is cleared,
+    // and sessions on other devices are still open. The login page says so.
+    const body = res ? await res.json().catch(() => null) : null
+    if (res?.status === 500 && body?.sessionsEnded === false) {
+      navigate('/login?notice=sessions-open')
+      return
+    }
+    // No answer, a timeout, or an answer that is not the route's (a proxy's
+    // 502, a crash page): the cookie and the session are still live.
+    setLeaving(false)
+    toast.error('Could not reach the server. You are still signed in.')
   }
 
   return (

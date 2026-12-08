@@ -149,7 +149,7 @@ Calls need the `hsm_session` cookie from `POST /api/auth/login` with `{ "token":
 | `GET` | `/api/audit` | Audit log (`?who=&what=&since=`) |
 | `GET` | `/api/auth/me` | Who this session is, and its role |
 | `GET`/`POST` | `/api/accounts` | List people who may sign in; add one (the reply holds the sign-in code, once). Owner only |
-| `PATCH`/`DELETE` | `/api/accounts/:id` | Change a role, switch sign-in off, make a new code; remove. Owner only |
+| `PATCH`/`DELETE` | `/api/accounts/:id` | Change a role, switch sign-in off, make a new code; remove. Owner only, and never your own account (409) |
 | `GET`/`PUT` | `/api/settings` | App settings |
 
 ```bash

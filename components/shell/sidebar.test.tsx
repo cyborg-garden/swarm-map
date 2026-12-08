@@ -55,10 +55,12 @@ describe('Topbar sign-out', () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks() })
 
   type Sent = { url: string; method: string; headers: Record<string, string> }
+  const signals: Array<AbortSignal | null | undefined> = []
   function stub(logout: () => Promise<Response>) {
     const sent: Sent[] = []
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       sent.push({ url, method: init?.method ?? 'GET', headers: (init?.headers ?? {}) as Record<string, string> })
+      signals.push(init?.signal)
       if (url === '/api/auth/me') return new Response(JSON.stringify({ id: 'acct_1', name: 'Rowan', role: 'admin', kind: 'account' }))
       return logout()
     }))
@@ -76,14 +78,25 @@ describe('Topbar sign-out', () => {
     expect(sent.find((c) => c.url === '/api/auth/logout')).toEqual({
       url: '/api/auth/logout', method: 'POST', headers: { 'X-SM-Sign-Out': 'everywhere' },
     })
+    expect(signals.at(-1)).toBeInstanceOf(AbortSignal)
   })
 
   it('carries the warning to the login page when sessions elsewhere could not be ended', async () => {
-    stub(reply(500))
+    stub(async () => new Response(JSON.stringify({ error: 'sessions on other devices could not be ended', sessionsEnded: false }), { status: 500 }))
     render(<Topbar />)
     fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }))
     await waitFor(() => expect(navigate).toHaveBeenCalledWith('/login?notice=sessions-open'))
     expect(navigate).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([502, 504, 404, 401, 500])('a bare %i from something in between is not a sign-out: stays put and says so', async (status) => {
+    stub(reply(status))
+    render(<Topbar />)
+    const button = await screen.findByRole('button', { name: 'Sign out' })
+    fireEvent.click(button)
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Could not reach the server. You are still signed in.'))
+    expect(navigate).not.toHaveBeenCalled()
+    await waitFor(() => expect(button).toBeEnabled())
   })
 
   it('stays put and says so when the server cannot be reached', async () => {
