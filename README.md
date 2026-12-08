@@ -93,6 +93,9 @@ npx next start --port 3000 --hostname 0.0.0.0
 Then open `http://<host>:3000`.
 For dev mode on a remote machine, list its hostname in `ALLOWED_DEV_ORIGINS`.
 
+On a fresh Ubuntu 24.04 server, `scripts/install-server.sh` does the whole setup with one command: packages, a service, HTTPS and a firewall.
+See [Install on a server](docs/server-install.md).
+
 ## Configuration
 
 Copy `.env.example` to `.env`.
@@ -169,6 +172,7 @@ Next.js 16 (App Router) and TypeScript, Tailwind CSS v4 with shadcn/ui, the Dock
 ## Documentation
 
 - [Getting Started](docs/getting-started.md): deploy a first agent
+- [Install on a server](docs/server-install.md): one command on a fresh Ubuntu server, with HTTPS
 - [Desktop app](docs/desktop.md): the macOS, Windows and Linux installers
 - [Runtimes](docs/runtimes.md): Hermes, door agents, and what was removed
 - [Migrating Existing Agents](docs/migrating.md): bring existing Hermes agents under Swarm Map

@@ -44,6 +44,34 @@ describe('proxy auth gate — token SET', () => {
   it('GET agent policy path → passes ungated', async () => {
     expect(passedThrough(await proxy(req(AGENT_POLICY, 'GET')))).toBe(true)
   })
+  // Each open pattern is exact: one more segment, a suffix or a prefix is a
+  // different path, and needs a session like any other.
+  it.each([
+    `${AGENT_POLICY}/extra`,
+    `${AGENT_POLICY}.rsc`,
+    `${AGENT_POLICY}x`,
+    `/x${AGENT_POLICY}`,
+    `${AGENT_GROUPS}/extra`,
+    `${AGENT_GROUPS}/extra.rsc`,
+    `/x${AGENT_GROUPS}`,
+    `${AGENT_ADMIN}/extra`,
+    `${AGENT_ADMIN}/extra.rsc`,
+    `/x${AGENT_ADMIN}`,
+    '/api/harnesses/h_1/surfaces/signal/groups',
+    '/api/harnesses/h_1/surfaces/signal/groupsx/g_abc',
+    '/api/harnesses/h_1/extra/policy',
+    '/api/health/docker/extra',
+    '/api/health/docker.rsc',
+    '/x/api/health/docker',
+  ])('GET %s with no cookie → 401 (not one of the open paths)', async (p) => {
+    expect((await proxy(req(p, 'GET'))).status).toBe(401)
+  })
+  it.each([`${AGENT_GROUPS}/extra`, `${AGENT_GROUPS}.rsc/extra`, `/x${AGENT_GROUPS}`, AGENT_POLICY, `${AGENT_POLICY}.rsc`])(
+    'POST %s with no cookie → 401 (only the exact groups path is agent-callable)',
+    async (p) => {
+      expect((await proxy(req(p, 'POST'))).status).toBe(401)
+    },
+  )
   it('GET /api/health/docker → passes ungated (pre-auth readiness probe)', async () => {
     expect(passedThrough(await proxy(req('/api/health/docker', 'GET')))).toBe(true)
   })
