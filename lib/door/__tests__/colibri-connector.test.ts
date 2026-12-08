@@ -277,7 +277,7 @@ describe('Colibri connector: what a record becomes', () => {
 
   it('[mapping] with no way to read roles, nobody holds one', async () => {
     const bench = colibriBench()
-    const token = bench.fake.grant(bench.agent, `atproto space:social.colibri.beta.channel.text?authority=${bench.org}&skey=garden`)
+    const token = bench.fake.grant(bench.agent, `atproto space:social.colibri.beta.channel.text?authority=${bench.org}&skey=garden&collection=social.colibri.beta.message&collection=social.colibri.beta.reaction`)
     const b = await start({ bench, token })
     b.fake.say(b.root, b.room, 'hello')
     await b.connector.pollNow()

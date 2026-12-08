@@ -350,14 +350,18 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
   }
 
   /** A scope as a real server writes it in a session: authority, key, the type's collections, then actions and rights to manage. */
-  const DECLARED: Record<string, string[]> = { [MEMBERS_SPACE_TYPE]: [MEMBER] }
+  // What Colibri's own space types declare. A scope that names no collection is written out with all of its type's.
+  const DECLARED: Record<string, string[]> = {
+    [MEMBERS_SPACE_TYPE]: ['social.colibri.beta.label', MEMBER, 'social.colibri.beta.role'],
+    'social.colibri.beta.channel.text': ['social.colibri.beta.channel', 'social.colibri.beta.label', MESSAGE, REACTION],
+  }
   function writtenOut(scope: string): string {
     return scope.split(/\s+/).filter((t) => t !== '').map((token) => {
       if (!token.startsWith('space:')) return token
       const at = token.indexOf('?')
       const type = at < 0 ? token.slice(6) : token.slice(6, at)
       const q = new URLSearchParams(at < 0 ? '' : token.slice(at + 1))
-      const collections = q.getAll('collection').length > 0 ? q.getAll('collection') : type === '*' ? [] : DECLARED[type] ?? [MESSAGE, REACTION]
+      const collections = q.getAll('collection').length > 0 ? [...new Set(q.getAll('collection'))].sort() : type === '*' ? [] : DECLARED[type] ?? []
       const parts = [
         ...q.getAll('authority').map((v) => `authority=${v}`), ...q.getAll('skey').map((v) => `skey=${v}`),
         ...collections.map((v) => `collection=${v}`), ...q.getAll('action').map((v) => `action=${v}`), ...q.getAll('manage').map((v) => `manage=${v}`),

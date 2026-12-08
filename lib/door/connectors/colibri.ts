@@ -263,7 +263,8 @@ export function parseRecordId(id: string, space: string): { did: string; collect
 /**
  * Why a session's scope is not the room-pinned one this connector needs, or
  * undefined when it is. The scope must name this room and nothing wider: one
- * community, one channel key. `readOnly` lists spaces the session may also
+ * community, one channel key, and of its collections only messages and
+ * reactions. `readOnly` lists spaces the session may also
  * read (the members space), and may not write.
  */
 export function scopeProblem(scope: string, space: string, readOnly: string[] = []): string | undefined {
@@ -282,7 +283,12 @@ export function scopeProblem(scope: string, space: string, readOnly: string[] = 
     if (q.has('manage') || q.getAll('action').includes('manage')) return 'the session carries a right to manage a room'
     if (authority.length !== 1 || skey.length !== 1) return 'the session is not pinned to one room'
     const ref = `at:space/${authority[0]}/${type}/${skey[0]}`
-    if (ref === space) { pinned = true; continue }
+    if (ref === space) {
+      // In its own room it writes messages and reactions, and nothing else a room can hold.
+      if (q.getAll('collection').some((c) => c !== MESSAGE && c !== REACTION)) return 'the session may write more than messages and reactions in its room'
+      pinned = true
+      continue
+    }
     const actions = q.getAll('action')
     if (readOnly.includes(ref) && actions.length > 0 && actions.every((a) => a === 'read')) continue
     return 'the session reaches a room other than its own'

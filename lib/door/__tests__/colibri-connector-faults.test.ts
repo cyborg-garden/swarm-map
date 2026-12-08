@@ -1207,7 +1207,7 @@ describe('Colibri connector: found against real servers', () => {
   it('[scoped auth] a grant comes back with its scope written out in full, as a real server writes it, and is still taken as pinned', async () => {
     const b = await start()
     const scope = b.fake.grantedScopes[b.fake.grantedScopes.length - 1]
-    expect(scope).toBe(`atproto space:social.colibri.beta.channel.text?authority=${b.org}&skey=garden&collection=${MESSAGE}&collection=${REACTION} space:social.colibri.beta.community.members?authority=${b.org}&skey=self&collection=${MEMBER}&action=read`)
+    expect(scope).toBe(`atproto space:social.colibri.beta.channel.text?authority=${b.org}&skey=garden&collection=${MESSAGE}&collection=${REACTION} space:social.colibri.beta.community.members?authority=${b.org}&skey=self&collection=social.colibri.beta.label&collection=${MEMBER}&collection=social.colibri.beta.role&action=read`)
     expect(scopeProblem(scope, b.room, [b.fake.membersSpace(b.org)])).toBeUndefined()
   })
 })
@@ -1224,6 +1224,23 @@ describe('Colibri connector: fourth review', () => {
       return mine ? { ...res, body: change(structuredClone(res.body) as Answer) as unknown as Record<string, unknown> } : res
     } }
   }
+
+  it('[scoped auth] a session that may write anything but messages and reactions in its room is refused, and its grant ended [r4]', async () => {
+    const own = (extra: string): string => `atproto space:social.colibri.beta.channel.text?authority=did:plc:org&skey=garden${extra}`
+    const room = 'at:space/did:plc:org/social.colibri.beta.channel.text/garden'
+    expect(scopeProblem(own(`&collection=${MESSAGE}&collection=${REACTION}`), room)).toBeUndefined()
+    expect(scopeProblem(own(`&collection=${MESSAGE}`), room)).toBeUndefined()
+    for (const extra of ['&collection=social.colibri.beta.channel', `&collection=${MESSAGE}&collection=social.colibri.beta.label`, '&collection=*', `&collection=${MEMBER}`]) {
+      expect(scopeProblem(own(extra), room)).toBe('the session may write more than messages and reactions in its room')
+    }
+    // A scope that names the room and no collections is written out by the server with every collection the room type declares.
+    const bench = colibriBench()
+    const bare = bench.fake.grant(bench.agent, `atproto space:social.colibri.beta.channel.text?authority=${bench.org}&skey=garden`)
+    const b = await start({ bench, connect: false })
+    await expect(b.connector.connect({ token: bare })).rejects.toThrow('colibri: the session may write more than messages and reactions in its room')
+    expect(b.fake.grantedScopes.at(-1)).toBe(`atproto space:social.colibri.beta.channel.text?authority=${bench.org}&skey=garden&collection=social.colibri.beta.channel&collection=social.colibri.beta.label&collection=${MESSAGE}&collection=${REACTION}`)
+    expect(b.logs).toContain('colibri: a session that was refused had its grant ended at the account server')
+  })
 
   it('[verified reads] a body changed on the way is not handed on, the place stays, and the true one is delivered once [r4 item 4]', async () => {
     const bench = colibriBench()

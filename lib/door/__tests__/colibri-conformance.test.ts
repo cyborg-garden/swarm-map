@@ -78,7 +78,7 @@ async function act(s: Scenario, which: 'base' | 'twin'): Promise<{ decision: Dec
   void _fake
   const policy = withHash({ ...base, surfaces: { ...others, colibri: JSON.parse(surface) } })
 
-  const scope = `atproto space:social.colibri.beta.channel.text?authority=${org}&skey=room space:${MEMBERS_SPACE_TYPE}?authority=${org}&skey=self&action=read`
+  const scope = `atproto space:social.colibri.beta.channel.text?authority=${org}&skey=room&collection=social.colibri.beta.message&collection=social.colibri.beta.reaction space:${MEMBERS_SPACE_TYPE}?authority=${org}&skey=self&action=read`
   const token = fake.grant(agent, scope)
   assertFakeColibri({ token, nonce: fake.nonce, did: agent })
   const connector = createColibriConnector({ transport: fake.transport(), space: room, did: agent, botRoster: roster, mentionNames: ['agent'], pollMs: 3_600_000, now: fake.now })
