@@ -44,7 +44,7 @@ function keyAt(ms: number): string {
 interface Post { id: string; pieces: string[]; handed: string; step: number; instance: number }
 /** An answer someone made: a reaction or a reply, on which piece, when, and whether the post was as handed over then. */
 /** `before` says there was no such post yet; `ahead` that its writer's server dated it ahead of time, so nothing it says of when can be held against the connector. */
-interface Answer { by: string; piece: string; step: number; rkey: string; polled: boolean; takenBackUnread: boolean; sound: boolean; before: boolean; ahead: boolean }
+interface Answer { by: string; on: string; piece: string; step: number; rkey: string; polled: boolean; takenBackUnread: boolean; sound: boolean; before: boolean; ahead: boolean }
 interface Run { passed: number; steps: string[] }
 
 async function history(seed: number, steps: number): Promise<Run> {
@@ -68,6 +68,8 @@ async function history(seed: number, steps: number): Promise<Run> {
   let asRead = new Map<string, string>()
   /** How far each account's server dates its records from the true time. */
   const skew = new Map<string, number>()
+  /** Per writer, what each of its answer records said when its repo was last read: the emoji, or the text. */
+  const stood = new Map<string, Map<string, string>>()
   /** How often each reply was delivered, with its reference or without. */
   const heard = new Map<string, number>()
 
@@ -80,6 +82,8 @@ async function history(seed: number, steps: number): Promise<Run> {
       if (/listRepoOps$|listRecords$/.test(req.nsid) && req.params?.repo === bench.agent) {
         if (ownDown) throw new Error('down')
         asRead = new Map(posts.map((p) => [p.id, now(p)]))
+      } else if (/listRepoOps$|listRecords$/.test(req.nsid) && typeof req.params?.repo === 'string') {
+        stood.set(req.params.repo, new Map(fake.records(req.params.repo, room).map((r) => [r.rkey, String((r.value as { emoji?: string; text?: string }).emoji ?? (r.value as { text?: string }).text)])))
       }
       return inner.xrpc(req)
     } }
@@ -107,6 +111,8 @@ async function history(seed: number, steps: number): Promise<Run> {
     // By the one who made it, on a piece of that post, and not taken back before anyone could read it.
     if (!made || made.by !== e.sender.id || !post.pieces.includes(made.piece)) return no('an answer nobody made on that post')
     if (made.takenBackUnread) return no('an answer that was taken back before it was read')
+    // As its record stood when its writer's repo was last read: never a state that was replaced or taken back by then.
+    if (stood.get(made.by)?.get(made.rkey) !== (e.kind === 'reaction' ? e.emoji : e.text)) return no('an answer presented in a state its record no longer had when it was last read')
     // Made while the post was what was handed over. One made before the post was there counts only against a server that dated it truly or early.
     if (made.before || made.step <= post.step) { if (!made.ahead) no('an answer made before the post') } else if (!made.sound) no('an answer made when the post was not what was handed over')
   }
@@ -132,14 +138,14 @@ async function history(seed: number, steps: number): Promise<Run> {
       return p
     } catch { return undefined }
   }
-  const made = (by: string, piece: string, rkey: string): Answer => {
+  const made = (by: string, piece: string, rkey: string, on = bench.agent): Answer => {
     const p = posts.find((x) => x.pieces.includes(piece))
-    return { by, piece, step, rkey, polled: false, takenBackUnread: false, sound: p !== undefined && now(p) === p.handed, before: p === undefined, ahead: (skew.get(by) ?? 0) > 0 }
+    return { by, on, piece, step, rkey, polled: false, takenBackUnread: false, sound: p !== undefined && now(p) === p.handed, before: p === undefined, ahead: (skew.get(by) ?? 0) > 0 }
   }
   const react = (by: string, rkey: string, did = bench.agent): void => {
     const emoji = `e${++n}`
     const w = fake.react(by, room, { did, rkey }, emoji)
-    answers.set(emoji, made(by, rkey, w.rkey))
+    answers.set(emoji, made(by, rkey, w.rkey, did))
   }
   const reply = (by: string, rkey: string): void => {
     const text = `approve ${++n}`
@@ -170,8 +176,23 @@ async function history(seed: number, steps: number): Promise<Run> {
     ['react', () => { const p = rnd.pick(posts); if (p) react(rnd.pick(reactors) as string, rnd.pick(p.pieces) as string) }],
     ['react', () => { const p = posts.at(-1); if (p) react(bench.root, p.pieces.at(-1) as string) }],
     ['reply', () => { const p = rnd.pick(posts); if (p) reply(rnd.pick(reactors) as string, rnd.pick(p.pieces) as string) }],
+    // An answer changed where it stands: a tick to another sign, a reply to other words. Or put back after it was taken back.
+    ['change an answer', () => {
+      const [key, r] = rnd.pick([...answers]) ?? []
+      if (!key || !r) return
+      const there = fake.records(r.by, room).some((x) => x.rkey === r.rkey)
+      if (key.startsWith('e')) {
+        const emoji = `e${++n}`
+        fake.put(r.by, room, REACTION, { $type: REACTION, emoji, target: { did: r.on, rkey: r.piece } }, r.rkey)
+        answers.set(emoji, made(r.by, r.piece, r.rkey, r.on))
+      } else if (there) {
+        const text = `approve ${++n}`
+        fake.put(r.by, room, MESSAGE, { $type: MESSAGE, text, createdAt: 'later', parent: { did: r.on, rkey: r.piece } }, r.rkey)
+        answers.set(text, made(r.by, r.piece, r.rkey, r.on))
+      }
+    }],
     ['react elsewhere', () => { const m = fake.say(bench.alice, room, `alice ${++n}`); react(bench.root, m.rkey, bench.alice); react(bench.root, 'nothing-here') }],
-    ['take back', () => { const r = rnd.pick([...answers.values()]); if (r && fake.records(r.by, room).some((x) => x.collection === REACTION && x.rkey === r.rkey)) { fake.remove(r.by, room, r.rkey, REACTION); if (!r.polled) r.takenBackUnread = true } }],
+    ['take back', () => { const r = rnd.pick([...answers.values()]); if (r && fake.records(r.by, room).some((x) => x.collection === REACTION && x.rkey === r.rkey)) { fake.remove(r.by, room, r.rkey, REACTION); for (const o of answers.values()) if (o.by === r.by && o.rkey === r.rkey && !o.polled) o.takenBackUnread = true } }],
     // A reaction made on the key a post is about to get, before the post is there.
     ['react early', () => { const by = rnd.pick(reactors) as string; for (let k = 0; k < 6; k++) react(by, keyAt(fake.now() + 12 - k)) }],
     // A member's server that dates its records an hour early, or an hour late.
@@ -236,7 +257,7 @@ describe('Colibri connector: answers, with random histories', () => {
       for (const s of run.steps) used.add(s)
     }
     // The generator is not blind: every kind of step was taken, and answers were passed on inside the histories too.
-    expect(used.size).toBe(27)
+    expect(used.size).toBe(28)
     expect(passed).toBeGreaterThan(800 + 200)
   }, 240_000)
 })
