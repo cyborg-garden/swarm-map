@@ -130,22 +130,22 @@ describe('Colibri connector: pure rules', () => {
     // A facet that covers no real text pings the agent and is not its name written out.
     expect(of({ facets: [facet('did:plc:agent', 0, 0)] })).toEqual([true, false, false])
     expect(of({ facets: [facet('did:plc:agent', 3, 500)] })).toEqual([true, false, false])
-    // [finding 10] Nor is one laid over some other stretch of the text: the words under it have to be the agent's name.
+    // Nor is one laid over some other stretch of the text: the words under it have to be the agent's name.
     expect(of({ facets: [facet('did:plc:agent', 0, 2)] })).toEqual([true, false, false])
     expect(of({ facets: [facet('did:plc:agent', 2, 5)] })).toEqual([true, false, false])
     expect(of({ text: 'hi @did:plc:agent', facets: [facet('did:plc:agent', 3, 17)] })).toEqual([true, true, false])
     expect(of({ text: 'hi @X', facets: [facet('did:plc:agent', 3, 5)] })).toEqual([true, true, false])
     expect(of({ parent: { did: 'did:plc:agent', rkey: '9' } })).toEqual([false, false, true])
-    // [finding 10] A reply has to name a message of the agent's that is there. Naming its account is not enough.
+    // A reply has to name a message of the agent's that is there. Naming its account is not enough.
     expect(of({ parent: { did: 'did:plc:agent', rkey: 'never-existed' } })).toEqual([false, false, false])
     expect(of({ parent: { did: 'did:plc:other', rkey: '9' } })).toEqual([false, false, false])
     // The text of the message is not read for names.
     expect(of({ text: 'did:plc:agent please' })).toEqual([false, false, false])
     expect(toInbound('did:plc:alice', '1', { text: 5 }, ctx)).toBeUndefined()
-    // [finding 11] A message that is only attachments is handed on, with no text.
+    // A message that is only attachments is handed on, with no text.
     const picture = { name: 'cat.png', blob: { ref: { $link: 'bafk1' }, size: 12 } }
     expect(toInbound('did:plc:alice', '1', { attachments: [picture] }, ctx)).toMatchObject({ text: '', attachments: [{ id: 'bafk1', name: 'cat.png', bytes: 12 }] })
-    // [finding 6] What a record may carry is bounded: text is cut, and attachments beyond the limit are left off.
+    // What a record may carry is bounded: text is cut, and attachments beyond the limit are left off.
     const big = toInbound('did:plc:alice', '1', { text: 'x'.repeat(500_000), attachments: Array.from({ length: 50 }, () => picture) }, { ...ctx, maxChars: 1000, maxAttachments: 3 })
     expect([big?.text.length, big?.attachments.length]).toEqual([1000, 3])
     expect(toInbound('did:plc:alice', '1', { text: 'x'.repeat(500_000) }, ctx)?.text.length).toBe(16_000)

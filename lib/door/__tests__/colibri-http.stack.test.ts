@@ -71,7 +71,6 @@ describe.skipIf(!netPath)('Colibri connector on a real local stack', () => {
   })
   afterAll(async () => {
     await connector?.close()
-    for (const [k, v] of Object.entries(observed)) console.log(`OBSERVED ${k} ${JSON.stringify(v)}`)
   })
 
   it('connects with a room-pinned grant, and hands on nothing that was there before', async () => {

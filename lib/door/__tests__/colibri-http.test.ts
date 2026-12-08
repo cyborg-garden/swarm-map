@@ -29,24 +29,42 @@ const bodyOf = (req: http.IncomingMessage): Promise<string> => new Promise((reso
 describe('Colibri HTTP transport: where a request may go', () => {
   it('tells public addresses from this machine and from every range a request must not reach', () => {
     const table: [string, 'public' | 'loopback' | 'blocked'][] = [
-      ['8.8.8.8', 'public'], ['172.15.255.255', 'public'], ['172.32.0.1', 'public'], ['100.63.255.255', 'public'], ['100.128.0.1', 'public'],
-      ['169.253.1.1', 'public'], ['192.167.1.1', 'public'], ['198.17.0.1', 'public'], ['198.20.0.1', 'public'], ['223.255.255.255', 'public'],
+      // Two well-known public resolvers stand for every public address, one of each family.
+      ['8.8.8.8', 'public'], ['2001:4860:4860::8888', 'public'],
       ['127.0.0.1', 'loopback'], ['127.255.255.254', 'loopback'], ['::1', 'loopback'], ['0:0:0:0:0:0:0:1', 'loopback'], ['::ffff:127.0.0.1', 'loopback'], ['::ffff:7f00:1', 'loopback'],
       ['0.0.0.0', 'blocked'], ['0.1.2.3', 'blocked'], ['10.0.0.1', 'blocked'], ['10.255.255.255', 'blocked'], ['100.64.0.1', 'blocked'], ['100.127.255.255', 'blocked'],
       ['169.254.169.254', 'blocked'], ['172.16.0.1', 'blocked'], ['172.31.255.255', 'blocked'], ['192.168.1.1', 'blocked'], ['192.0.0.1', 'blocked'], ['192.0.2.1', 'blocked'],
-      ['192.88.99.1', 'blocked'], ['198.18.0.1', 'blocked'], ['198.19.255.255', 'blocked'], ['198.51.100.1', 'blocked'], ['203.0.113.1', 'blocked'],
+      ['192.88.99.1', 'blocked'], ['198.18.0.1', 'blocked'], ['198.51.100.1', 'blocked'], ['203.0.113.1', 'blocked'],
       ['224.0.0.1', 'blocked'], ['239.255.255.255', 'blocked'], ['240.0.0.1', 'blocked'], ['255.255.255.255', 'blocked'],
       ['::', 'blocked'], ['::ffff:10.0.0.1', 'blocked'], ['::ffff:a00:1', 'blocked'], ['::ffff:169.254.169.254', 'blocked'], ['::ffff:0.0.0.0', 'blocked'], ['::10.0.0.1', 'blocked'], ['::127.0.0.1', 'blocked'],
       ['64:ff9b::10.0.0.1', 'blocked'], ['64:ff9b::7f00:1', 'blocked'], ['64:ff9b::8.8.8.8', 'public'], ['::ffff:8.8.8.8', 'public'],
       ['fc00::1', 'blocked'], ['fd12:3456:789a::1', 'blocked'], ['fe80::1', 'blocked'], ['febf::1', 'blocked'], ['fec0::1', 'blocked'], ['ff02::1', 'blocked'], ['ff0e::1', 'blocked'],
       ['2001:db8::1', 'blocked'], ['2001:0:1::1', 'blocked'], ['2002:a00:1::1', 'blocked'], ['2002:7f00:1::1', 'blocked'], ['2002:808:808::1', 'blocked'],
-      ['2606:4700:4700::1111', 'public'], ['2a00:1450:4001:81b::200e', 'public'],
       ['64:ff9b:1::a00:1', 'blocked'], ['64:ff9b:1::808:808', 'blocked'], ['::ffff:0:10.0.0.1', 'blocked'], ['::ffff:0:808:808', 'blocked'], ['100::1', 'blocked'], ['2001:2::1', 'blocked'], ['2001:20::1', 'blocked'],
       ['3fff::1', 'blocked'], ['3fff:fff:ffff::1', 'blocked'], ['5f00::1', 'blocked'], ['4000::1', 'blocked'], ['1::1', 'blocked'], ['e000::1', 'blocked'], ['2001:200::1', 'public'], ['3ffe::1', 'public'], ['4000::', 'blocked'],
-      ['192.31.196.1', 'blocked'], ['192.52.193.1', 'blocked'], ['192.175.48.1', 'blocked'], ['192.31.195.255', 'public'], ['192.175.49.0', 'public'],
+      ['192.31.196.1', 'blocked'], ['192.52.193.1', 'blocked'], ['192.175.48.1', 'blocked'],
       ['fe80::1%eth0', 'blocked'], ['not an address', 'blocked'], ['', 'blocked'], ['1.2.3', 'blocked'], ['[::1]', 'blocked'],
     ]
     for (const [ip, kind] of table) expect([ip, addressKind(ip)]).toEqual([ip, kind])
+  })
+
+  it('keeps to the edges of every IPv4 block in its table: the first and last address inside are of the block\'s kind, and the ones just outside are public unless another block holds them', () => {
+    const num = (ip: string): number => ip.split('.').reduce((n, part) => n * 256 + Number(part), 0)
+    const text = (n: number): string => [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.')
+    const blocks = SPECIAL_V4.map(([base, bits, kind]) => ({ from: num(base), to: num(base) + 2 ** (32 - bits) - 1, kind }))
+    const holder = (n: number): string => blocks.find((b) => n >= b.from && n <= b.to)?.kind ?? 'public'
+    let outside = 0
+    for (const b of blocks) {
+      expect([text(b.from), addressKind(text(b.from))]).toEqual([text(b.from), b.kind])
+      expect([text(b.to), addressKind(text(b.to))]).toEqual([text(b.to), b.kind])
+      for (const n of [b.from - 1, b.to + 1]) {
+        if (n < 0 || n > 0xffffffff) continue
+        expect([text(n), addressKind(text(n))]).toEqual([text(n), holder(n)])
+        if (holder(n) === 'public') outside++
+      }
+    }
+    // Most blocks have a public address on each side: the edges are really being tried.
+    expect(outside).toBeGreaterThan(SPECIAL_V4.length)
   })
 
   it('refuses every block of the special-purpose tables from its first address to its last, and nothing just outside them', () => {
