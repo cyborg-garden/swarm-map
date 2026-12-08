@@ -6,6 +6,7 @@
 # Leaves Swarm Map running as a systemd service behind Caddy, reachable at
 # https://<domain>. Safe to run again: it updates the checkout, rebuilds and
 # restarts, and keeps the operator token and the data directory as they are.
+# A later run needs no options: it reuses the ones saved by the first.
 # Guide: docs/server-install.md
 set -euo pipefail
 export LC_ALL=C
@@ -16,6 +17,10 @@ APP_HOME=/home/swarmmap
 APP_DIR=/opt/swarm-map
 ENV_DIR=/etc/swarm-map
 ENV_FILE=/etc/swarm-map/env
+# The options of the last run (domain, email, ref, repo, port). Never the token.
+SETTINGS_FILE=/etc/swarm-map/install.conf
+# Present once the operator token has been shown at the end of a run.
+TOKEN_SHOWN_MARK=/etc/swarm-map/token-shown
 UNIT_FILE=/etc/systemd/system/swarm-map.service
 CADDYFILE=/etc/caddy/Caddyfile
 MANAGED_MARK='# Managed by Swarm Map install-server.sh'
@@ -41,19 +46,23 @@ CADDY_KEY_FPR=65760C51EDEA2017CEA2CA15155B6D79CA56EA34
 # (default-address-pools): 172.17.0.0/16 to 172.31.0.0/16, and 192.168.0.0/16.
 DOCKER_BRIDGE_RANGES='172.16.0.0/12 192.168.0.0/16'
 
-# Routes the app answers without a session, for agent containers (see
-# proxy.ts: AGENT_READABLE_GET_PATHS, AGENT_CALLABLE_POST_PATHS). Agents use
-# the private port, so Caddy refuses these paths on the public side.
-AGENT_READ_PATH_RE='^/api/harnesses/[^/]+/(surfaces/[^/]+/(groups|admins)/[^/]+|policy)/?$'
-AGENT_POST_PATH_RE='^/api/harnesses/[^/]+/surfaces/[^/]+/groups/[^/]+/?$'
+# Wait for another apt or dpkg run (cloud images often start one at boot)
+# instead of failing on its lock.
+APT_OPTS=(-o DPkg::Lock::Timeout=600 -o Acquire::Retries=3)
 
-# ── Settings (flags, then SM_* environment, then defaults) ───────────────────
-DOMAIN="${SM_DOMAIN:-}"
-EMAIL="${SM_EMAIL:-}"
-REF="${SM_REF:-$DEFAULT_REF}"
-REPO="${SM_REPO:-$DEFAULT_REPO}"
-PORT="${SM_PORT:-$DEFAULT_PORT}"
+# ── Settings ─────────────────────────────────────────────────────────────────
+# Each comes from, in order: a flag, the SM_* environment, the choice saved by
+# an earlier run, the default.
+DOMAIN=""
+EMAIL=""
+REF=""
+REPO=""
+PORT=""
+# Names of the settings given by a flag or the environment on this run.
+GIVEN=""
 DRY_RUN=0
+TOKEN=""
+TOKEN_IS_NEW=0
 # FOR TESTING ONLY. With SM_INSTALL_SKIP_SERVICES=1 the script still installs
 # packages, builds and writes every file, but starts no service, sets no
 # firewall rule and requests no certificate. The result is not a working
@@ -64,8 +73,8 @@ usage() {
   cat <<'EOF'
 Usage: install-server.sh --domain <fqdn> [options]
 
-  --domain <fqdn>   Public hostname for the dashboard (required). Its DNS
-                    record must already point at this server.
+  --domain <fqdn>   Public hostname for the dashboard (required on the first
+                    run). Its DNS record must already point at this server.
   --email <addr>    Contact address for the certificate authority (optional).
   --ref <git ref>   Branch, tag or commit to install (default: main).
   --repo <url>      Repository to install from (default: the public repo).
@@ -74,7 +83,8 @@ Usage: install-server.sh --domain <fqdn> [options]
   -h, --help        Show this help.
 
 Each option can also be set in the environment: SM_DOMAIN, SM_EMAIL, SM_REF,
-SM_REPO, SM_PORT. Run as root on Ubuntu 24.04 x86_64.
+SM_REPO, SM_PORT. A later run reuses the options of the last one, so it needs
+none. Run as root on Ubuntu 24.04 x86_64.
 EOF
 }
 
@@ -214,6 +224,35 @@ WantedBy=multi-user.target
 EOF
 }
 
+# A word as a pattern that also matches when any of its letters is
+# percent-encoded: "ab" becomes "(a|%61)(b|%62)".
+pct_word() {
+  local word="$1" out="" i c
+  for ((i = 0; i < ${#word}; i++)); do
+    c="${word:i:1}"
+    out="${out}(${c}|%$(printf '%02x' "'${c}"))"
+  done
+  printf '%s' "$out"
+}
+
+# The routes the app answers without a session, for agent containers
+# (lib/auth/open-paths.ts). Agents call them over the private port, so Caddy
+# refuses them, and everything under them, for every method. Two patterns,
+# because a path can be written in more than one way:
+#   agent_path_re      for the path after Caddy has decoded and cleaned it
+#   agent_raw_uri_re   for the request line exactly as it was sent
+# Either one matching refuses the request. The dashboard's own routes
+# (.../surfaces/<platform>/admins, .../surfaces/connect, /api/surfaces/...)
+# match neither.
+agent_path_re() {
+  printf '%s' '(^|/)(policy(/|$)|surfaces/.+/(groups|admins)/.+)'
+}
+
+agent_raw_uri_re() {
+  printf '(?i)^[^?#]*/(%s(/|[?#]|$)|%s/[^?#]*/(%s|%s)/+[^/?#])' \
+    "$(pct_word policy)" "$(pct_word surfaces)" "$(pct_word groups)" "$(pct_word admins)"
+}
+
 # $1 domain, $2 port, $3 email (may be empty)
 render_caddyfile() {
   local domain="$1" port="$2" email="${3-}"
@@ -224,17 +263,11 @@ render_caddyfile() {
   cat <<EOF
 ${domain} {
 	# Agent containers call these routes without signing in, over the private
-	# port. Nobody needs them from the internet.
-	@agent_read {
-		method GET HEAD
-		path_regexp ${AGENT_READ_PATH_RE}
-	}
-	@agent_post {
-		method POST
-		path_regexp ${AGENT_POST_PATH_RE}
-	}
-	respond @agent_read 403
-	respond @agent_post 403
+	# port. They are not served here, for any method.
+	@agent_only path_regexp $(agent_path_re)
+	@agent_only_raw vars_regexp {http.request.orig_uri} $(agent_raw_uri_re)
+	respond @agent_only 403
+	respond @agent_only_raw 403
 
 	encode zstd gzip
 	# reverse_proxy sets X-Forwarded-Proto, X-Forwarded-For and X-Forwarded-Host
@@ -242,6 +275,68 @@ ${domain} {
 	reverse_proxy 127.0.0.1:${port}
 }
 EOF
+}
+
+# True when a key listing (gpg --show-keys --with-colons) holds exactly one
+# primary key and that key has the wanted fingerprint.
+#   $1 listing, $2 fingerprint
+key_listing_matches() {
+  printf '%s\n' "${1-}" | awk -F: -v want="${2-}" '
+    $1 == "pub" || $1 == "sec" { keys++; primary = 1; next }
+    $1 == "fpr" && primary { if ($10 == want) ok++; primary = 0 }
+    END { exit !(keys == 1 && ok == 1 && want != "") }'
+}
+
+# True when a setting was given by a flag or the environment on this run.
+given() {
+  case " $GIVEN " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+}
+
+settings_from_env() {
+  if [[ -n "${SM_DOMAIN+x}" ]]; then set_option --domain "$SM_DOMAIN"; fi
+  if [[ -n "${SM_EMAIL+x}" ]]; then set_option --email "$SM_EMAIL"; fi
+  if [[ -n "${SM_REF+x}" ]]; then set_option --ref "$SM_REF"; fi
+  if [[ -n "${SM_REPO+x}" ]]; then set_option --repo "$SM_REPO"; fi
+  if [[ -n "${SM_PORT+x}" ]]; then set_option --port "$SM_PORT"; fi
+}
+
+# Fill what this run did not set from the choices an earlier run saved. The
+# file is read as data, never run, and every value is validated afterwards.
+load_saved_settings() {
+  local key value
+  [[ -r "$SETTINGS_FILE" ]] || return 0
+  while IFS='=' read -r key value; do
+    case "$key" in
+      domain) given domain || DOMAIN="$value" ;;
+      email) given email || EMAIL="$value" ;;
+      ref) given ref || REF="$value" ;;
+      repo) given repo || REPO="$value" ;;
+      port) given port || PORT="$value" ;;
+    esac
+  done <"$SETTINGS_FILE"
+}
+
+render_settings_file() {
+  cat <<EOF
+${MANAGED_MARK}. The options of the last run, reused by the next.
+domain=${DOMAIN}
+email=${EMAIL}
+ref=${REF}
+repo=${REPO}
+port=${PORT}
+EOF
+}
+
+# Flags, then the environment, then saved choices, then defaults. Validates
+# the result, so nothing below this ever sees an unchecked value.
+resolve_settings() {
+  settings_from_env
+  parse_args "$@"
+  load_saved_settings
+  [[ -n "$REF" ]] || REF="$DEFAULT_REF"
+  [[ -n "$REPO" ]] || REPO="$DEFAULT_REPO"
+  [[ -n "$PORT" ]] || PORT="$DEFAULT_PORT"
+  validate_settings
 }
 
 parse_args() {
@@ -271,12 +366,13 @@ set_option() {
     --repo) REPO="$2" ;;
     --port) PORT="$2" ;;
   esac
+  GIVEN="$GIVEN ${1#--}"
 }
 
 # Refuse bad values before anything is installed or written. A rejected value
 # is never echoed back: it may hold control characters.
 validate_settings() {
-  [[ -n "$DOMAIN" ]] || die "--domain is required (see --help)"
+  [[ -n "$DOMAIN" ]] || die "--domain is required on the first run (see --help)"
   # Checked before lowercasing: a command substitution would drop a trailing
   # newline and let that value through.
   [[ "$DOMAIN" =~ ^[A-Za-z0-9.-]+$ ]] || die "--domain must be a hostname such as swarm.example.com"
@@ -301,11 +397,14 @@ run() {
   fi
 }
 
-# Run a command as the service user, from the checkout, with a clean
+# Run a command as the service user, in the given directory, with a clean
 # environment.
-as_app() {
+#   $1 directory, $2.. command
+as_app_in() {
+  local dir="$1"
+  shift
   if [[ "$DRY_RUN" == 1 ]]; then
-    printf '    [dry-run] (as %s, in %s) %s\n' "$APP_USER" "$APP_DIR" "$*"
+    printf '    [dry-run] (as %s, in %s) %s\n' "$APP_USER" "$dir" "$*"
     return 0
   fi
   # shellcheck disable=SC2016 # expanded by the inner sh, not here
@@ -313,8 +412,13 @@ as_app() {
     HOME="$APP_HOME" USER="$APP_USER" LOGNAME="$APP_USER" \
     PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     LANG=C.UTF-8 CI=1 NEXT_TELEMETRY_DISABLED=1 \
-    COREPACK_ENABLE_DOWNLOAD_PROMPT=0 npm_config_yes=true \
-    sh -c 'cd "$1" && shift && exec "$@"' sh "$APP_DIR" "$@"
+    COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+    sh -c 'cd "$1" && shift && exec "$@"' sh "$dir" "$@"
+}
+
+# The same, from the checkout.
+as_app() {
+  as_app_in "$APP_DIR" "$@"
 }
 
 # Write stdin to a file with the given owner and mode, replacing it atomically.
@@ -324,7 +428,12 @@ write_file() {
   content="$(cat)"
   if [[ "$DRY_RUN" == 1 ]]; then
     printf '    [dry-run] write %s (mode %s, owner %s):\n' "$path" "$mode" "$owner"
-    printf '%s\n' "$content" | sed -e 's/^\(HSM_OPERATOR_TOKEN=\).*/\1<generated>/' -e 's/^/        /'
+    if [[ "$mode" == 0600 ]]; then
+      # A root-only file: name its variables, never their values.
+      printf '%s\n' "$content" | sed -e 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1=<not shown>/' -e 's/^/        /'
+    else
+      printf '%s\n' "$content" | sed -e 's/^/        /'
+    fi
     return 0
   fi
   tmp="$(mktemp "${path}.XXXXXX")"
@@ -360,32 +469,34 @@ preflight() {
   info "ok: Ubuntu 24.04, x86_64"
 }
 
-# Download an apt signing key and install it only if its fingerprint matches.
+# Download an apt signing key and install it only if the download holds that
+# one key and nothing else. Anything different is refused and nothing is
+# installed.
 #   $1 url, $2 expected fingerprint, $3 destination keyring
 install_apt_key() {
-  local url="$1" want="$2" dest="$3" tmp got
+  local url="$1" want="$2" dest="$3" tmp listing
   if [[ "$DRY_RUN" == 1 ]]; then
-    info "[dry-run] fetch $url, require fingerprint $want, install as $dest"
+    info "[dry-run] fetch $url, require exactly the key $want, install as $dest"
     return 0
   fi
   tmp="$(mktemp -d)"
-  curl -fsSL --proto '=https' --tlsv1.2 "$url" -o "$tmp/key"
-  got="$(gpg --batch --no-default-keyring --homedir "$tmp" --show-keys --with-colons "$tmp/key" 2>/dev/null \
-    | awk -F: '$1 == "fpr" { print $10; exit }')"
-  if [[ "$got" != "$want" ]]; then
+  curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 "$url" -o "$tmp/key"
+  listing="$(gpg --batch --no-default-keyring --homedir "$tmp" --show-keys --with-colons "$tmp/key" 2>/dev/null || true)"
+  if ! key_listing_matches "$listing" "$want"; then
     rm -rf "$tmp"
-    die "signing key from $url has fingerprint ${got:-none}, expected $want. Nothing was installed from that source."
+    die "the signing key from $url is not exactly the expected key $want. Nothing was installed from that source."
   fi
   gpg --batch --no-default-keyring --homedir "$tmp" --dearmor <"$tmp/key" >"$tmp/key.gpg"
-  install -D -m 0644 "$tmp/key.gpg" "$dest"
+  mkdir -p "$(dirname "$dest")"
+  install -m 0644 "$tmp/key.gpg" "$dest"
   rm -rf "$tmp"
 }
 
 install_packages() {
   log "Installing system packages"
   export DEBIAN_FRONTEND=noninteractive
-  run apt-get update -q
-  run apt-get install -y -q ca-certificates curl git gnupg openssl ufw build-essential python3
+  run apt-get "${APT_OPTS[@]}" update -q
+  run apt-get "${APT_OPTS[@]}" install -y -q ca-certificates curl git gnupg openssl ufw build-essential python3
 
   log "Adding the Docker, NodeSource and Caddy apt repositories"
   install_apt_key "$DOCKER_KEY_URL" "$DOCKER_KEY_FPR" /etc/apt/keyrings/docker.gpg
@@ -408,8 +519,8 @@ Pin-Priority: 900
 EOF
 
   log "Installing Docker Engine, Node.js ${NODE_MAJOR} and Caddy"
-  run apt-get update -q
-  run apt-get install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin nodejs caddy
+  run apt-get "${APT_OPTS[@]}" update -q
+  run apt-get "${APT_OPTS[@]}" install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin nodejs caddy
   if [[ "$DRY_RUN" != 1 ]]; then
     local node_version
     node_version="$(node --version)"
@@ -436,16 +547,39 @@ create_user() {
 
 checkout_source() {
   log "Fetching ${REF} into ${APP_DIR}"
+  local stale clone
+  # A clone is made beside the target and moved into place when complete, so
+  # an interrupted run leaves only a directory of this name. Clear those.
+  for stale in "${APP_DIR}".clone.*; do
+    if [[ -d "$stale" ]]; then
+      run rm -rf -- "$stale"
+    fi
+  done
   if [[ -e "$APP_DIR" && ! -d "$APP_DIR/.git" ]]; then
-    die "${APP_DIR} exists and is not a git checkout. Move it away and run again."
+    # An empty directory is safe to replace. Anything else is not ours.
+    if [[ -d "$APP_DIR" && -z "$(ls -A "$APP_DIR")" ]]; then
+      run rmdir "$APP_DIR"
+    else
+      die "${APP_DIR} exists and is not a Swarm Map checkout. Move it away and run again."
+    fi
   fi
   if [[ ! -d "$APP_DIR/.git" ]]; then
-    run install -d -o "$APP_USER" -g "$APP_USER" -m 0755 "$APP_DIR"
-    as_app git clone --quiet -- "$REPO" "$APP_DIR"
+    clone="${APP_DIR}.clone.$$"
+    run install -d -o "$APP_USER" -g "$APP_USER" -m 0755 "$clone"
+    if ! as_app_in "$clone" git clone --quiet -- "$REPO" .; then
+      rm -rf -- "$clone"
+      die "could not clone ${REPO}. Check the network and the --repo value, then run again."
+    fi
+    run mv "$clone" "$APP_DIR"
   else
-    as_app git remote set-url origin -- "$REPO"
+    as_app git config remote.origin.url "$REPO"
+    as_app git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
   fi
-  as_app git fetch --quiet --prune --tags origin
+  # --force: a tag that moved upstream replaces the local one instead of
+  # stopping the fetch.
+  if ! as_app git fetch --quiet --prune --tags --force origin; then
+    die "could not fetch from ${REPO}. Check the network and the --repo value, then run again. Nothing was changed in ${APP_DIR}."
+  fi
   if [[ "$DRY_RUN" == 1 ]]; then
     info "[dry-run] check out origin/${REF}, or ${REF} if it is a tag or commit"
     return 0
@@ -474,10 +608,15 @@ build_app() {
   fi
 }
 
+# Save this run's options so the next run can be started without any.
+save_settings() {
+  log "Saving this run's options in ${SETTINGS_FILE}"
+  run install -d -o root -g root -m 0700 "$ENV_DIR"
+  render_settings_file | write_file "$SETTINGS_FILE" 0600 root:root
+}
+
 write_env_file() {
   log "Writing ${ENV_FILE}"
-  TOKEN_IS_NEW=0
-  TOKEN=""
   if [[ -f "$ENV_FILE" ]]; then
     TOKEN="$(sed -n 's/^HSM_OPERATOR_TOKEN=//p' "$ENV_FILE" | head -n 1)"
   fi
@@ -498,8 +637,9 @@ write_env_file() {
   else
     TOKEN="$(openssl rand -hex 32)"
     [[ ${#TOKEN} -eq 64 ]] || die "could not generate an operator token"
+    TOKEN_IS_NEW=1
+    rm -f "$TOKEN_SHOWN_MARK"
   fi
-  TOKEN_IS_NEW=1
   if [[ -f "$ENV_FILE" ]]; then
     { grep -v '^HSM_OPERATOR_TOKEN=' "$ENV_FILE" || true; echo "HSM_OPERATOR_TOKEN=${TOKEN}"; } \
       | write_file "$ENV_FILE" 0600 root:root
@@ -586,10 +726,19 @@ summary() {
     info "Testing run: files written, nothing started."
     return 0
   fi
+  # The token is shown once: at the end of the first run that gets this far.
+  local token_line="unchanged, not shown again (root can read it in ${ENV_FILE})"
+  if [[ "$DRY_RUN" == 1 ]]; then
+    token_line='<shown once, at the end of the first run>'
+  elif [[ ! -e "$TOKEN_SHOWN_MARK" ]]; then
+    token_line="$TOKEN"
+    : >"$TOKEN_SHOWN_MARK"
+    chmod 0600 "$TOKEN_SHOWN_MARK"
+  fi
   cat <<EOF
 
   Swarm Map:       https://${DOMAIN}
-  Operator token:  $(if [[ "${TOKEN_IS_NEW:-0}" == 1 ]]; then printf '%s' "$TOKEN"; else printf 'unchanged (not shown again)'; fi)
+  Operator token:  ${token_line}
   Token stored in: ${ENV_FILE} (root only), as HSM_OPERATOR_TOKEN
 
   Next: open https://${DOMAIN}/login and sign in with the operator token.
@@ -597,13 +746,24 @@ summary() {
   access, and keep the operator token for recovery.
 
   Logs:    journalctl -u swarm-map -f
-  Update:  run this installer again with the same --domain
+  Update:  run this installer again. It needs no options: it reuses the
+           domain, email, ref and port of this run.
 EOF
 }
 
+# If the run stops early after it generated a token, say where the token is.
+# The token itself is never printed here.
+on_exit() {
+  local status=$?
+  if [[ "$status" -ne 0 && "$TOKEN_IS_NEW" == 1 && -f "$ENV_FILE" ]]; then
+    printf '\nThis run stopped before it finished. It generated an operator token, stored in %s (root only), as HSM_OPERATOR_TOKEN. Run the installer again once the problem is fixed: it keeps that token and shows it when it finishes.\n' "$ENV_FILE" >&2
+  fi
+  return 0
+}
+
 main() {
-  parse_args "$@"
-  validate_settings
+  resolve_settings "$@"
+  trap on_exit EXIT
   preflight
   if [[ "$DRY_RUN" == 1 ]]; then
     log "Dry run: nothing will be changed"
@@ -611,6 +771,7 @@ main() {
   if [[ "$DRY_RUN" != 1 ]] && ! getent ahosts "$DOMAIN" >/dev/null 2>&1; then
     warn "${DOMAIN} does not resolve yet. The certificate cannot be issued until its DNS record points here."
   fi
+  save_settings
   install_packages
   create_user
   checkout_source
@@ -618,6 +779,7 @@ main() {
   write_env_file
   write_unit
   write_caddyfile
+  # The firewall is on before the app listens on its port.
   setup_firewall
   start_services
   summary
