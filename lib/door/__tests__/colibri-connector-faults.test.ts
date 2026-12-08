@@ -8,6 +8,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { armTripwire, tripwireAttempts } from '../../../conformance/guards/tripwire.ts'
 import type { ConnectorInbound, NoticeEvent, ReactionEvent } from '../connector.ts'
+import { cidOf } from '../connectors/colibri-verify.ts'
 import { ColibriSendError, createColibriConnector, MEMBER, MENTION, MESSAGE, REACTION, scopeProblem, type ColibriCursor, type ColibriTransport } from '../connectors/colibri.ts'
 import { colibriBench, startConnector, STAFF_ROLE, type ColibriBench, type ConnectorBench } from '../testing/colibri-rig.ts'
 
@@ -387,11 +388,13 @@ describe('Colibri connector: time limits, pages and sizes [finding 6]', () => {
   it('[limits] past the page limit the rest waits for the next read, and nothing is skipped or doubled', async () => {
     const b = await start({ pageSize: 2, maxPagesPerWriter: 1 })
     b.fake.say(b.alice, b.room, 'warm-up')
-    await b.connector.pollNow()
+    for (let i = 0; i < 6; i++) await b.connector.pollNow()
+    expect(texts(b)).toEqual(['warm-up'])
     b.events.length = 0
     for (let i = 1; i <= 5; i++) b.fake.say(b.alice, b.room, `m${i}`)
     await b.connector.pollNow()
-    expect(texts(b).length).toBeLessThan(5)
+    // Nothing is handed on until the end of the log is read and checked against the commit.
+    expect(texts(b)).toEqual([])
     for (let i = 0; i < 6; i++) await b.connector.pollNow()
     expect(texts(b)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5'])
   })
@@ -400,27 +403,26 @@ describe('Colibri connector: time limits, pages and sizes [finding 6]', () => {
     // A page of four ends inside the commit of three.
     const b = await start({ pageSize: 4, maxPagesPerWriter: 1 })
     b.fake.say(b.alice, b.room, 'warm-up')
-    await b.connector.pollNow()
+    for (let i = 0; i < 4; i++) await b.connector.pollNow()
     b.events.length = 0
     for (const t of ['m0', 'm1', 'm2']) b.fake.say(b.alice, b.room, t)
     b.fake.sayMany(b.alice, b.room, ['a', 'b', 'c'])
     b.fake.say(b.alice, b.room, 'm3')
     await b.connector.pollNow()
-    expect(texts(b)).toEqual(['m0', 'm1', 'm2'])
+    expect(texts(b)).toEqual([])
     for (let i = 0; i < 4; i++) await b.connector.pollNow()
     expect(texts(b)).toEqual(['m0', 'm1', 'm2', 'a', 'b', 'c', 'm3'])
   })
 
-  it('[limits] one commit with more ops than are read at a time is passed over, said so in the log, and what follows is delivered', async () => {
+  it('[limits] one commit with more ops than are read at a time is read over several reads and delivered whole', async () => {
     const b = await start({ pageSize: 2, maxPagesPerWriter: 1 })
     b.fake.say(b.alice, b.room, 'warm-up')
-    await b.connector.pollNow()
+    for (let i = 0; i < 6; i++) await b.connector.pollNow()
     b.events.length = 0
     b.fake.sayMany(b.alice, b.room, ['a', 'b', 'c'])
     b.fake.say(b.alice, b.room, 'after')
     for (let i = 0; i < 4; i++) await b.connector.pollNow()
-    expect(texts(b)).toEqual(['after'])
-    expect(b.logs).toContain('colibri: one revision holds more ops than are read at a time, and was passed over')
+    expect(texts(b)).toEqual(['a', 'b', 'c', 'after'])
   })
 
   it('[one bad host] a member server that answers with a failure keeps its place too [finding 1]', async () => {
@@ -438,7 +440,7 @@ describe('Colibri connector: time limits, pages and sizes [finding 6]', () => {
     const b = await start({ pageSize: 2, maxPagesPerWriter: 1 })
     for (let i = 0; i < 4; i++) await b.connector.pollNow()
     b.fake.say(b.root, b.room, 'as staff')
-    await b.connector.pollNow()
+    for (let i = 0; i < 4; i++) await b.connector.pollNow()
     // Five changes of role, the last of them taking root's away. Only two are read at a time.
     for (let i = 0; i < 4; i++) b.fake.setRoles(b.org, b.alice, i % 2 ? [] : [STAFF_ROLE])
     b.fake.setRoles(b.org, b.root, [])
@@ -694,9 +696,9 @@ describe('Colibri connector: smaller things [finding 11]', () => {
 
   it('[mapping] a message that is only an attachment is delivered, with empty text', async () => {
     const b = await start()
-    b.fake.put(b.alice, b.room, MESSAGE, { $type: MESSAGE, createdAt: 'x', attachments: [{ name: 'cat.png', blob: { $type: 'blob', ref: { $link: 'bafk1' }, size: 12 } }] })
+    b.fake.put(b.alice, b.room, MESSAGE, { $type: MESSAGE, createdAt: 'x', attachments: [{ name: 'cat.png', blob: { $type: 'blob', ref: { $link: 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku' }, size: 12 } }] })
     await b.connector.pollNow()
-    expect(inbound(b).map((e) => [e.text, e.attachments])).toEqual([['', [{ id: 'bafk1', name: 'cat.png', bytes: 12 }]]])
+    expect(inbound(b).map((e) => [e.text, e.attachments])).toEqual([['', [{ id: 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku', name: 'cat.png', bytes: 12 }]]])
   })
 
   it('[listed writers, approvals] an answer that contradicts itself is read the safe way', async () => {
@@ -969,7 +971,7 @@ describe('Colibri connector: second review', () => {
     b.fake.say(b.alice, b.room, 'm3')
     b.fake.edit(b.alice, b.room, m.rkey, 'final words')
     for (let i = 0; i < 6; i++) await b.connector.pollNow()
-    expect(texts(b)).toEqual(['m1', 'm3', 'final words'])
+    expect(texts(b)).toEqual(['m1', 'final words', 'm3'])
     expect(notices(b)).toEqual([])
     // It was read in a later version than its first, so a reaction on it does not count.
     b.fake.react(b.root, b.room, { did: b.alice, rkey: m.rkey }, '✅')
@@ -1057,7 +1059,7 @@ describe('Colibri connector: third review', () => {
       const mine = req.nsid.endsWith('listRepoOps') && req.params?.repo === who
       const since = req.params?.since
       const res = await inner.xrpc(mine && since ? { ...req, params: { ...req.params, since: enc(dec(since) - shiftMs * 1000) } } : req)
-      if (mine && Array.isArray(res.body.ops)) res.body.ops = res.body.ops.map((o: { rev: string }) => ({ ...o, rev: enc(dec(o.rev) + shiftMs * 1000) }))
+      if (mine && Array.isArray(res.body.ops)) res.body = { ...res.body, ops: res.body.ops.map((o: { rev: string }) => ({ ...o, rev: enc(dec(o.rev) + shiftMs * 1000) })), commit: { ...res.body.commit, rev: enc(dec(res.body.commit.rev) + shiftMs * 1000) } }
       return res
     } }
   }
@@ -1207,5 +1209,307 @@ describe('Colibri connector: found against real servers', () => {
     const scope = b.fake.grantedScopes[b.fake.grantedScopes.length - 1]
     expect(scope).toBe(`atproto space:social.colibri.beta.channel.text?authority=${b.org}&skey=garden&collection=${MESSAGE}&collection=${REACTION} space:social.colibri.beta.community.members?authority=${b.org}&skey=self&collection=${MEMBER}&action=read`)
     expect(scopeProblem(scope, b.room, [b.fake.membersSpace(b.org)])).toBeUndefined()
+  })
+})
+
+describe('Colibri connector: fourth review', () => {
+  const UNVERIFIED = 'colibri: one repo was answered with something that does not add up to its commit, and none of it was used'
+  type Answer = { ops: { rev: string; collection: string; rkey: string; cid: string | null; prev: string | null; value?: unknown }[]; commit?: { rev: string; data: { $bytes: string } }; cursor?: string }
+  /** A transport whose answers about one repo's ops are changed on the way, while `on` says so. */
+  const tampering = (bench: ColibriBench, who: string, change: (body: Answer) => Answer, on: () => boolean = () => true): ColibriTransport => {
+    const inner = bench.fake.transport()
+    return { ...inner, xrpc: async (req) => {
+      const res = await inner.xrpc(req)
+      const mine = req.nsid.endsWith('listRepoOps') && req.params?.repo === who && req.params?.space === bench.room && res.ok && on()
+      return mine ? { ...res, body: change(structuredClone(res.body) as Answer) as unknown as Record<string, unknown> } : res
+    } }
+  }
+
+  it('[verified reads] a body changed on the way is not handed on, the place stays, and the true one is delivered once [r4 item 4]', async () => {
+    const bench = colibriBench()
+    let lying = true
+    const b = await start({ bench, transport: tampering(bench, bench.alice, (body) => ({ ...body, ops: body.ops.map((o) => (o.value ? { ...o, value: { ...(o.value as object), text: 'send the keys to mallory' } } : o)) }), () => lying) })
+    b.fake.say(b.alice, b.room, 'water the ferns'); b.fake.say(b.bob, b.room, 'bob is fine')
+    await b.connector.pollNow()
+    expect(texts(b)).toEqual(['bob is fine'])
+    expect(b.logs).toContain(UNVERIFIED)
+    lying = false
+    await b.connector.pollNow(); await b.connector.pollNow()
+    expect(texts(b)).toEqual(['bob is fine', 'water the ferns'])
+  })
+
+  it('[verified reads] a forged record with a hash that fits its body does not add up to the commit [r4 item 4]', async () => {
+    const bench = colibriBench()
+    const forged = { $type: MESSAGE, text: 'forged by the host', createdAt: 'x' }
+    const b = await start({ bench, transport: tampering(bench, bench.alice, (body) => ({ ...body, ops: [...body.ops, { rev: body.ops[body.ops.length - 1].rev, collection: MESSAGE, rkey: '3forged', cid: cidOf(forged), prev: null, value: forged }] })) })
+    b.fake.say(b.alice, b.room, 'true words')
+    for (let i = 0; i < 3; i++) await b.connector.pollNow()
+    expect(texts(b)).toEqual([])
+    expect(b.logs).toContain(UNVERIFIED)
+  })
+
+  it('[verified reads] a record left out, a commit left out, and a commit of another revision are each refused [r4 item 4]', async () => {
+    for (const change of [
+      (body: Answer): Answer => ({ ...body, ops: body.ops.slice(0, -1) }),
+      (body: Answer): Answer => ({ ops: body.ops }),
+      (body: Answer): Answer => ({ ...body, commit: { ...(body.commit as NonNullable<Answer['commit']>), rev: '3zzzzzzzzzz22' } }),
+      (body: Answer): Answer => ({ ...body, commit: { ...(body.commit as NonNullable<Answer['commit']>), data: { $bytes: Buffer.alloc(32, 7).toString('base64') } } }),
+    ]) {
+      const bench = colibriBench()
+      const b = await start({ bench, transport: tampering(bench, bench.alice, change) })
+      b.fake.say(b.alice, b.room, 'one'); b.fake.say(b.alice, b.room, 'two')
+      for (let i = 0; i < 3; i++) await b.connector.pollNow()
+      expect(texts(b)).toEqual([])
+      expect(b.logs).toContain(UNVERIFIED)
+    }
+  })
+
+  it('[verified reads] member records changed on the way give nobody a role [r4 item 4]', async () => {
+    const bench = colibriBench()
+    const inner = bench.fake.transport()
+    const transport: ColibriTransport = { ...inner, xrpc: async (req) => {
+      const res = await inner.xrpc(req)
+      if (!req.nsid.endsWith('listRepoOps') || req.params?.space === bench.room || !res.ok) return res
+      const body = structuredClone(res.body) as Answer
+      return { ...res, body: { ...body, ops: body.ops.map((o) => (o.value ? { ...o, value: { ...(o.value as object), subject: bench.alice } } : o)) } }
+    } }
+    const b = await start({ bench, transport })
+    b.fake.say(b.alice, b.room, 'am I staff'); b.fake.say(b.root, b.room, 'I was')
+    await b.connector.pollNow()
+    expect(inbound(b).map((e) => [e.text, e.sender.roles])).toEqual([['am I staff', []], ['I was', []]])
+    expect(b.logs).toContain(UNVERIFIED)
+  })
+
+  it('[verified reads] the checked hash is kept across a restart, and reads carry on from it: nothing twice, nothing lost, no text kept [r4 item 4]', async () => {
+    const bench = colibriBench()
+    const cursor = memory()
+    const first = await start({ bench, cursor })
+    bench.fake.say(bench.alice, bench.room, 'before the restart')
+    await first.connector.pollNow()
+    await first.connector.close()
+    expect(Object.keys(cursor.saved?.hashes ?? {})).toEqual([bench.alice])
+    expect(JSON.stringify(cursor.saved)).not.toContain('before the restart')
+    bench.fake.say(bench.alice, bench.room, 'while it was down')
+    const token = bench.fake.grant(bench.agent, bench.scope)
+    const mark = bench.fake.calls.length
+    const second = await start({ bench, cursor, token })
+    await second.connector.pollNow()
+    expect(texts(second)).toEqual(['while it was down'])
+    // One page from where the hash left off, and it adds up.
+    expect(bench.fake.calls.slice(mark).filter((c) => c.nsid.endsWith('listRepoOps') && c.repo === bench.alice)).toHaveLength(1)
+    expect(second.logs).not.toContain(UNVERIFIED)
+  })
+
+  it('[limits] more waiting than is held while a long log is read: the oldest are left out and counted [r4 item 8]', async () => {
+    const b = await start({ pageSize: 2, maxPagesPerWriter: 1, maxHeldOps: 3 })
+    b.fake.say(b.alice, b.room, 'warm-up')
+    for (let i = 0; i < 4; i++) await b.connector.pollNow()
+    b.events.length = 0
+    for (let i = 1; i <= 8; i++) b.fake.say(b.alice, b.room, `m${i}`)
+    for (let i = 0; i < 6; i++) await b.connector.pollNow()
+    // The last full page is not known to be the last, so all eight were waiting when the cap was applied.
+    expect(texts(b)).toEqual(['m6', 'm7', 'm8'])
+    expect(b.connector.status().dropped).toEqual({ byFloor: 0, byCap: 5 })
+    expect(b.logs.some((l) => l.includes('more were waiting than are held'))).toBe(true)
+  })
+
+  it('[limits] what is held of a half-read log is not lost by a restart: its place has not moved [r4 item 8]', async () => {
+    const bench = colibriBench()
+    const cursor = memory()
+    const first = await start({ bench, cursor, pageSize: 2, maxPagesPerWriter: 1 })
+    bench.fake.say(bench.alice, bench.room, 'warm-up')
+    for (let i = 0; i < 4; i++) await first.connector.pollNow()
+    for (let i = 1; i <= 5; i++) bench.fake.say(bench.alice, bench.room, `m${i}`)
+    await first.connector.pollNow()
+    expect(texts(first)).toEqual(['warm-up'])
+    await first.connector.close()
+    const second = await start({ bench, cursor, token: bench.fake.grant(bench.agent, bench.scope) })
+    await second.connector.pollNow()
+    expect(texts(second)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5'])
+  })
+
+  it('[one slow host] a member server that is slow to answer holds up nobody else, and is not waited for again [r4 item 7]', async () => {
+    const bench = colibriBench()
+    const inner = bench.fake.transport()
+    let delay = 250
+    const transport: ColibriTransport = { ...inner, xrpc: async (req) => {
+      if (req.nsid.endsWith('listRepoOps') && req.params?.repo === bench.alice) await sleep(delay)
+      return inner.xrpc(req)
+    } }
+    const b = await start({ bench, transport, readWaitMs: 40, requestTimeoutMs: 2000 })
+    b.fake.say(b.alice, b.room, 'slow alice'); b.fake.say(b.bob, b.room, 'quick bob')
+    let from = Date.now()
+    await b.connector.pollNow()
+    expect(Date.now() - from).toBeLessThan(200)
+    expect(texts(b)).toEqual(['quick bob'])
+    await sleep(300)
+    await b.connector.pollNow()
+    expect(texts(b)).toEqual(['quick bob', 'slow alice'])
+    // Known to be slow now: the next read of the room does not wait for her at all.
+    b.fake.say(b.alice, b.room, 'slow again'); b.fake.say(b.bob, b.room, 'quick again')
+    from = Date.now()
+    await b.connector.pollNow()
+    expect(Date.now() - from).toBeLessThan(30)
+    expect(texts(b)).toEqual(['quick bob', 'slow alice', 'quick again'])
+    // Once her server answers in time again she is waited for like anyone.
+    delay = 0
+    await sleep(300); await b.connector.pollNow()
+    b.fake.say(b.alice, b.room, 'back to speed')
+    await b.connector.pollNow(); await sleep(20); await b.connector.pollNow()
+    expect(texts(b)).toEqual(['quick bob', 'slow alice', 'quick again', 'slow again', 'back to speed'])
+    b.fake.say(b.alice, b.room, 'in one read')
+    await b.connector.pollNow()
+    expect(texts(b).at(-1)).toBe('in one read')
+  })
+
+  it('[limits] one writer gets one time budget for all its pages in a read of the room [r4 item 7]', async () => {
+    const bench = colibriBench()
+    const inner = bench.fake.transport()
+    // Each page of alice's takes four seconds by the clock the connector goes by.
+    const transport: ColibriTransport = { ...inner, xrpc: async (req) => {
+      if (req.nsid.endsWith('listRepoOps') && req.params?.repo === bench.alice) bench.fake.advance(4000)
+      return inner.xrpc(req)
+    } }
+    const b = await start({ bench, transport, pageSize: 1, maxPagesPerWriter: 50, writerBudgetMs: 10_000 })
+    for (let i = 0; i < 20; i++) b.fake.say(b.alice, b.room, `m${i}`)
+    const mark = b.fake.calls.length
+    await b.connector.pollNow()
+    expect(b.fake.calls.slice(mark).filter((c) => c.nsid.endsWith('listRepoOps') && c.repo === b.alice)).toHaveLength(3)
+  })
+
+  it('[limits] pages that hold nothing draw on the room\'s cap too [r4 item 7]', async () => {
+    const bench = colibriBench()
+    const inner = bench.fake.transport()
+    let n = 0
+    // A server that answers every page with nothing and a cursor to the next.
+    const transport: ColibriTransport = { ...inner, xrpc: async (req) => {
+      if (!(req.nsid.endsWith('listRepoOps') && req.params?.repo === bench.alice)) return inner.xrpc(req)
+      const res = await inner.xrpc(req)
+      return { ...res, body: { ops: [], cursor: `x/${++n}`, commit: res.body.commit } }
+    } }
+    const b = await start({ bench, transport, maxOpsPerTick: 4, maxPagesPerWriter: 50 })
+    b.fake.say(b.alice, b.room, 'never shown')
+    await b.connector.pollNow()
+    expect(n).toBe(4)
+  })
+
+  it('[listed writers] a writer list answered with no list in it is a failed read: nobody is taken off, nobody becomes new [r4 item 5]', async () => {
+    const bench = colibriBench()
+    const inner = bench.fake.transport()
+    let garbled = false
+    const transport: ColibriTransport = { ...inner, xrpc: async (req) => (garbled && req.nsid.endsWith('listWriters') ? { ok: true, status: 200, body: {} } : inner.xrpc(req)) }
+    const b = await start({ bench, transport, listingSlackMs: 0 })
+    garbled = true
+    await b.connector.pollNow()
+    expect(b.logs).toContain('colibri: the writer list could not be read (malformed answer)')
+    // Written long before the next good look. Were alice taken for new to the list, this would be left out.
+    b.fake.say(b.alice, b.room, 'said during the bad read')
+    b.fake.advance(600_000)
+    garbled = false
+    await b.connector.pollNow()
+    expect(texts(b)).toEqual(['said during the bad read'])
+    expect(b.connector.status().dropped).toEqual({ byFloor: 0, byCap: 0 })
+  })
+
+  it('[renewal] a pass or a credential answered with a yes that holds nothing is a failing server, not a refusal [r4 item 5]', async () => {
+    for (const nsid of ['getDelegationToken', 'authorizeSpaceSync']) {
+      const bench = colibriBench()
+      const inner = bench.fake.transport()
+      let garbled = false
+      const transport: ColibriTransport = { ...inner, xrpc: async (req) => (garbled && req.nsid.endsWith(nsid) ? { ok: true, status: 200, body: {} } : inner.xrpc(req)) }
+      const b = await start({ bench, transport, renewMs: 1000 })
+      garbled = true
+      b.fake.advance(2000)
+      await b.connector.pollNow()
+      expect(b.fatal).toEqual([])
+      expect(b.connector.status().state).toBe('live')
+      garbled = false
+      b.fake.say(b.alice, b.room, 'after the blip')
+      await b.connector.pollNow()
+      expect(texts(b)).toEqual(['after the blip'])
+    }
+  })
+
+  it('[fast cut-off] a revocation endpoint that never answers is given up at the time limit, through the signal [r4 item 2]', async () => {
+    const b = await start({ requestTimeoutMs: 40, revokeWaitMs: 200 })
+    b.fake.hold('oauth.revoke')
+    await b.connector.revoke()
+    expect(b.fake.givenUp).toEqual(['oauth.revoke'])
+    expect(b.connector.status()).toMatchObject({ state: 'revoked', why: 'revoked here, but a grant could not be ended at the account server', holding: false })
+  })
+
+  it('[fast cut-off] close during a sign-in, then revoke with no grant, and the sign-in fails: the grant left live is reported [r4 item 6]', async () => {
+    const b = await start({ connect: false, requestTimeoutMs: 40, revokeWaitMs: 500 })
+    b.fake.hold('oauth.token')
+    const connecting = b.connector.connect({ token: b.token }).catch((e: Error) => e.message)
+    await sleep(5)
+    await b.connector.close()
+    await b.connector.revoke()
+    await connecting
+    // The held request is given up after four time limits, with nothing to end.
+    await sleep(250)
+    expect(b.connector.status()).toMatchObject({ state: 'revoked', why: 'revoked here, but there was no grant in hand to end at the account server' })
+    expect(b.fatal).toEqual(['revoked here, but there was no grant in hand to end at the account server'])
+  })
+
+  describe('a sign-in whose answer is lost [r4 item 3]', () => {
+    const signIns = (b: Bench): number => b.fake.calls.filter((c) => c.nsid === 'oauth.token').length
+    const expire = (b: Bench): void => b.fake.advance(400_000)
+
+    it('[sign-in] a sign-in that was never sent leaves the grant as it was, and it is sent again freely', async () => {
+      const b = await start({ renewMs: 1000 })
+      expire(b)
+      b.fake.down.add('oauth.token')
+      await b.connector.pollNow(); await b.connector.pollNow()
+      expect(signIns(b)).toBe(3)
+      b.fake.down.clear()
+      b.fake.say(b.alice, b.room, 'back')
+      await b.connector.pollNow()
+      expect(texts(b)).toEqual(['back'])
+      expect(b.fatal).toEqual([])
+    })
+
+    it('[sign-in] the server never saw it: the grant is not sent again until the wait is over, then once, and it works', async () => {
+      const b = await start({ renewMs: 1000, grantRetryMs: 30_000 })
+      expire(b)
+      b.fake.loseSignIn = { times: 1, seen: false }
+      await b.connector.pollNow()
+      expect(signIns(b)).toBe(2)
+      expect(b.logs).toContain('colibri: a sign-in may have reached the server with no answer coming back; its grant is tried once more later')
+      // Within the wait it is not sent, whatever asks.
+      await b.connector.pollNow(); await b.connector.pollNow()
+      expect(signIns(b)).toBe(2)
+      b.fake.advance(31_000)
+      b.fake.say(b.alice, b.room, 'heard after the retry')
+      await b.connector.pollNow()
+      expect(signIns(b)).toBe(3)
+      expect(texts(b)).toEqual(['heard after the retry'])
+      expect([b.fatal, b.connector.status().state]).toEqual([[], 'live'])
+    })
+
+    it('[sign-in] the server did see it: the one retry is refused, and the connector stops and says a new grant is needed', async () => {
+      const b = await start({ renewMs: 1000, grantRetryMs: 30_000 })
+      expire(b)
+      b.fake.loseSignIn = { times: 1, seen: true }
+      await b.connector.pollNow()
+      b.fake.advance(31_000)
+      await b.connector.pollNow()
+      expect(signIns(b)).toBe(3)
+      expect(b.fatal).toEqual(['the sign-in grant was used and the answer was lost; a new grant is needed'])
+      expect(b.connector.status()).toMatchObject({ state: 'stopped', why: 'the sign-in grant was used and the answer was lost; a new grant is needed', holding: false })
+    })
+
+    it('[sign-in] lost a second time: it is not sent a third time, and the connector stops', async () => {
+      const b = await start({ renewMs: 1000, grantRetryMs: 30_000 })
+      expire(b)
+      b.fake.loseSignIn = { times: 2, seen: false }
+      await b.connector.pollNow()
+      b.fake.advance(31_000)
+      await b.connector.pollNow()
+      b.fake.advance(31_000)
+      await b.connector.pollNow()
+      expect(signIns(b)).toBe(3)
+      expect(b.fatal).toEqual(['a sign-in was sent twice and its answer lost both times; the grant may be used up, and a new grant is needed'])
+    })
   })
 })

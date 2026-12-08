@@ -17,8 +17,10 @@
 //     refused at once.
 //   - An edit keeps the record's address and changes its content hash. The op
 //     that was replaced loses its body. A delete is an op with no hash.
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
+import { cidOf, cidOfBytes, SetHash } from '../connectors/colibri-verify.ts'
 import type { ColibriTransport, Grant, XrpcRequest, XrpcResponse } from '../connectors/colibri.ts'
+import { ColibriNotSent } from '../connectors/colibri.ts'
 import { MEMBER, MEMBERS_SPACE_TYPE, MENTION, MESSAGE, REACTION } from '../connectors/colibri.ts'
 
 export class RefusingFakeColibri extends Error {
@@ -58,7 +60,7 @@ const DELEGATION_SECONDS = 60
 interface Account { did: string; server: string; takenDown: boolean }
 interface Member { read: boolean; write: boolean }
 interface Op { rev: string; collection: string; rkey: string; cid: string | null; prev: string | null; value: unknown }
-interface Repo { records: Map<string, { cid: string; value: unknown }>; ops: Op[] }
+interface Repo { records: Map<string, { cid: string; value: unknown }>; ops: Op[]; hash: SetHash }
 interface Space { uri: string; authority: string; members: Map<string, Member>; writers: Map<string, string>; rev: string; listedAt: Map<string, string>; removedAt: Map<string, string> }
 interface Session { did: string; kind: 'oauth' | 'password'; scope: string; exp: number }
 interface Credential { space: string; did: string; exp: number; jti: string; key: string }
@@ -84,6 +86,10 @@ export interface FakeColibri {
   grant(did: string, scope: string): string
   /** The scope of each session handed out, as written in the answer. */
   grantedScopes: string[]
+  /** Requests a caller gave up through its signal, by name. */
+  givenUp: string[]
+  /** Make the next sign-ins go out and bring no answer back. `seen` says whether the server acted on them. */
+  loseSignIn?: { times: number; seen: boolean }
   /** How many grants of this account the server would still honour. */
   liveGrants(did: string): number
   /** A plain password session. It carries no scope. */
@@ -163,7 +169,6 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
     // The last two characters name the clock that made it.
     return `${out}22`
   }
-  const cidOf = (value: unknown): string => `bafyrei${createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 52)}`
   const secret = (kind: string): string => `${prefix}-${kind}${++serial}-${randomBytes(6).toString('hex')}`
   const serverOf = (did: string): string | undefined => accounts.get(did)?.server
   const account = (did: string): Account => {
@@ -174,7 +179,7 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
   const repoOf = (space: string, did: string): Repo => {
     const key = `${space}|${did}`
     let r = repos.get(key)
-    if (!r) { r = { records: new Map(), ops: [] }; repos.set(key, r) }
+    if (!r) { r = { records: new Map(), ops: [], hash: new SetHash() }; repos.set(key, r) }
     return r
   }
   const refuse = (status: number, error: string, message = error): XrpcResponse => ({ ok: false, status, error, body: { error, message } })
@@ -217,6 +222,7 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
     // The op that is replaced keeps its place in the log and loses its body.
     for (const op of repo.ops) if (op.collection === collection && op.rkey === rkey) op.value = null
     repo.ops.push({ rev, collection, rkey, cid, prev, value })
+    repo.hash.applyOp({ collection, rkey, cid, prev })
     if (cid === null) repo.records.delete(key)
     else repo.records.set(key, { cid, value })
     const sp = spaces.get(space)
@@ -237,7 +243,7 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
       $type: MESSAGE, text: m.text, createdAt: new Date(clock).toISOString(),
       ...(facets.length > 0 ? { facets } : {}),
       ...(m.replyTo ? { parent: m.replyTo } : {}),
-      ...(m.attachments ? { attachments: m.attachments.map((a, i) => ({ name: a.name, blob: { $type: 'blob', ref: { $link: `bafkreifake${i}${a.name.length}` }, mimeType: 'image/png', size: a.bytes } })) } : {}),
+      ...(m.attachments ? { attachments: m.attachments.map((a, i) => ({ name: a.name, blob: { $type: 'blob', ref: { $link: cidOfBytes(Buffer.from(`${i} ${a.name}`)) }, mimeType: 'image/png', size: a.bytes } })) } : {}),
     }
   }
 
@@ -322,7 +328,10 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
         if (serverOf(req.host) === undefined || serverOf(req.host) !== serverOf(repo)) return refuse(400, 'RepoNotFound')
         const since = typeof p.since === 'string' ? p.since : ''
         // Any repo asked for by name is served, listed as a writer or not. Asking only for listed ones is the reader's job.
-        const all = repos.get(`${space}|${repo}`)?.ops ?? []
+        const held = repos.get(`${space}|${repo}`)
+        // A repo nothing was ever written to is not there at all.
+        if (!held || held.ops.length === 0) return refuse(400, 'RepoNotFound')
+        const all = held.ops
         // A page at a time. A full page carries a cursor, which names the last op by revision and place.
         const from = typeof p.cursor === 'string' ? Number(p.cursor.split('/')[1]) + 1 : 0
         const limit = Number(p.limit) || fake.pageSize
@@ -332,6 +341,8 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
         return good({
           ops: page.map(({ o }) => ({ rev: o.rev, collection: o.collection, rkey: o.rkey, cid: o.cid, prev: o.prev, value: o.value })),
           ...(last && page.length === limit ? { cursor: `${last.o.rev}/${last.idx}` } : {}),
+          // Every page carries the repo's commit as it stands: its newest revision and the hash over all it holds.
+          commit: { ver: 1, repo, space, rev: all[all.length - 1].rev, data: { $bytes: held.hash.digest().toString('base64').replace(/=+$/, '') } },
         })
       }
       default: return refuse(501, 'MethodNotImplemented')
@@ -357,7 +368,7 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
 
   const issued: string[] = []
   const fake: FakeColibri = {
-    nonce, calls: [], grantedScopes: [], forgotten: 0, down: new Set(), downHosts: new Set(), silentHosts: new Set(), pageSize: 100, issued, accessTokenSeconds: 300,
+    nonce, calls: [], grantedScopes: [], givenUp: [], forgotten: 0, down: new Set(), downHosts: new Set(), silentHosts: new Set(), pageSize: 100, issued, accessTokenSeconds: 300,
     failNext(nsid, status, error, times = 1, skip = 0) { failing.set(nsid, { status, error, times, skip }) },
     sayMany(did, space, texts) {
       const rev = tid()
@@ -440,7 +451,15 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
         async refresh(refreshToken, o): Promise<Grant> {
           if (!refreshToken.startsWith(`${prefix}-`)) throw new RefusingFakeColibri('the grant is not the fake one minted for this run (value not shown)')
           fake.calls.push({ host: 'oauth', nsid: 'oauth.token', auth: 'none' })
-          if (fake.down.has('oauth.token')) throw new Error('fake colibri: unreachable')
+          // A server that cannot be reached at all: nothing was sent, and the grant is as it was.
+          if (fake.down.has('oauth.token')) throw new ColibriNotSent('fake colibri: unreachable')
+          // The request goes out and no answer comes back. Whether the server acted on it is `seen`.
+          const lose = fake.loseSignIn
+          if (lose && lose.times > 0) {
+            lose.times--
+            if (lose.seen) { const g = grants.get(refreshToken); if (g) { grants.delete(refreshToken); grants.set(secret('r'), g) } }
+            throw new Error('fake colibri: the answer was lost')
+          }
           const late = held.get('oauth.token ')
           const answer = ((): Grant => {
           const g = grants.get(refreshToken)
@@ -468,8 +487,11 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
           if (answer.ok) key ??= `did:key:zFake${randomBytes(8).toString('hex')}`
           return answer
         },
-        async revokeGrant(refreshToken) {
+        async revokeGrant(refreshToken, o) {
           fake.calls.push({ host: 'oauth', nsid: 'oauth.revoke', auth: 'none' })
+          const late = held.get('oauth.revoke ')
+          // A revocation endpoint that does not answer: the request ends only when the caller gives it up.
+          if (late) await Promise.race([late, new Promise<never>((_, reject) => o?.signal?.addEventListener('abort', () => { fake.givenUp.push('oauth.revoke'); reject(new Error('fake colibri: the request was given up')) }))])
           grants.delete(refreshToken)
         },
         credentialKey() {
