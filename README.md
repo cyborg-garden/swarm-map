@@ -36,7 +36,7 @@ Details: [Runtimes](docs/runtimes.md) and [the first door agent in the dashboard
 
 ## Quick start
 
-You need Node.js 20.9 or newer (22.18 or newer for door agents), pnpm, and Docker (Docker Desktop or OrbStack). Swarm Map uses whichever `docker` CLI is on your `PATH`.
+You need Node.js 22.14 or newer (22.18 or newer for door agents), pnpm, and Docker (Docker Desktop or OrbStack). Swarm Map uses whichever `docker` CLI is on your `PATH`.
 
 ```bash
 git clone https://github.com/cyborg-garden/swarm-map.git
@@ -173,6 +173,7 @@ Next.js 16 (App Router) and TypeScript, Tailwind CSS v4 with shadcn/ui, the Dock
 
 - [Getting Started](docs/getting-started.md): deploy a first agent
 - [Install on a server](docs/server-install.md): one command on a fresh Ubuntu server, with HTTPS
+- [Desktop app](docs/desktop.md): the macOS, Windows and Linux installers
 - [Runtimes](docs/runtimes.md): Hermes, door agents, and what was removed
 - [Migrating Existing Agents](docs/migrating.md): bring existing Hermes agents under Swarm Map
 - [Platform Setup](docs/platforms.md): Signal, Telegram, Mattermost, Discord, Slack, Google Workspace

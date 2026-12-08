@@ -1,0 +1,257 @@
+# The Colibri connector
+
+Colibri is a chat app shaped like Discord: communities, channels, roles. Each channel is an
+AT Protocol space, a room whose messages live in each member's own repo on each member's own
+server. This page says what the connector for that surface does and where each fact the rules
+read comes from. Read the [Pi slice](pi-slice.md) first if "door", "cell" or `decide()` are new
+to you.
+
+The code is `lib/door/connectors/colibri.ts`. The surface id is `colibri`.
+
+## In short
+
+- **One connector, one channel.** It is started for one channel and reads and posts nowhere else.
+  The room id is the channel's space reference, `at:space/<community>/<type>/<key>`.
+- **It decides nothing.** Every message it reads becomes an event for the door, which asks
+  `decide()`. Every post is one the door already allowed.
+- **It reads by polling.** One call asks the room which writers have something new, one reads
+  the community's member records for roles, and one more per writer with something new fetches
+  it, a page at a time. The interval is `pollMs`, one second unless set.
+- **It checks what it reads.** A member's records are handed on only when they add up to the
+  commit that member's repo vouches for. See Checked reads.
+- **It reads only when someone listens.** Until the door has registered with `onEvent`, no
+  member's repo is read and no writer's place moves.
+- **It holds no network code.** Every request goes through the transport it is given. Request
+  signing and the keys live there. There are two transports: the HTTP one for real servers
+  (`lib/door/connectors/colibri-http.ts`, see The HTTP transport) and the in-memory fake the
+  tests use.
+- **The door runs it only where the surface is named live.** The test rig
+  (`lib/door/testing/colibri-rig.ts`) is the one place that does, after it has proved the grant
+  is the fake's.
+
+```
+  member's server  <--\
+  member's server  <---+--  transport  <-->  connector  <-->  door  <-->  cell
+  community server <--/     keys, signing    one room         rules
+```
+
+## The rules it keeps
+
+| Rule | What the connector does |
+|---|---|
+| Room-scoped session | It signs in with a session whose scope names its one room: one community, one channel key, and of the room's collections only messages and reactions. A session with a wider scope, with no scope, or without a key binding is not used, and `connect()` fails. It may also hold read access to the community's members space, for roles, and nothing else. A session that carries a right to manage any room is not used. |
+| Confirmed posts | After a write it checks that the room lists this account as a writer and that the record is there with the content hash the server returned. A write that is not confirmed is taken back and the post fails. The error says what is in the room: see Posting. |
+| Listed writers only | It asks only for the repos the room lists as writers. A record in any other repo is never fetched. The room's list says who writes now and not since when, so the connector keeps the time of each look at the list. An account that turns up on the list is new to it, and two bounds apply to what it wrote before. A count is the real bound: of a new writer's records only the newest `newWriterBacklog` (20 unless set) are handed on, whatever any clock says. A time is an advisory bound on top: records older than the last look that did not show the account, less `listingSlackMs` (five minutes unless set), are left out, by the member server's own word for when they were written. Guaranteed: everything a member writes after the first look that shows it is delivered. Of what it wrote before that look, at most `newWriterBacklog` records are delivered, the newest ones. Every record left out by either bound is logged as a count and added to `status().dropped` (`byFloor`, `byCap`). Neither bound applies to a change to a message that was handed on: its edit or its removal is always passed. |
+| One writer at a time | Each writer is read on its own, eight at once at most. A read of the room waits `readWaitMs` (two seconds, or `requestTimeoutMs` if that is less) for them and then hands on what has come; a read still under way carries on and is handed on by a later read of the room. A writer whose server took longer than that is read in a lane of its own, two at a time, until it answers in time again. A member's server that fails or never answers delays its own writers. It holds one read slot until its time limit, and never more than half the slots of a lane once it has failed three times in a row. A writer's place moves only after a listener has been handed what was read. A reaction holds up nothing: the records read with it are handed on at once. |
+| Checked reads | A read of a repo's ops is asked for under a key share made for that one request, against the `#atproto_kem` key in the repo account's DID document. The answer carries the repo's commit and a code over it that only the holder of that key can make. The connector folds every op it reads into a hash over the repo's records, and checks that each record body encodes to the content hash it is listed under. When the end of the log is reached, the hash must be the one in the commit and the last revision read must be the commit's. Until then nothing of that repo is handed on. An answer with no code, a code that does not fit, a commit for another repo or space, a missing or changed record, or a commit of another revision is not used: nothing is delivered from it and the writer's place does not move. A repo is read from its start the first time; the checked hash is then kept, in the cursor too, and later reads carry on from it. The community's member records are read the same way. The room's writer list gives the revision the community's server has seen each writer at. A checked answer that stops short of that revision is out of date and is not used: nothing is delivered from it, the writer's place stays, and it is asked again. |
+| A log that starts over | A member's server starts a repo's log over when the account moves hosts or clears its records, and says so in no other way than a log that no longer adds up. A repo whose log does not add up is therefore read whole: its commit, under the same code, then every record it holds. Each record body must encode to its hash, and all of them together must add up to the commit. From a whole read the connector hands on only the difference from what it handed on before: an edit notice for a known message that changed, a delete notice for a known one that is gone, and of the rest only records whose key, which is a time, is later than the writer's place. Nothing older is handed on again. A whole read takes its writer's share of pages in one read of the room and goes on from there in the next, for as long as the repo's commit stays the same, so a large repo takes more reads of the room and is read all the same; a repo that changes meanwhile is read from its start, and `status().resync` counts those fresh starts as `restarts` and gives the reason. At the fifth fresh start of one whole read the connector says so in its log and calls `onFatal` with a sentence naming the writer, once per writer in `resyncMaxMs`; further times are counted in `status().resyncNotices`; it goes on running, and that writer is heard once its repo stands still for the length of one whole read. A whole read that fails starts over after `resyncMs` (five seconds), then twice as long each time, up to `resyncMaxMs` (ten minutes). `status().resync` names each writer being read this way, with the pages read so far, the number of failures and the reason for the last. |
+| Fair turns | One read of the room starts at most S = `maxOpsPerTick` / `pageSize` writers, each with an equal share of `maxOpsPerTick`, and whoever was started longest ago goes first. Nothing else decides the order. A writer whose read fails, because its server failed or answered falsely, has a strike; after three in a row it waits out one read of the room, then two, then four at most, and keeps its place in the order while it waits. A read to the end of its log clears the strikes; a read that got part of the way, or a whole read, leaves them. So with W listed writers that have something to read, every one of them is started at least once in every W / S (rounded up) + 4 reads of the room, whatever the others do, as long as reads settle within the read of the room that started them. A server that does not answer breaks that premise once: it holds one of the eight ordinary read slots for a whole read of the room, and is read in the slow lane from then on. With H such servers turning up at the same time, a writer waits up to H / 8 (rounded up) reads more, once. A read still under way is not started again, and writers that keep failing hold half the read slots of a lane at most. The connector keeps nothing about a writer the room no longer lists. A page with more ops than were asked for is not read at all. |
+| Sender from the repo | Who sent a record is the account whose repo it was read from. No field inside a record is read for it. |
+| Bots by roster | `botRoster` is the door's own list of agent accounts. An account on it is a bot. What an account says of itself (`selfDeclaredBot`) can mark one more account as a bot and never clears one. The agent's own account is always a bot. |
+| Approvals bind to content | The door takes two things as an answer to a request it posted: a reaction on the request, and a reply under it. The connector presents either as one only when it is on a post the connector itself made and confirmed since it connected, and only when a checked read of the agent's own repo shows that the post still is what went out. One function, `approvable`, decides, from this: the post went out whole; the checked log of the agent's own repo has shown every piece at the content hash it went out with; that log has shown none of those keys at any other hash, or deleted, in any op since before the post; a read of the agent's repo that began after the answer was read has been checked and used; and the answer's revision, set by its writer's server, is later than the post's key, which is a time. What is not shown counts against the answer. An answer therefore costs one more read of the agent's repo, made in the same read of the room and waited for `readWaitMs` at most, like any writer's; one that takes longer is used by the next read of the room. A reaction that passes is handed on under the request's id, whichever piece of a long request it is on. A reply that passes carries `replyTo`, the request's id; one that does not pass is still delivered, as an ordinary message to the agent with `replyToAgent` and without `replyTo`, so the door matches no request by it. `status().dropped.replies` counts those under a post that is, or was until it changed, a request. A reply under anyone else's message keeps its `replyTo`. What one member wrote is handed on in the order it was written. So when a member's new records hold an answer that cannot be shown yet, all of that member's new records wait together with the member's place unmoved, and are read again by each following read of the room. The wait ends at the fourth read of the room in which that member's records are held back, counted per member from the first such read and started over once the records have gone on; a read in which they are put off for want of room counts as one, and from the fourth on they come first. Each read of the room hands on at least one member whose wait is over, so when several are past their wait and do not fit in one read together, the last of them waits as many more reads as there are such members before it: a close or a crash in that time loses none of them, and they are read again and delivered once. Then they go on in order, and an answer that still cannot be judged is no answer: a reaction is let go of and a reply goes on without its reference. When the request stands unchanged and only the read of the agent's repo is missing, that is logged as such and counted in `status().dropped.unjudged`; an answer on a request that changed is counted in `status().dropped.reactions` or `replies`. A member read whole does not wait. While they wait, a member's records count last against `maxOpsPerTick`, so they take no room from the others. When one person's standing answers to a request say both yes and no, as the door reads them, the no is presented first, so the door settles on it; nothing else changes place. Nothing is held per answer, so there is no shared limit for one member to use up: what waits of a member is that member's own unread log, within the bounds under Limits, and another member's answers are judged all the same. An answer that waited carries the roles its sender holds when it is passed on. An answer is judged and presented as its record stands in what is handed on, never in a state that a later op in it replaced: a reaction taken back before it is handed on is no answer, one changed to another sign is presented once, as that sign, a reply deleted before it is handed on is not delivered, and one changed goes on once, as it then reads, and is judged as that. A member who adds to or changes what waits is judged against a read of the agent's repo begun after that. An answer that its writer's server dates before the post is not counted, is logged with that reason and counted in `status().dropped.early`: a reactor's server whose clock runs behind the door's by more than the time a person takes to react makes that person's answers not count. No post can be answered that was made before the agent's repo was read whole, before more than 5000 of its message keys changed in one read, before the connector was closed, connected again or restarted, or before a look at the room that did not list the agent as a writer; `status().listed` says whether the last look did. The 200 newest posts are kept; an older one cannot be answered. What these checks are worth, and against whom, is under Trust. Apart from this, every message handed on is remembered with its content hash, up to `knownMax` (5000 unless set), so that an edit or a delete of it is told as a notice. |
+| Credential renewal | It asks for a fresh room credential every `renewMs`, one minute unless set, on a timer of its own that no slow read delays. A refusal stops it for good: it forgets what it holds, reads no more and calls `onFatal`. A server that does not answer, fails, or says it is busy (status 408, 425, 429, 5xx) is not a refusal: reading waits and starts again when the credential is renewed. A grant is good for one sign-in: every sign-in with the same grant waits for the one request, across a close and a new connect too. A sign-in that fails before anything is sent leaves the grant as it was, and it is sent again freely. A sign-in that may have reached the server and brought no answer leaves the grant possibly spent: it is not sent again for `grantRetryMs` (30 seconds unless set), then once more. If that is refused the connector stops for good and says `the sign-in grant was used and the answer was lost; a new grant is needed`. If that answer is lost too, the grant is not sent a third time and the connector stops, saying so. A caller waits one time limit and the request stays out for four. An answer is used only while its grant is still the one in hand; otherwise the new grant it brings goes to `onGrantRotated` unused. A request that has not settled after five time limits stops the connector for good, with the reason that its grant may be spent. A session refused for its scope has the grant it brought ended at the account's server, or handed to `onGrantRotated` where that cannot be done, and the log says which. |
+| Fresh roles | A member record gives its roles to the account it names now: when it is deleted or names someone else, the account it named before loses them. Roles count only while the member records were read to their end within `rolesMaxStaleMs`, twice `renewMs` unless set. Past that nobody holds a role, in events and in `facts()`, until they are read again. |
+| Fast cut-off | `close()` drops the session and the credentials and stops reading in the same step. A read, a renewal or a sign-in already under way hands nothing on and keeps nothing. A sign-in that was under way may already have been acted on by the account's server, so it is left to settle, for one request time limit at most: the grant it brings goes to `onGrantRotated` unused, and the stored grant still works at the next start. The transport's keys are forgotten when it has settled, or at once when no sign-in is under way, and nothing else uses them in between. A connector that stops for good lets go the same way. `revoke()` cuts off the same way, leaves the connector unable to connect again, and tells the account's server the grant is over. A connector that is closed or stopped holds no grant, so the caller passes the stored one: `revoke({ grant })`. With no grant in hand and none given, `status().why` says that nothing was ended; it says the same when a sign-in was under way and brought no grant to end. After a sign-in whose answer was lost, a newer grant may be live that the connector never held: `status().why` says the grant could not be confirmed ended. The request that ends the grant in hand is given up at the end of the wait, or at its own time limit if that is shorter, and its socket closed. If the account's server has not confirmed by the end of the wait, `status().why` says so and `onFatal` is called; a confirmation that comes later withdraws that and is logged. It returns after `revokeWaitMs`, three seconds unless set. The transport keeps its keys until a sign-in that was under way has settled, six request time limits at most, so that a grant arriving late is ended too; then they are forgotten. If a grant could not be ended, `status().why` says so and `onFatal` is called with the same words. |
+| Limits | Every request has a time limit (`requestTimeoutMs`, 15 seconds) and every answer a size limit (`maxResponseBytes`, 2 MB), both passed to the transport. Lists are read in pages of `pageSize`. A writer's repo is read up to `maxPagesPerWriter` pages and for `writerBudgetMs` (one request time limit unless set) in one read of the room, and the writer list up to `maxWriterPages`; what is left waits for the next read. One read of the room takes in at most `maxOpsPerTick` ops from writers' logs, or one page where that is less than `pageSize`: a page holds `pageSize` ops at most, each writer has a share, and every page counts against the share, one that holds nothing too. A whole read of a repo whose log started over counts against the same share. While a repo's log is being read to its end, what is waiting to be handed on is held in memory, the newest `maxHeldOps` (1000 unless set), within `maxHeldBytes` for one writer (4 MB unless set) and `maxHeldBytesTotal` for all writers together (32 MB unless set), counted roughly as the length of each record; older ones are left out, logged as a count and added to `status().dropped`. One go at a writer's log stops paging once it has brought in `maxHeldBytes`. When all writers together hold too much, the oldest of whoever holds most gives way, so a writer holding less than an even share loses nothing. The same bounds hold what waits while a repo is read whole. Approvals do not depend on what is held: see Approvals bind to content. A restart in the middle of such a read loses nothing: the writer's place has not moved, and the log is read again. |
+| No direct messages | Every event is a channel message: `isDm` is false and the room kind is `channel`. A post to any other kind of room is refused. |
+
+## How facts map
+
+A message is a `social.colibri.beta.message` record. A reaction is a
+`social.colibri.beta.reaction` record in the repo of whoever reacted.
+
+| Fact | Where it comes from |
+|---|---|
+| `sender.id` | The DID of the repo the record was read from |
+| `sender.display` | The same DID |
+| `sender.isSelf` | The repo is the agent's own |
+| `sender.isBot` | The door's roster, plus the self-description hint |
+| `sender.roles` | The community's member record for that DID: role keys, as written by the community account in its members space. Only that account's repo is read. With no access to the members space, or with a reading that is too old, nobody holds a role |
+| `room.id` | The channel's space reference |
+| `room.kind`, `isDm` | Always `channel` and `false` |
+| `messageId` | The record's address: `<space>/<did>/social.colibri.beta.message/<rkey>` |
+| `mention` | A facet with a `social.colibri.beta.richtext.facet#mention` feature naming the agent's DID |
+| `inlineMention` | The text under that facet is `@` and the agent's DID, or `@` and one of `mentionNames`, and nothing else |
+| `replyToAgent` | The record's `parent` names a message of the agent's own that the connector posted or read and that is still there |
+| `replyTo` | The address of the record `parent` names. Under a post of the agent's own it is present only when that post is shown unchanged, and is then the request's id: see Approvals bind to content |
+| `text` | The record's `text`, cut at `maxInboundChars` (16 000). Empty for a message that is only attachments |
+| `attachments` | One per entry in `attachments`, up to `maxAttachments` (10): the blob's hash, its name, its size |
+| Edit notice | A later version of a record already handed on. A message whose first version was replaced before it could be read is handed on once, as a message, when its body is read |
+| Delete notice | A record already handed on is removed |
+| Reaction event | A new reaction record, with the reactor's DID as sender, on a post the connector made that a checked read of the agent's repo shows to still have the hash it went out with |
+
+The text of a message is never searched for names. Only a facet makes a mention.
+
+## Posting
+
+- `send()` writes one message record per piece of text, at most `maxMessageChars` each.
+- A reply sits under the message it answers: the first piece carries `parent`.
+- A post mentions nobody unless `maxOutboundMentions` is set above zero. Then `@<did>` in the
+  text becomes a mention facet when that DID is a listed writer of the room, up to that many per
+  post. Nobody else can be mentioned.
+- A failed post throws a `ColibriSendError`. Its `left` lists the records of the post that are
+  still stored in the room: empty when everything was taken back. `uncertain` is true when the
+  server never answered the write, so the record may or may not be there.
+- A long reply that fails part-way has its earlier pieces taken back.
+- While a post is being checked, the agent's own repo is not read.
+- `react()` writes or removes the agent's own reaction record.
+- The agent's own posts are not handed back to the door as messages heard. The connector chooses
+  each record's key before it writes, so this holds for a post whose outcome it never learned and
+  for one it could not take back.
+
+## Delivered once
+
+- What is in the room before the first connect is history and is not delivered.
+- What listed writers say while the agent is down is delivered after the next connect, once the
+  door listens. With a cursor store this holds across a restart of the process; without one, a
+  new process starts from what is in the room then.
+- A message is delivered once across a close and a new connect of the same connector.
+- With a cursor store (`cursor`), it is delivered once across a restart of the process. The
+  cursor holds revisions, message addresses, content hashes, the checked hash over each writer's
+  records, the list of writers and the time of the last look at it. It holds no text and no secret.
+  It carries the number of its shape (`v`); a stored cursor of any other shape is left unread,
+  and the connector starts as on a first connect.
+- Each refresh of the session yields a new grant. `onGrantRotated` receives it, to be stored
+  where secrets are kept.
+
+## For whoever runs it
+
+- `onFatal(why)` is called once when the connector stops for good. After that `connect()` is
+  refused: a new connector is made for a new start. It is also called, with the connector still
+  running, when a grant could not be ended and when a whole read keeps starting again:
+  `status().state` tells the cases apart.
+- A `connect()` that fails leaves the state `closed`, or `idle` if it never connected.
+- `status()` answers at any time: `state` is `idle`, `live`, `closed`, `stopped` or `revoked`,
+  `why` gives the reason for `stopped`, or says that a grant could not be ended after `revoke()`,
+  `holding` says whether any token or credential is in memory (false in every state but `live`
+  and while connecting), `dropped` counts records that were left out (`byFloor`, `byCap`) and answers that were not
+  counted as such (`reactions`, `replies`, `early`, `unjudged`), `listed` says whether the room lists the agent
+  as a writer, and `resync` lists the
+  writers whose repo is being read whole, with how far each is and why it last failed.
+- Whoever runs it stores the newest grant from `onGrantRotated` and gives it to
+  `revoke({ grant })` when the connector no longer holds one.
+- `log` receives state changes as plain lines, with no token and no message text.
+
+## The HTTP transport
+
+`createColibriHttpTransport` (`lib/door/connectors/colibri-http.ts`) talks to real servers with
+Node's own `http`, `https`, `dns` and `crypto`. The checks on a read are in
+`lib/door/connectors/colibri-verify.ts`, which uses `@noble/hashes` for BLAKE3.
+
+- **Sign-in.** It trades the grant for a session at the account's own server, with a proof of the
+  key the grant is bound to (DPoP, ES256). `loadDpopKey` supplies that key each time it is not
+  in memory. `forget()` drops every key and gives up every request under way: such a request
+  loads no key, signs nothing and sends nothing after that. A request made later starts anew. A server that does not say how long a session lasts is taken
+  to mean five minutes.
+- **Where to sign in.** The account's server names who signs its accounts in, by origin. That
+  server's own document must carry that origin as its `issuer`, and its token and revocation
+  endpoints must be at the same origin. Otherwise the grant is not sent.
+- **Sent or not.** A request that fails before a connection stands throws `ColibriNotSent`. Any
+  later failure may have reached the server.
+- **Session requests** carry the same kind of proof, bound to the request and the token.
+- **Credential requests** are signed with a key made in memory for this run, over the credential
+  and the account it is shown to.
+- **Reads of a repo's ops and of its latest commit** also carry a key share, new for each request, made against the repo
+  account's `#atproto_kem` key. The answer is handed on only when the code on it fits its commit
+  under the secret that share and that key agree on, the commit names the repo and space asked
+  for, and the commit in the body is the same one. An account with no such key is not asked.
+- **Finding servers.** An account's server and key come from its DID document: `did:plc` from
+  the directory at `plcUrl`, `did:web` from the host, which must be a plain host with at most a
+  port. The document must carry the DID asked for as its `id`. What is found is kept for
+  `resolveTtlMs` (five minutes), a failed look-up is remembered for `resolveFailTtlMs` (30
+  seconds), and look-ups of one account at the same moment share one request.
+- **Where a request may go.** A server address from a DID document is an origin and nothing
+  more: `https`, a host, maybe a port. One with a user, a path, a query or a fragment is refused.
+  The transport looks the host's name up itself, at the system's name servers, with a time limit
+  and tries of the look-up's own, `LOOKUPS_AT_ONCE` (8) names at a time; a look-up stops when
+  its request is given up. `localhost` is this machine and is not asked for. The machine's hosts file is not read: a name that exists only there does not resolve, and an entry there that points a member's host somewhere else has no effect on these look-ups. The address checks are what keeps a request away from addresses it must not reach. Every address the
+  name has must be a public one. An IPv4 address is public unless it is in a block of `SPECIAL_V4`, the transport's copy of
+  the IANA special-purpose registry: this network, private, shared, loopback, link-local,
+  protocol assignments, documentation, AS112, AMT, 6to4 relay, benchmarking, multicast and
+  reserved. An IPv6 address is public only if it is global unicast (`2000::/3`) and outside the
+  blocks of `SPECIAL_V6`: protocol assignments, documentation and 6to4. A mapped or translated
+  IPv4 address is judged as that IPv4 address. The request is sent to the addresses that were
+  checked, under the host's own name. The directory at `plcUrl` is set by whoever runs the
+  connector and is exempt.
+- **No proxy.** The transport is not made in a process where `NODE_USE_ENV_PROXY` is set
+  together with `HTTP_PROXY` or `HTTPS_PROXY`: requests would go to the proxy and not to the
+  checked address. The error says so.
+- **Ending a grant** goes to the revocation endpoint, with the caller's signal.
+- **Limits.** Every request ends at its signal or after `timeoutMs` (30 seconds), whichever comes
+  first, and its socket is closed. Looking up the host's name and the account's DID document
+  count against the same signal and the same time. An answer is counted as it arrives and the socket is closed
+  the moment it passes the caller's limit. Redirects are not followed.
+- **Answers.** A yes is a JSON object. Anything else under a success status is a failed request.
+  A server's word for an error is passed on only as a short code.
+- **In the clear.** Only `https` is used. With `allowLoopbackHttp`, servers on this machine are
+  allowed, over `https` or plain `http`; that is for a local test stack.
+- **Secrets.** No token, key or credential appears in an error or a log line.
+
+## Trust
+
+The connector reads each member's server directly, with a credential from the community's
+server. No index or app view sits between.
+
+- **The DID directory** is trusted for each account's document: its server and its
+  `#atproto_kem` key. For a `did:web` account that is the account's own host.
+- **A member's server** holds that member's `#atproto_kem` key, so it speaks for that member's
+  repo. It can say anything in the name of its own members. It can hold back what a member
+  wrote, and it can show this connector a different history of its own members than it shows
+  other readers. It cannot speak for a member on another server.
+- **Freshness.** A member's server cannot answer with a state older than the revision the
+  community's server lists for that writer: such an answer is not used. The bound is the
+  community server's knowledge. A write the member's server never reported to the community's
+  server can be held back without the connector noticing.
+- **Anything between** the connector and a member's server cannot change, add or leave out a
+  record without the read being refused.
+- **The community's server** is trusted for who the writers are, and, through its own repo in
+  the members space, for who holds which role. The operator runs it.
+- **The agent account's own server** is trusted. The operator runs it, and whoever controls the
+  agent's account can speak as the agent in any case.
+- **Members' servers are not trusted** beyond speaking for their own members, as above.
+- **What an approval shows.** A reaction carries no content hash, and neither does a reply. That
+  the approver saw exactly this text is therefore shown only relative to the agent's own server
+  being honest about the agent's repo. The checks under Approvals bind to content are defence in
+  depth against accidents and against a second client of the agent's account. They are no
+  guarantee against an agent server that answers falsely. That an answer was made after the
+  request rests on the word of the answering member's server, which speaks for that member. A change to a request made after the
+  last read of the agent's repo began is seen at the next answer, which is judged against a
+  newer read.
+
+## Tests
+
+`lib/door/__tests__/colibri-connector.test.ts` runs the connector against an in-memory fake
+(`lib/door/testing/fake-colibri.ts`) that opens no socket. Each rule above has its own tests,
+named by the rule. `lib/door/__tests__/colibri-connector-faults.test.ts` covers servers that
+fail or never answer, restarts, a post and a read at once, a close or revoke part-way through
+something, long lists, logs that start over, writers whose logs never end, and answers that
+are out of date. The tests connect first and listen after, as the door does. `lib/door/__tests__/colibri-conformance.test.ts` acts out the conformance
+scenarios that are about a message in a room, and asks `decide()` about the events the
+connector made.
+
+```sh
+npx vitest run lib/door/__tests__/colibri-connector.test.ts lib/door/__tests__/colibri-connector-faults.test.ts lib/door/__tests__/colibri-conformance.test.ts
+```
+
+`lib/door/__tests__/colibri-verify.test.ts` holds the record and set hashes to vectors made with
+the reference packages, and the secret and the code to keys made for the run. With
+`COLIBRI_REFERENCE_PACKAGES` naming a folder that holds the reference packages, it checks the
+secret and the code against them both ways.
+`lib/door/__tests__/colibri-http.test.ts` covers the HTTP transport: which
+addresses it sends to, sign-in and its discovery, ending a grant, account look-up, checked
+reads, socket limits, and that no secret reaches an error. Its servers are ones it starts on
+127.0.0.1.
+
+`lib/door/__tests__/colibri-http.stack.test.ts` runs the connector and the HTTP transport
+against a real AT Protocol stack on this machine: a room-pinned sign-in, a person's message
+with its facts, a message with a file attached, a confirmed post, edits, deletes, reactions,
+paging, a member whose records and log are cleared, a refused write outside the room, removal from the room, an ended grant, refused wide
+and managing sessions, and reads of one member through a stand-in that changes answers. It is
+outside the default suite and runs only when `COLIBRI_STACK_NET` names the file the local stack
+wrote. With `COLIBRI_STACK_LEXICONS` naming the `lexicons` folder of Colibri's lexicon package,
+the space types and records it publishes are Colibri's own. `lib/door/testing/colibri-stack.ts`
+holds its set-up, which obtains a grant with no browser for throwaway accounts.
+
+```sh
+COLIBRI_STACK_NET=/path/to/net.json COLIBRI_STACK_LEXICON_PASSWORD=... npm run colibri:stack
+```

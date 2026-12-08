@@ -1,0 +1,3 @@
+# infra/ is copied into agent containers and into the desktop installers. A
+# Windows checkout must not turn its shell scripts and Dockerfiles into CRLF.
+infra/** text=auto eol=lf

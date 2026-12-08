@@ -527,7 +527,7 @@ echo "state-init: migration/symlinks OK ($STATE owned by $uid:$gid)"
  * construction already pulled/built, and guaranteed to carry /bin/sh. The
  * entrypoint override bypasses s6 (`/init` never runs), so the script runs as
  * root, which the chown/moves need. NOTE the service/container name must NOT
- * start with `hermes-`/`seraph-` — discovery (pickContainerAdapter) would claim
+ * start with `hermes-` — discovery (pickContainerAdapter) would claim
  * it as a phantom agent.
  *
  * All shell `$` are escaped as `$$` on embed — docker compose interpolates `$`

@@ -80,13 +80,13 @@ describe('PUT admins', () => {
   })
 
   it('recreates the agent the service resolved, not the id in the URL', async () => {
-    setAdmins.mockReturnValue({ ok: true, harnessId: 'h_seraph_alpha', admins: ['100000000000000001'], dmEnvUpdated: true })
+    setAdmins.mockReturnValue({ ok: true, harnessId: 'h_scout_alpha', admins: ['100000000000000001'], dmEnvUpdated: true })
     await PUT(new Request('http://x', {
       method: 'PUT',
       body: JSON.stringify({ admins: ['100000000000000001'], actor: '100000000000000001' }),
-    }), makeParams('seraph-alpha', 'discord'))
+    }), makeParams('scout-alpha', 'discord'))
     expect(services.harness.restart).toHaveBeenCalledTimes(1)
-    expect(services.harness.restart).toHaveBeenCalledWith('h_seraph_alpha', 'recreate', { who: 'unknown' })
+    expect(services.harness.restart).toHaveBeenCalledWith('h_scout_alpha', 'recreate', { who: 'unknown' })
   })
 
   it('404 and no recreate when the service knows no such agent', async () => {

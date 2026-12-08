@@ -124,20 +124,20 @@ describe('readComposeService', () => {
     })
   })
 
-  it('reads a shorthand build context for a seraph-* service', () => {
+  it('reads a shorthand build context for a scout-* service', () => {
     // The whole reason this parser exists instead of reusing
     // readComposeBuildContext, which anchors on `^  hermes-`.
     const compose = [
       'services:',
-      '  seraph-alpha:',
+      '  scout-alpha:',
       '    build: /Users/operator/Documents/GitHub/hermes-agent-mt',
-      '    container_name: seraph-alpha',
+      '    container_name: scout-alpha',
       '    restart: unless-stopped',
     ].join('\n')
     const parsed = readComposeService(compose)
-    expect(parsed.service).toBe('seraph-alpha')
+    expect(parsed.service).toBe('scout-alpha')
     expect(parsed.buildContext).toBe('/Users/operator/Documents/GitHub/hermes-agent-mt')
-    expect(parsed.containerName).toBe('seraph-alpha')
+    expect(parsed.containerName).toBe('scout-alpha')
   })
 
   it('reads an image-only service and reports no build context', () => {
@@ -380,8 +380,8 @@ describe('driftTargets', () => {
     composeBaseDir = path.join(root, 'compose')
     for (const [name, svc] of [
       ['heron', 'hermes-heron'],
-      ['seraph-alpha', 'seraph-alpha'],
-      ['seraph-beta', 'seraph-beta'],
+      ['scout-alpha', 'scout-alpha'],
+      ['scout-beta', 'scout-beta'],
     ] as const) {
       fs.mkdirSync(path.join(composeBaseDir, name), { recursive: true })
       fs.writeFileSync(
@@ -394,18 +394,18 @@ describe('driftTargets', () => {
     fs.rmSync(root, { recursive: true, force: true })
   })
 
-  it('includes seraph-* agents that no `docker ps | grep hermes-` would ever find', () => {
+  it('includes scout-* agents that no `docker ps | grep hermes-` would ever find', () => {
     // Only heron is discovered/running. The three sentinel services are keyed
-    // seraph-* AND have no container — invisible to both halves of a grep.
+    // scout-* AND have no container — invisible to both halves of a grep.
     const targets = driftTargets({
       harnesses: [harness({ id: 'h_heron', name: 'heron', serviceName: 'hermes-heron', status: 'running' })],
       composeBaseDir,
     })
-    expect(targets.map((t) => t.name).sort()).toEqual(['heron', 'seraph-alpha', 'seraph-beta'])
-    const doer = targets.find((t) => t.name === 'seraph-alpha')!
+    expect(targets.map((t) => t.name).sort()).toEqual(['heron', 'scout-alpha', 'scout-beta'])
+    const doer = targets.find((t) => t.name === 'scout-alpha')!
     expect(doer.running).toBe(false)
-    expect(doer.service).toBe('seraph-alpha')
-    expect(doer.harnessId).toBe(harnessIdForName('seraph-alpha'))
+    expect(doer.service).toBe('scout-alpha')
+    expect(doer.harnessId).toBe(harnessIdForName('scout-alpha'))
   })
 
   it('does not double-count an agent present in both the registry and compose dirs', () => {
@@ -446,7 +446,7 @@ describe('driftTargets', () => {
       )
     }
     const targets = driftTargets({ harnesses: [], composeBaseDir })
-    expect(targets.map((t) => t.name).sort()).toEqual(['heron', 'seraph-alpha', 'seraph-beta'])
+    expect(targets.map((t) => t.name).sort()).toEqual(['heron', 'scout-alpha', 'scout-beta'])
   })
 
   it('still counts a validly named folder with no registry row and no container', () => {
@@ -484,7 +484,7 @@ describe('resolveBuildSourceDir', () => {
 
   it('prefers the compose build context over the global setting', () => {
     const cf = path.join(root, 'docker-compose.yml')
-    fs.writeFileSync(cf, ['services:', '  seraph-alpha:', '    build: /per/agent/src'].join('\n'))
+    fs.writeFileSync(cf, ['services:', '  scout-alpha:', '    build: /per/agent/src'].join('\n'))
     expect(resolveBuildSourceDir(cf, '/global/src')).toBe('/per/agent/src')
   })
 
@@ -591,7 +591,7 @@ describe('fleetDrift', () => {
     src = path.join(root, 'src')
     for (const [name, svc] of [
       ['heron', 'hermes-heron'],
-      ['seraph-alpha', 'seraph-alpha'],
+      ['scout-alpha', 'scout-alpha'],
     ] as const) {
       fs.mkdirSync(path.join(composeBaseDir, name), { recursive: true })
       fs.writeFileSync(
@@ -621,9 +621,9 @@ describe('fleetDrift', () => {
         }),
       },
     })
-    expect(result.agents.map((a) => a.name)).toEqual(['heron', 'seraph-alpha'])
+    expect(result.agents.map((a) => a.name)).toEqual(['heron', 'scout-alpha'])
     expect(result.agents.find((a) => a.name === 'heron')!.state).toBe('current')
-    expect(result.agents.find((a) => a.name === 'seraph-alpha')!.state).toBe('unknown-not-running')
+    expect(result.agents.find((a) => a.name === 'scout-alpha')!.state).toBe('unknown-not-running')
     expect(result.checkedAt).toBeGreaterThan(0)
   })
 

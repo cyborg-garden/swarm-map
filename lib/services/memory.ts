@@ -21,7 +21,6 @@ function agentDataDir(harnessName: string): string {
 // Heuristically map harness name to tier
 function inferTier(harnessName: string): HabitatTier {
   if (harnessName === 'personal') return 'individual'
-  if (harnessName.startsWith('seraph-')) return 'org'
   if (harnessNamesFromEnv(ORG_PUBLIC_HARNESSES_ENV).includes(harnessName)) return 'orgpublic'
   return 'team'
 }

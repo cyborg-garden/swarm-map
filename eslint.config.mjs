@@ -12,7 +12,16 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Desktop app: dependencies, the staged server, built installers.
+    "desktop/node_modules/**",
+    "desktop/build/**",
+    "desktop/dist/**",
   ]),
+  // The Electron shell is CommonJS: Electron loads the main script with require.
+  {
+    files: ["desktop/**/*.cjs"],
+    rules: { "@typescript-eslint/no-require-imports": "off" },
+  },
 ]);
 
 export default eslintConfig;

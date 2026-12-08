@@ -82,15 +82,15 @@ describe('POST group-invite approval', () => {
   })
 
   it('recreates the agent the service resolved, not the id in the URL', async () => {
-    approveGroupInvite.mockReturnValue({ ok: true, approved: true, updated: true, harnessId: 'h_seraph_alpha' })
-    await POST(makePost('111'), makeParams('seraph-alpha', 'telegram', '-100777'))
+    approveGroupInvite.mockReturnValue({ ok: true, approved: true, updated: true, harnessId: 'h_scout_alpha' })
+    await POST(makePost('111'), makeParams('scout-alpha', 'telegram', '-100777'))
     expect(restart).toHaveBeenCalledTimes(1)
-    expect(restart).toHaveBeenCalledWith('h_seraph_alpha', 'recreate', { who: 'agent' })
+    expect(restart).toHaveBeenCalledWith('h_scout_alpha', 'recreate', { who: 'agent' })
   })
 
   it('404 and no recreate when the service knows no such agent', async () => {
     approveGroupInvite.mockReturnValue({ ok: false, status: 404, error: 'Unknown agent' })
-    const res = await POST(makePost('111'), makeParams('h_seraph-x', 'telegram', '-100777'))
+    const res = await POST(makePost('111'), makeParams('h_scout-x', 'telegram', '-100777'))
     expect(res.status).toBe(404)
     expect(restart).not.toHaveBeenCalled()
   })

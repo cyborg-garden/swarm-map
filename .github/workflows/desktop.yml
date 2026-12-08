@@ -1,0 +1,126 @@
+name: desktop
+
+# Build the desktop installers (macOS DMG, Windows installer, Linux AppImage
+# and deb) and smoke-test each packaged app on its own OS.
+#
+# Needs no secrets: the builds are unsigned (ad-hoc on macOS). Installers are
+# uploaded as workflow artifacts; nothing is published to a release.
+#
+# Pull requests run this only when they touch the packaging. Every push to main
+# runs it too, so a server change that breaks the packaged app shows up there
+# and not first on a release tag.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'next.config.ts'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/desktop.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  # A newer push replaces a pull request's run. Every other run is grouped by
+  # its commit, so each commit on main and each tag keeps its own result.
+  group: desktop-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+            build: --mac dmg --arm64 --x64
+            app: dist/mac-arm64/Swarm Map.app/Contents/MacOS/Swarm Map
+          - name: Windows
+            os: windows-latest
+            build: --win nsis --x64
+            app: dist/win-unpacked/Swarm Map.exe
+          - name: Linux
+            os: ubuntu-latest
+            build: --linux AppImage deb --x64
+            app: dist/linux-unpacked/swarm-map
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The staged server is copied by allowlist and never includes .git,
+          # but there is no reason to leave a credential in the checkout.
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - name: Install the app
+        run: npm ci --no-audit --no-fund
+      - name: Install the desktop tooling
+        working-directory: desktop
+        # electron-builder downloads the Electron it packages, so no install
+        # script needs to run here.
+        run: npm ci --no-audit --no-fund --ignore-scripts
+      - name: Build and stage the server
+        working-directory: desktop
+        run: npm run stage
+      - name: Build installers
+        working-directory: desktop
+        shell: bash
+        env:
+          # electron-builder skips signing on a pull request unless told
+          # otherwise. The ad-hoc signature needs no secret, and a pull request
+          # must exercise the same signing path a tag build uses.
+          CSC_FOR_PULL_REQUEST: 'true'
+        run: |
+          set -euo pipefail
+          # A release tag shaped like v1.2.3 names the version; every other
+          # build keeps the one in desktop/package.json. The version is a plain
+          # string and not an array: the macOS runner's bash 3.2 treats an
+          # empty array as unset under `set -u`.
+          version=""
+          if [[ "$GITHUB_REF" =~ ^refs/tags/v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?)$ ]]; then
+            version="-c.extraMetadata.version=${BASH_REMATCH[1]}"
+          fi
+          npx electron-builder ${{ matrix.build }} $version --publish never
+      - name: Smoke-test the packaged app
+        working-directory: desktop
+        shell: bash
+        env:
+          SWARM_MAP_DESKTOP_SMOKE: '1'
+          SWARM_MAP_DESKTOP_USER_DATA: ${{ runner.temp }}/swarm-map-user-data
+          DATA_DIR: ${{ runner.temp }}/swarm-map-data
+          # Chromium's sandbox needs a setuid helper the unpacked Linux build
+          # does not have on a runner. Installed packages set it up themselves.
+          ELECTRON_DISABLE_SANDBOX: ${{ runner.os == 'Linux' && '1' || '' }}
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            out=$(xvfb-run -a "${{ matrix.app }}" 2>&1) || { echo "$out"; exit 1; }
+          else
+            out=$("${{ matrix.app }}" 2>&1) || { echo "$out"; exit 1; }
+          fi
+          echo "$out"
+          echo "$out" | grep -q '^SMOKE OK'
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: swarm-map-${{ matrix.name }}
+          path: |
+            desktop/dist/*.dmg
+            desktop/dist/*.exe
+            desktop/dist/*.AppImage
+            desktop/dist/*.deb
+          if-no-files-found: error
+          retention-days: 14

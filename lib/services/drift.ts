@@ -72,7 +72,7 @@ export type BuildSourceHead = {
 export type AgentDrift = {
   harnessId: string
   name: string
-  /** Compose service key — `hermes-<name>` or `seraph-<name>`. */
+  /** Compose service key — usually `hermes-<name>`, but any key is read. */
   service: string | null
   /** Container name we interrogate; null when nothing is running. */
   container: string | null
@@ -120,8 +120,8 @@ function expandPath(p: string): string {
  * a standalone compose file.
  *
  * Deliberately NOT reusing harness-compose's readComposeBuildContext: that one
- * anchors on `^  hermes-[\w.-]+:` and therefore returns null for the three
- * `seraph-*` services, which is exactly the class of agent this module must not
+ * anchors on `^  hermes-[\w.-]+:` and therefore returns null for a service
+ * keyed any other way, which is exactly the class of agent this module must not
  * miss. Drift detection is service-key agnostic.
  */
 export function readComposeService(compose: string): {
@@ -351,7 +351,7 @@ export function harnessIdForName(name: string): string {
  * Enumerate every agent drift should cover.
  *
  * NOT `docker ps | grep hermes-`. That misses agents twice over: services
- * keyed `seraph-<name>` never match the prefix, and any agent that is stopped or has never been started has
+ * keyed without the `hermes-` prefix never match it, and any agent that is stopped or has never been started has
  * no container to grep at all — and a stopped agent still needs to report
  * `unknown-not-running` rather than vanish from the list.
  *
@@ -360,7 +360,7 @@ export function harnessIdForName(name: string): string {
  *      which is overlays (harnesses.json) merged with live discovery;
  *   2. every compose dir under `<dataDir>/compose/*`, which is the only source
  *      that sees an agent with a compose file but no container and no overlay
- *      row — exactly the seraph-* case. Only a dir whose name could be an
+ *      row. Only a dir whose name could be an
  *      agent's counts: the id it would be reported under has to be one the API
  *      accepts (isValidHarnessId — letters, digits, '_' and '-'). A folder set
  *      aside by hand (`<name>.removed-<date>`, `<name>.bak`) still holds a

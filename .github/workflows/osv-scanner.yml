@@ -43,7 +43,9 @@ jobs:
       # (the one actually installed from, per pnpm-workspace.yaml) and a
       # package-lock.json. Scanning both is cheap and avoids a silent gap
       # if either one is ever the source of truth for a given install path.
+      # desktop/package-lock.json pins Electron and the installer tooling.
       scan-args: |-
         --lockfile=pnpm-lock.yaml
         --lockfile=package-lock.json
+        --lockfile=desktop/package-lock.json
       fail-on-vuln: false

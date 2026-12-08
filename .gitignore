@@ -79,3 +79,8 @@ conformance/out/
 
 # Per-deployment Compose overrides (see infra/signal-cli/docker-compose.override.example.yml)
 infra/signal-cli/docker-compose.override.yml
+
+# Desktop app: dependencies, the staged server, and built installers
+desktop/node_modules/
+desktop/build/
+desktop/dist/

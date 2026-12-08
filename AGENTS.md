@@ -32,7 +32,7 @@ Swarm Map (SM) — formerly Hermes Swarm Map — is an open-source admin GUI + R
 
 **Data at `~/.hermes-swarm-map/`** (configurable via `DATA_DIR`). Holds configs, encryption key, audit logs, and standalone compose files for new agents. Not in the repo.
 
-**Agents discovered from Docker.** Running containers named `hermes-*` or `seraph-*` are agents (the gate lives in the runtime adapter, `lib/services/runtime-adapter.ts`), plus any harness recorded in `harnesses.json`. The keys, tools, memory and surfaces views also scan the agents named in `SWARM_MAP_DEFAULT_HARNESSES` (comma-separated; unset means only the stock profile, `~/.hermes`). Pre-existing compose files that Swarm Map did not create (e.g. a `docker-compose.yml` inside a Hermes source checkout) are read-only — never modified.
+**Agents discovered from Docker.** Running containers named `hermes-*` are agents (the gate is `hermesAdapter.matches` in `lib/services/harness.ts`), plus any harness recorded in `harnesses.json`. The keys, tools, memory and surfaces views also scan the agents named in `SWARM_MAP_DEFAULT_HARNESSES` (comma-separated; unset means only the stock profile, `~/.hermes`). Pre-existing compose files that Swarm Map did not create (e.g. a `docker-compose.yml` inside a Hermes source checkout) are read-only — never modified.
 
 **New agents get standalone compose.** Created via wizard or API, each gets `~/.hermes-swarm-map/compose/{name}/docker-compose.yml`. This is the only compose file Swarm Map writes.
 
