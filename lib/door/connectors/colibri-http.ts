@@ -29,7 +29,7 @@
 // every key and nonce held; a request still under way ends within its time
 // limit and keeps nothing after.
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, type JsonWebKey, type KeyObject } from 'node:crypto'
-import { lookup as dnsLookup } from 'node:dns/promises'
+import { Resolver as DnsResolver } from 'node:dns/promises'
 import http from 'node:http'
 import https from 'node:https'
 import { isIP } from 'node:net'
@@ -37,8 +37,8 @@ import { ColibriNotSent, type ColibriTransport, type Grant, type XrpcRequest, ty
 import { commitFromAnswer, encapsulate, macRequest, p256DidKey } from './colibri-verify.ts'
 
 export interface Address { address: string; family: number }
-/** Every address a host name has. */
-export type Resolver = (host: string) => Promise<Address[]>
+/** Every address a host name has. A look-up that can be given up stops at the signal. */
+export type Resolver = (host: string, signal?: AbortSignal) => Promise<Address[]>
 
 export interface ColibriHttpOptions {
   /** The agent's own account. Its server is where the grant is refreshed and ended. */
@@ -62,7 +62,7 @@ export interface ColibriHttpOptions {
   maxBytes?: number
   /** The longest any one request may take, whatever its signal says. Default 30 seconds. */
   timeoutMs?: number
-  /** How a host name is looked up. Default: the system resolver. */
+  /** How a host name is looked up. Default: `nameResolver()`, which asks the system's name servers. */
   resolve?: Resolver
   /** The process environment, read once for proxy settings. Default `process.env`. */
   env?: Record<string, string | undefined>
@@ -196,7 +196,38 @@ export function endpointOrigin(text: unknown): string | undefined {
   return u.origin
 }
 
-const systemResolve: Resolver = (host) => dnsLookup(host, { all: true, verbatim: true })
+/** How many names are looked up at once. The rest wait their turn, inside their own request's time. */
+export const LOOKUPS_AT_ONCE = 8
+/**
+ * A resolver that asks name servers itself, with a time limit and a number of tries of its own, and
+ * that stops when its request is given up. It holds no thread while it waits, and looks up
+ * `LOOKUPS_AT_ONCE` names at a time. `localhost` is this machine and is not asked for.
+ */
+export function nameResolver(o: { servers?: string[]; timeoutMs?: number; tries?: number } = {}): Resolver {
+  let busy = 0
+  const queue: (() => void)[] = []
+  return async (host, signal) => {
+    if (host === 'localhost' || host.endsWith('.localhost')) return [{ address: '127.0.0.1', family: 4 }, { address: '::1', family: 6 }]
+    if (busy >= LOOKUPS_AT_ONCE) await new Promise<void>((go) => queue.push(go))
+    else busy++
+    const r = new DnsResolver({ timeout: o.timeoutMs ?? 2000, tries: o.tries ?? 2 })
+    if (o.servers) r.setServers(o.servers)
+    const stop = (): void => r.cancel()
+    try {
+      if (signal?.aborted) throw new Error('given up')
+      signal?.addEventListener('abort', stop)
+      const [v4, v6] = await Promise.allSettled([r.resolve4(host), r.resolve6(host)])
+      if (v4.status === 'rejected' && v6.status === 'rejected') throw new Error('not found')
+      return [...(v4.status === 'fulfilled' ? v4.value.map((address) => ({ address, family: 4 })) : []), ...(v6.status === 'fulfilled' ? v6.value.map((address) => ({ address, family: 6 })) : [])]
+    } finally {
+      signal?.removeEventListener('abort', stop)
+      // The turn goes to the next one waiting, or is given back.
+      const next = queue.shift()
+      if (next) next(); else busy--
+    }
+  }
+}
+const systemResolve = nameResolver()
 /** Wait for `p` no longer than `ms` and no longer than the signal allows. */
 function bounded<T>(p: Promise<T>, signal: AbortSignal | undefined, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -230,7 +261,7 @@ export async function httpSend(url: string, ask: HttpAsk): Promise<HttpAnswer> {
   else {
     if (u.hostname.endsWith('.')) u.hostname = name
     // Looking the name up counts against the request's time, and stops at its signal.
-    addresses = await bounded(Promise.resolve().then(() => (ask.resolve ?? systemResolve)(name)), ask.signal, limitMs)
+    addresses = await bounded(Promise.resolve().then(() => (ask.resolve ?? systemResolve)(name, ask.signal)), ask.signal, limitMs)
   }
   if (addresses.length === 0) throw new ColibriNotSent('colibri http: a server name could not be looked up')
   const kinds = addresses.map((a) => addressKind(a.address))

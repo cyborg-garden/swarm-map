@@ -5,10 +5,11 @@
 // checked reads, and the limits it keeps at the socket. The only servers here
 // are ones this file starts on 127.0.0.1, on ports the system picks, and stops.
 import { createECDH, createPublicKey, generateKeyPairSync, verify } from 'node:crypto'
+import dgram from 'node:dgram'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
-import { accountFacts, addressKind, SPECIAL_V4, SPECIAL_V6, createColibriHttpTransport, credentialHeaders, didWebUrl, dpopProof, endpointOrigin, httpSend, newP256, type Resolver } from '../connectors/colibri-http.ts'
+import { accountFacts, addressKind, SPECIAL_V4, SPECIAL_V6, createColibriHttpTransport, credentialHeaders, didWebUrl, dpopProof, endpointOrigin, httpSend, LOOKUPS_AT_ONCE, nameResolver, newP256, type Resolver } from '../connectors/colibri-http.ts'
 import { ColibriNotSent, type ColibriTransport } from '../connectors/colibri.ts'
 import { commitMacHeaders, decapsulate, p256DidKey, SetHash } from '../connectors/colibri-verify.ts'
 
@@ -667,5 +668,67 @@ describe('Colibri HTTP transport: secrets', () => {
     for (const line of said) for (const secret of secrets) expect(line.includes(secret) ? `${secret} in: ${line.slice(0, 80)}` : '').toBe('')
     // The proofs and signatures made with the keys are not passed on either.
     expect(said.filter((l) => /eyJ[A-Za-z0-9_-]{20,}\.eyJ/.test(l) || /Atproto-Space-Credential/i.test(l))).toEqual([])
+  })
+})
+
+describe('Colibri HTTP transport: looking a name up', () => {
+  const sockets: dgram.Socket[] = []
+  afterEach(() => { for (const s of sockets.splice(0)) s.close() })
+  /** A name server on 127.0.0.1. It answers an address question with `answer`, a documentation address, or not at all. */
+  async function nameServer(answer?: [number, number, number, number]): Promise<{ at: string; asked: string[] }> {
+    const s = dgram.createSocket('udp4')
+    sockets.push(s)
+    const asked: string[] = []
+    s.on('message', (q, from) => {
+      let name = ''
+      let i = 12
+      while (q[i] !== 0) { name += `${q.subarray(i + 1, i + 1 + q[i]).toString()}.`; i += q[i] + 1 }
+      const type = q.readUInt16BE(i + 1)
+      asked.push(`${type === 1 ? 'A' : 'AAAA'} ${name}`)
+      if (!answer) return
+      const head = Buffer.from(q.subarray(0, i + 5))
+      head[2] = 0x81; head[3] = 0x80
+      head.writeUInt16BE(type === 1 ? 1 : 0, 6); head.writeUInt16BE(0, 8); head.writeUInt16BE(0, 10)
+      const record = type === 1 ? Buffer.from([0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, ...answer]) : Buffer.alloc(0)
+      s.send(Buffer.concat([head, record]), from.port, from.address)
+    })
+    await new Promise<void>((resolve) => s.bind(0, '127.0.0.1', resolve))
+    return { at: `127.0.0.1:${s.address().port}`, asked }
+  }
+
+  it('asks the name servers itself for both kinds of address, and takes this machine\'s own name without asking', async () => {
+    const ns = await nameServer([192, 0, 2, 7])
+    const resolve = nameResolver({ servers: [ns.at], timeoutMs: 200, tries: 1 })
+    expect(await resolve('pds.example')).toEqual([{ address: '192.0.2.7', family: 4 }])
+    expect(ns.asked.sort()).toEqual(['A pds.example.', 'AAAA pds.example.'])
+    expect(await resolve('localhost')).toEqual([{ address: '127.0.0.1', family: 4 }, { address: '::1', family: 6 }])
+    expect(ns.asked).toHaveLength(2)
+  })
+
+  it('a name server that never answers costs the resolver\'s own time limit, and a look-up that is given up stops at once', async () => {
+    const ns = await nameServer()
+    const resolve = nameResolver({ servers: [ns.at], timeoutMs: 60, tries: 1 })
+    const began = Date.now()
+    await thrown(resolve('silent.example'))
+    expect(Date.now() - began).toBeLessThan(1000)
+    const slow = nameResolver({ servers: [ns.at], timeoutMs: 5000, tries: 3 })
+    const gone = new AbortController()
+    const from = Date.now()
+    const waiting = thrown(slow('silent.example', gone.signal))
+    await sleep(20)
+    gone.abort()
+    await waiting
+    expect(Date.now() - from).toBeLessThan(500)
+  })
+
+  it('many names at once are looked up a few at a time, and each still gets its turn', async () => {
+    const ns = await nameServer()
+    const resolve = nameResolver({ servers: [ns.at], timeoutMs: 80, tries: 1 })
+    const all = Array.from({ length: LOOKUPS_AT_ONCE * 2 + 3 }, (_, i) => thrown(resolve(`h${i}.example`)))
+    await sleep(30)
+    // Two questions a name, and no more names than the limit while the first ones wait.
+    expect(new Set(ns.asked.map((a) => a.split(' ')[1])).size).toBe(LOOKUPS_AT_ONCE)
+    await Promise.all(all)
+    expect(new Set(ns.asked.map((a) => a.split(' ')[1])).size).toBe(LOOKUPS_AT_ONCE * 2 + 3)
   })
 })
