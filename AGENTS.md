@@ -136,10 +136,10 @@ swarm-map/
 │   ├── surfaces/             # Surface registry: one definition per platform
 │   ├── hooks/                # React hooks (useApi)
 │   ├── types.ts              # Shared TypeScript types
-│   ├── constants.ts          # Tier colors, risk levels
+│   ├── constants.ts          # Status and risk colors
 │   └── seed.ts               # Dev seed data script
 ├── components/
-│   ├── shared/               # TierBadge, StatusDot, RiskBar, SplitButton, etc.
+│   ├── shared/               # StatusDot, RiskBar, SplitButton, etc.
 │   ├── shell/                # Sidebar, Topbar
 │   ├── wizard/               # StepIndicator
 │   ├── surfaces/             # Platform setup dialogs
@@ -163,7 +163,7 @@ All business logic in `lib/services/`. API routes are thin wrappers.
 | `ToolsService` | `tools.ts` | Discover tools from agent config.yaml + skills/ dirs |
 | `MemoryService` | `memory.ts` | Read memory scope sizes from agent data dirs |
 | `AuditService` | `audit.ts` | Append-only JSONL log, filtered queries |
-| `ConfigService` | `config.ts` | App settings, model/people/surfaces config |
+| `ConfigService` | `config.ts` | App settings, surfaces discovered from agent `.env` files |
 | `SharedVpn` | `shared-vpn.ts` | Shared gluetun VPN groups (see above) |
 | `Encryption` | `encryption.ts` | AES-256-GCM encrypt/decrypt, key file management |
 | `Storage` | `storage.ts` | JSON/JSONL file I/O for `~/.hermes-swarm-map/` |
@@ -202,7 +202,7 @@ Requests need a session: sign in at `/login` (or `POST /api/auth/login`) with `H
 
 ```bash
 pnpm install
-pnpm seed        # first run only — writes settings + tier overlays
+pnpm seed        # first run only — writes settings + starter data
 pnpm dev         # starts at http://localhost:3000 (or next free port)
 ```
 

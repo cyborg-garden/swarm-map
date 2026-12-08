@@ -4,7 +4,7 @@ import os from 'os'
 import type { Harness } from '@/lib/types'
 import { StoreCorruptError, type ReadOptions, type Storage } from './storage'
 import { AGENT_ACTOR, SYSTEM_ACTOR, type ActorOpts, type AuditService } from './audit'
-import { SURFACE_SLUGS as REGISTRY_SLUGS, isSurfaceSlug, surfaceSpec } from '@/lib/surfaces/registry'
+import { isSurfaceSlug, surfaceSpec } from '@/lib/surfaces/registry'
 import { DISCORD_DM_USERS_VAR, SIGNAL_DENY_ALL_USERS, discordDmAfterAdminSet, discordDmRefusedWarning, setEnvLine } from '@/lib/surfaces/dm-allowlist'
 import { hasDiscordSurface, readEnvValue } from './discord-thread-gate'
 import { unsupportedRowReason } from './runtime-adapter'
@@ -28,8 +28,6 @@ const UNKNOWN_AGENT = 'Unknown agent'
 const ALLOWED_USERS_VARS = DERIVED_USERS_VARS
 const GROUP_ALLOWED_VARS = DERIVED_GROUPS_VARS
 const GROUP_INVITE_POLICY_VARS = DERIVED_GROUP_INVITE_POLICY_VARS
-
-export const SUPPORTED_SURFACES: string[] = [...REGISTRY_SLUGS]
 
 export function isSupportedSurface(platform: string): boolean {
   return isSurfaceSlug(platform)

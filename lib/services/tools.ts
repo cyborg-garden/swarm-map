@@ -2,14 +2,16 @@ import fs from 'fs'
 import path from 'path'
 import os from 'os'
 import crypto from 'crypto'
-import type { Tool, HabitatTier } from '@/lib/types'
+import type { Tool } from '@/lib/types'
 import type { Storage } from './storage'
 import { defaultHarnessNames } from './default-harness-names'
 
 const TOOLS_FILE = 'tools.json'
 
-// Tool overrides stored by user (risk levels, allowed tiers)
-type ToolOverride = Pick<Tool, 'id' | 'risk' | 'allowedTiers' | 'reviewed'>
+// Tool overrides stored by user (risk level, reviewed flag)
+type ToolOverride = Pick<Tool, 'id' | 'risk' | 'reviewed'>
+// A stored row as read back: a hand-edited row may leave out risk or reviewed.
+type ToolOverrideRow = Pick<Tool, 'id'> & Partial<ToolOverride>
 
 // Agent data directory: ~/.hermes-{name}/ or ~/.hermes/ for "personal"
 function agentDataDir(harnessName: string): string {
@@ -182,7 +184,6 @@ function discoverTools(harnessNames: string[]): Map<string, { tool: Tool; harnes
           name: rawName,
           source,
           risk: defaultRisk(source),
-          allowedTiers: ['individual', 'team', 'org', 'orgpublic', 'public'] as HabitatTier[],
           reviewed: true,
           description: `Discovered from agent: ${name}`,
         }
@@ -194,37 +195,23 @@ function discoverTools(harnessNames: string[]): Map<string, { tool: Tool; harnes
   return registry
 }
 
-// Maximum risk level allowed per tier for default tool assignment
-const TIER_MAX_RISK: Record<HabitatTier, number> = {
-  individual: 2,  // safe + low
-  team: 3,        // safe + low + medium
-  org: 5,         // all risk levels
-  orgpublic: 2,   // conservative (public-facing)
-  public: 1,      // minimal (safe only)
-}
-
-/**
- * Returns tool IDs that should be assigned by default for a given tier.
- * A tool is included if:
- *   1. Its risk level is within the tier's max risk threshold
- *   2. Its allowedTiers includes this tier
- */
-export function getDefaultToolsForTier(tier: HabitatTier, allTools: Tool[]): string[] {
-  const maxRisk = TIER_MAX_RISK[tier] ?? 2
-  return allTools
-    .filter((t) => t.risk <= maxRisk && t.allowedTiers.includes(tier))
-    .map((t) => t.id)
-}
-
 export class ToolsService {
   constructor(private storage: Storage) {}
 
   // Load user overrides for specific tool IDs
-  private loadOverrides(): Map<string, ToolOverride> {
+  private loadOverrides(): Map<string, ToolOverrideRow> {
     const stored = this.storage.read<ToolOverride[]>(TOOLS_FILE, [])
-    const map = new Map<string, ToolOverride>()
-    for (const o of stored) {
-      map.set(o.id, o)
+    const map = new Map<string, ToolOverrideRow>()
+    // Pick the known fields: a tools.json row may carry keys this version
+    // has no use for (such as `allowedTiers`), and those are not part of a Tool.
+    // A field the row leaves out stays out, so the discovered value stands.
+    for (const { id, risk, reviewed } of stored as Partial<ToolOverride>[]) {
+      if (typeof id !== 'string') continue
+      map.set(id, {
+        id,
+        ...(risk !== undefined ? { risk } : {}),
+        ...(reviewed !== undefined ? { reviewed } : {}),
+      })
     }
     return map
   }
@@ -262,7 +249,6 @@ export class ToolsService {
     const safePartial: ToolOverride = {
       id,
       risk: (partial.risk as Tool['risk']) ?? 1,
-      allowedTiers: partial.allowedTiers ?? ['individual'],
       reviewed: partial.reviewed ?? false,
     }
     if (index !== -1) {

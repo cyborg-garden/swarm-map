@@ -41,15 +41,6 @@ export default function SettingsPage() {
     toast.success(next ? 'Local build enabled' : 'Local build disabled')
   }
 
-  async function toggleLocalApi() {
-    if (!settings) return
-    const next = !settings.localApiEnabled
-    await updateSetting({ localApiEnabled: next })
-    toast.success(next ? 'Local API enabled' : 'Local API disabled')
-  }
-
-  const localApiPort = settings?.localApiPort ?? 8600
-
   const [bulkLocking, setBulkLocking] = useState(false)
   const [signalStatus, setSignalStatus] = useState<{
     accounts: string[]
@@ -206,49 +197,6 @@ export default function SettingsPage() {
         )}
       </section>
 
-      {/* Local API */}
-      {!sLoading && settings && (
-        <section>
-          <h3 className="text-base font-medium mb-3">Local API</h3>
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3 text-sm">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="font-medium">Expose harnesses via local API</p>
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  When enabled, running harnesses are accessible at a local HTTP endpoint for external tools and scripts.
-                </p>
-              </div>
-              <Switch
-                checked={!!settings.localApiEnabled}
-                onCheckedChange={toggleLocalApi}
-                disabled={saving}
-              />
-            </div>
-            {settings.localApiEnabled && (
-              <div className="rounded-lg bg-[var(--bg)] border border-[var(--border)] p-3 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-muted-foreground">Endpoint</span>
-                  <code className="text-xs font-mono bg-muted px-2 py-0.5 rounded">
-                    http://localhost:{localApiPort}/v1
-                  </code>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-muted-foreground">Port</span>
-                  <PortInput
-                    value={localApiPort}
-                    onSave={(port) => updateSetting({ localApiPort: port })}
-                    disabled={saving}
-                  />
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  Available routes: <code className="font-mono">/v1/harnesses</code>, <code className="font-mono">/v1/harnesses/:id</code>, <code className="font-mono">/v1/harnesses/:id/restart</code>
-                </p>
-              </div>
-            )}
-          </div>
-        </section>
-      )}
-
     </div>
   )
 }
@@ -263,63 +211,3 @@ function Row({ label, value, mono }: { label: string; value: string; mono?: bool
     </div>
   )
 }
-
-function PortInput({ value, onSave, disabled }: { value: number; onSave: (v: number) => void; disabled: boolean }) {
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState(String(value))
-
-  if (!editing) {
-    return (
-      <button
-        onClick={() => { setDraft(String(value)); setEditing(true) }}
-        className="text-xs font-mono px-2 py-0.5 rounded border border-transparent hover:border-[var(--border)] transition-colors"
-        disabled={disabled}
-      >
-        {value}
-      </button>
-    )
-  }
-
-  return (
-    <div className="flex items-center gap-1">
-      <input
-        type="number"
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            const port = parseInt(draft, 10)
-            if (port > 0 && port < 65536) {
-              onSave(port)
-              setEditing(false)
-            }
-          }
-          if (e.key === 'Escape') setEditing(false)
-        }}
-        className="w-20 text-xs font-mono border border-[var(--border)] rounded px-1.5 py-0.5 bg-[var(--bg)]"
-        autoFocus
-        min={1}
-        max={65535}
-      />
-      <button
-        onClick={() => {
-          const port = parseInt(draft, 10)
-          if (port > 0 && port < 65536) {
-            onSave(port)
-            setEditing(false)
-          }
-        }}
-        className="text-xs text-[var(--accent)] hover:underline"
-      >
-        Save
-      </button>
-      <button
-        onClick={() => setEditing(false)}
-        className="text-xs text-muted-foreground hover:underline"
-      >
-        Cancel
-      </button>
-    </div>
-  )
-}
-

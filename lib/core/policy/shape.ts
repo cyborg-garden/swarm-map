@@ -10,7 +10,7 @@ import { parseWebEntry } from '../tools/web.ts'
 
 const POSTURES = ['private', 'team', 'public']
 const MODES = ['door', 'native']
-export const SURFACE_IDS = ['discord', 'signal', 'slack', 'telegram', 'mattermost', 'fake']
+export const SURFACE_IDS = ['discord', 'signal', 'slack', 'telegram', 'mattermost', 'colibri', 'fake']
 const ROOM_MODES = ['mention', 'free', 'ignore']
 const DM_MODES = ['closed', 'allowlist', 'pairing', 'open']
 const BOT_MODES = ['none', 'mentions', 'all']

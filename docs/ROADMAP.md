@@ -59,7 +59,7 @@ V1 is complete. Items that were "should ship" moved to V2 on 2026-05-28.
 Controls what each agent can do, and who can make it do what.
 It touches several systems, so it moved to V2.
 
-**Idea:** every capability (tool, skill, plugin, env key) has a risk level. Habitat tiers set defaults. Admins adjust per agent. Non-admins get a smaller set.
+**Idea:** every capability (tool, skill, plugin, env key) has a risk level. A habitat tier sets defaults. Admins adjust per agent. Non-admins get a smaller set.
 
 #### 1. Risk levels
 
@@ -73,6 +73,8 @@ It touches several systems, so it moved to V2.
 A risk level belongs to the capability, not to an agent's config. Swarm Map keeps the registry.
 
 #### 2. Tier defaults
+
+Swarm Map has no tier today. This proposal adds one: a per-agent setting whose only job is to pick the starting capability profile below.
 
 | Tier | safe | moderate | dangerous | critical |
 |------|------|----------|-----------|----------|
@@ -157,9 +159,9 @@ Door agents already work this way: tools are off until the rules turn one on, th
 - [ ] **Alerts** when a cascade is exhausted, memory nears its limit, errors spike or a container restarts.
 - [ ] **Per-user session keys** in multi-tenant groups. A patch to the fork, alongside memory scoping.
 - [ ] **Which model is live.** Show the model each agent is using, including per-session `/model` overrides.
-- [ ] **Context-scoped skills.** Skills scoped per chat surface, like memory. An admin can promote one to global, so content does not leak at org tier.
+- [ ] **Context-scoped skills.** Skills scoped per chat surface, like memory. An admin can promote one to global, so content does not leak in an org-wide agent.
 - [ ] **Admin-only global skill writes.** Non-admins create context-local skills only.
-- [ ] **Editable, enforced habitat tiers**, with per-tier tool defaults set from the UI.
+- [ ] **Enforced habitat tiers**, with per-tier tool defaults set from the UI. See [Capability gating](#capability-gating).
 - [ ] **Tool sharing between agents** through the capability library.
 - [ ] **Plugin browser.** Install plugins from the UI. Today they are added by hand under `$HERMES_HOME/plugins/`.
 - [ ] **Upstream RFC: a `memory:scope` hook.** Proposed to NousResearch so plugins can scope memory without patching core. If accepted, the fork needs no core patches.
@@ -256,7 +258,7 @@ Swarm Map configures; Hermes enforces. These items need changes in [hermes-agent
 - The system prompt snapshot, which merges global memory (admin-controlled) and the context's own memory (user-controlled)
 
 **Shared across every chat surface of one agent:**
-- Skills. One made in any context can be used from all of them. At team tier, skills are a commons.
+- Skills. One made in any context can be used from all of them. For an agent shared by a team, skills are a commons.
 - Files. The agent reads and writes one home directory, whichever group triggered it.
 - Tool definitions.
 - The model cascade and the rest of `config.yaml`.
@@ -264,7 +266,7 @@ Swarm Map configures; Hermes enforces. These items need changes in [hermes-agent
 **What this means for operators:**
 - An agent in several groups shares its skills between them. A skill made in group A can be used in group B.
 - Memory isolation stops conversation context leaking. Skills are named, explicit artifacts, and are shared on purpose.
-- At team tier that is useful: skills build up across every conversation. At org or public tier, strict separation needs context-scoped skills (V2).
+- For a team agent that is useful: skills build up across every conversation. For an org-wide or public agent, strict separation needs context-scoped skills (V2).
 - Files the agent creates (downloads, outputs) are not scoped per context.
 
 **Admin controls:**
@@ -279,7 +281,7 @@ Door agents keep notes per room, and one room's notes never reach another. See [
 
 1. **Native mode: Swarm Map configures, the harness enforces.** This is how Hermes agents work: Swarm Map writes env vars and config, and Hermes reads them. **Door mode: the door enforces.** A rule never depends on the harness honouring it (see V3).
 2. **No permission matrix.** Flat per-surface admin lists, set through env vars. No cross-product of groups, tiers and tools.
-3. **Tiers are labels.** They suggest defaults. They do not bind permissions.
+3. **No label without an effect.** A setting is shown only when it changes what an agent does. A habitat tier belongs with capability gating, where it has defaults to set.
 4. **The wizard makes secure agents.** Every agent it creates gets baseline security with no manual config.
 5. **Settings survive restarts.** Every toggle must round-trip through `GET`, the UI, `PUT` and a rebuild without losing data.
 6. **Two sources of approved users.** Static (`.env`) and dynamic (the pairing store). The admin UI shows both.

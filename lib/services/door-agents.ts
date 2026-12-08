@@ -181,7 +181,6 @@ export class DoorAgentService implements DoorRuntimeAdapter {
       health: { errors: 0 },
       persona: record?.rules.persona.description || record?.rules.persona.name || name,
       // Every door agent is closed to a listed set of people in one channel.
-      tier: 'team',
       platform: 'discord',
       channel: record?.rules.discord.channelId ?? '',
       lastSeen: 0,

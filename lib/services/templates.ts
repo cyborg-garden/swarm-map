@@ -62,9 +62,3 @@ export async function installBaselineTemplates(
 ): Promise<InstallResult[]> {
   return (await provisionBasePackage(agentDataDir, sel)).install
 }
-
-/**
- * @deprecated Read the manifest (infra/artifacts.json) instead. Retained only for
- * callers that still reference the plugin name list; will be removed in Phase 2.
- */
-export const TEMPLATE_PLUGINS = ['swarm_map_policy', 'boot_md', 'credential_redactor']

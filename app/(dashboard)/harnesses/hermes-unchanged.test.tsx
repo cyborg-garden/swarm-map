@@ -18,7 +18,7 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.setConfig({ testTimeout: 20000 })
 
 const ALPHA = {
-  id: 'h_alpha', name: 'alpha', runtime: 'hermes', status: 'running', tier: 'team', platform: 'discord', channel: 'general',
+  id: 'h_alpha', name: 'alpha', runtime: 'hermes', status: 'running', platform: 'discord', channel: 'general',
   persona: 'An example agent', models: ['provider/model-a'], tools: [], costToday: 1.5, invocations: 7, cpu: 3, mem: 120,
   lastSeen: 0, health: { errors: 0 },
 }

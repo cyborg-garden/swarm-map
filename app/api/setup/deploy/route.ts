@@ -56,7 +56,7 @@ export async function POST(request: Request) {
   }
   try {
     const body = await request.json()
-    const { name, fallbackModel, persona, tier,
+    const { name, fallbackModel, persona,
       mattermostEnabled, mattermostUrl, mattermostToken,
       telegramEnabled, telegramToken, discordEnabled, discordToken,
       slackEnabled, slackBotToken, slackAppToken, signalEnabled, signalPhone,
@@ -566,7 +566,6 @@ If this is your very first startup ever, introduce yourself briefly in your home
     // Register overlay via harness service
     const overlay = await services.harness.createOverlay({
       name: slug,
-      tier: tier ?? 'individual',
       platform: telegramEnabled ? 'telegram' : discordEnabled ? 'discord' : slackEnabled ? 'slack' : mattermostEnabled ? 'mattermost' : 'hermes',
       channel: `:${port}`,
       models: fallbackModel ? [primaryModel, fallbackModel] : [primaryModel],
