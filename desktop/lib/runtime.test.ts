@@ -5,7 +5,7 @@ import os from 'os'
 import path from 'path'
 import runtime from './runtime.cjs'
 
-const { augmentPath, bindHost, buildServerEnv, choosePort, ensureOperatorToken, parseEnvFile, PortBusyError } = runtime
+const { augmentPath, bindHost, buildServerEnv, choosePort, connectHost, ensureOperatorToken, parseEnvFile, PortBusyError } = runtime
 
 describe('augmentPath', () => {
   it('adds the macOS Docker install locations after the existing PATH', () => {
@@ -108,12 +108,40 @@ describe('bindHost', () => {
     expect(bindHost('win32', {})).toBe('127.0.0.1')
   })
 
-  it('binds every interface on Linux, where agents arrive over the Docker bridge', () => {
-    expect(bindHost('linux', {})).toBe('0.0.0.0')
+  it('binds the Docker bridge address on Linux, where agents arrive over it', () => {
+    const interfaces = {
+      lo: [{ family: 'IPv4', address: '127.0.0.1', internal: true }],
+      docker0: [
+        { family: 'IPv6', address: 'fe80::1', internal: false },
+        { family: 'IPv4', address: '172.17.0.1', internal: false },
+      ],
+    }
+    expect(bindHost('linux', {}, interfaces)).toBe('172.17.0.1')
+  })
+
+  it('stays on loopback on Linux when there is no Docker bridge', () => {
+    expect(bindHost('linux', {}, { lo: [{ family: 'IPv4', address: '127.0.0.1', internal: true }] })).toBe('127.0.0.1')
+  })
+
+  it('ignores a Docker bridge on other platforms', () => {
+    const interfaces = { docker0: [{ family: 'IPv4', address: '172.17.0.1', internal: false }] }
+    expect(bindHost('darwin', {}, interfaces)).toBe('127.0.0.1')
   })
 
   it('honours an explicit override', () => {
     expect(bindHost('darwin', { SWARM_MAP_DESKTOP_HOST: '0.0.0.0' })).toBe('0.0.0.0')
+  })
+})
+
+describe('connectHost', () => {
+  it('reaches a wildcard bind over loopback', () => {
+    expect(connectHost('0.0.0.0')).toBe('127.0.0.1')
+    expect(connectHost('::')).toBe('[::1]')
+  })
+
+  it('reaches a specific address at that address', () => {
+    expect(connectHost('172.17.0.1')).toBe('172.17.0.1')
+    expect(connectHost('fd00::1')).toBe('[fd00::1]')
   })
 })
 

@@ -142,20 +142,41 @@ async function choosePort({ pinned, saved, isFree, start = DEFAULT_PORT, width =
 /**
  * The address the server binds.
  *
- * Docker Desktop and OrbStack forward `host.docker.internal` to the host's
- * loopback, so macOS and Windows stay on 127.0.0.1 and the dashboard is not
- * offered to the local network. On Linux the same name resolves to the Docker
- * bridge address, which loopback does not answer, so agents could not reach
- * their policy endpoint; Linux binds every interface, as a server install does.
+ * Loopback wherever agents can reach it. Docker Desktop and OrbStack forward
+ * `host.docker.internal` to the host's loopback, so macOS and Windows stay on
+ * 127.0.0.1 and the dashboard is never offered to the local network.
+ *
+ * Docker Engine on Linux has no such forwarding: containers reach the host at
+ * the default bridge's address. When that bridge (`docker0`) exists the server
+ * binds its address, which containers and the host itself can reach but other
+ * machines on the network cannot.
  *
  * @param {string} platform
  * @param {Record<string, string | undefined>} [env]
+ * @param {Record<string, Array<{ family: string | number, address: string, internal: boolean }> | undefined>} [interfaces]
  * @returns {string}
  */
-function bindHost(platform, env = {}) {
+function bindHost(platform, env = {}, interfaces = {}) {
   const override = (env.SWARM_MAP_DESKTOP_HOST || '').trim()
   if (override) return override
-  return platform === 'linux' ? '0.0.0.0' : '127.0.0.1'
+  if (platform === 'linux') {
+    const bridge = (interfaces.docker0 || []).find((a) => a.family === 'IPv4' || a.family === 4)
+    if (bridge) return bridge.address
+  }
+  return '127.0.0.1'
+}
+
+/**
+ * The address the shell itself uses to reach a server bound to `host`. A
+ * wildcard bind is reached over loopback; a specific address only answers there.
+ *
+ * @param {string} host
+ * @returns {string}
+ */
+function connectHost(host) {
+  if (host === '0.0.0.0' || host === '') return '127.0.0.1'
+  if (host === '::') return '[::1]'
+  return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
 }
 
 /**
@@ -207,6 +228,7 @@ module.exports = {
   bindHost,
   buildServerEnv,
   choosePort,
+  connectHost,
   ensureOperatorToken,
   parseEnvFile,
   readJson,

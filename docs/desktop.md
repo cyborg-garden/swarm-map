@@ -20,19 +20,32 @@ laptop or workstation where you want Swarm Map without a checkout or a terminal.
   port in their configuration, so the app refuses to start on a different port
   and tells you the port is busy instead.
 - **Shares your data.** State lives in `~/.hermes-swarm-map`, the same place a
-  server install uses, so the app picks up existing agents.
+  server install uses, so the app lists existing agents.
+
+Run one Swarm Map per data directory. The app refuses to start on a port that
+already answers, but a server install on another port is invisible to it, and
+two servers over the same data both run the startup repairs and schedulers.
+
+Agents call back on the port that was in use when they were created. To take
+over agents from a server install, give the app that install's port with
+`SWARM_MAP_DESKTOP_PORT`.
 
 ## Network exposure
 
-On macOS and Windows the server listens on `127.0.0.1` only. Docker Desktop and
-OrbStack forward `host.docker.internal` to the host's loopback, so agents still
-reach their policy endpoint.
+The server never listens on the local network by default.
 
-On Linux the server listens on every interface. Containers reach the host
-through the Docker bridge address, which loopback does not answer. Every route
-that reads or changes operator data still requires the operator session.
+On macOS and Windows it listens on `127.0.0.1`. Docker Desktop and OrbStack
+forward `host.docker.internal` to the host's loopback, so agents still reach
+their policy endpoint.
 
-Set `SWARM_MAP_DESKTOP_HOST` to choose the address yourself.
+On Linux with Docker Engine it listens on the address of the default Docker
+bridge (`docker0`, usually `172.17.0.1`), which containers and the host can
+reach and other machines cannot. Without that bridge it listens on `127.0.0.1`.
+
+Set `SWARM_MAP_DESKTOP_HOST` to choose the address yourself. On any address
+other machines can reach, the few routes agents call without a session (their
+policy read, the admin and group checks, and the group-invite approval) are
+reachable from those machines too, over plain HTTP.
 
 ## Files
 
@@ -72,6 +85,11 @@ plus two of its own:
 - **No auto-update.** Install a newer build over the old one.
 - **Windows is build-tested only.** The installer is built and the packaged app
   starts in CI. Agent operations on a Windows host have no test coverage.
+- **The Intel Mac build is untested.** CI builds it and runs only the Apple
+  Silicon one.
+- **Prefer the deb on Ubuntu 24.04 and newer.** Ubuntu restricts the sandbox an
+  AppImage's browser engine needs, and an AppImage mounts at a new path on each
+  launch, which the Signal deploy records as its build location.
 - **Door agents are not included.** The lab door launcher runs from a checkout.
 
 ## Building
@@ -96,13 +114,16 @@ The build has three parts:
 2. `electron-builder` packages the shell (`main.cjs`, `lib/runtime.cjs`).
 3. `scripts/after-pack.cjs` places the staged server in the app's resources.
 
+Release installers come from CI. A build on your own machine embeds the
+absolute path of your checkout in the server's configuration.
+
 Build each OS on that OS. The [`desktop` workflow](../.github/workflows/desktop.yml)
 does this on every tag and uploads the installers as workflow artifacts.
 
 ### Smoke test
 
 `SWARM_MAP_DESKTOP_SMOKE=1` starts the app without a visible window, checks that
-the SQLite binary loads, that the auth gate refuses a request with no session,
+the SQLite binary loads through the server's own module path, that the auth gate refuses a request with no session,
 and that the window's own session is signed in, then prints `SMOKE OK` and
 exits. Point it away from real data when you run it by hand:
 

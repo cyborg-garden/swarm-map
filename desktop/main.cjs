@@ -16,6 +16,7 @@ const {
   bindHost,
   buildServerEnv,
   choosePort,
+  connectHost,
   ensureOperatorToken,
   parseEnvFile,
   readJson,
@@ -35,20 +36,45 @@ if (process.env.SWARM_MAP_DESKTOP_USER_DATA) {
 let serverProcess = null
 let mainWindow = null
 let quitting = false
+let failed = false
 
 /** The staged server: inside the app's resources when installed, `build/` in a checkout. */
 function serverDir() {
   return app.isPackaged ? path.join(process.resourcesPath, 'server') : path.join(__dirname, 'build', 'server')
 }
 
+/**
+ * A port is free when nothing answers on it and it can be bound. Binding alone
+ * is not enough: macOS lets a loopback bind succeed beside a wildcard listener,
+ * which is exactly how a server install (`next start` on every interface)
+ * holds the port. Without the connect check the app would start a second
+ * server over the same data directory.
+ */
 function isPortFree(host) {
-  return (port) =>
+  const answers = (port, target) =>
+    new Promise((resolve) => {
+      const socket = net.connect({ port, host: target })
+      const done = (value) => {
+        socket.destroy()
+        resolve(value)
+      }
+      socket.setTimeout(1000, () => done(false))
+      socket.once('connect', () => done(true))
+      socket.once('error', () => done(false))
+    })
+  const binds = (port) =>
     new Promise((resolve) => {
       const probe = net.createServer()
       probe.once('error', () => resolve(false))
       probe.once('listening', () => probe.close(() => resolve(true)))
       probe.listen(port, host)
     })
+  return async (port) => {
+    if (await answers(port, '127.0.0.1')) return false
+    const own = connectHost(host).replace(/^\[|\]$/g, '')
+    if (own !== '127.0.0.1' && (await answers(port, own))) return false
+    return binds(port)
+  }
 }
 
 function openLog(userData) {
@@ -60,7 +86,10 @@ function openLog(userData) {
   } catch {
     // No log yet.
   }
-  return { file, stream: fs.createWriteStream(file, { flags: 'a' }) }
+  const stream = fs.createWriteStream(file, { flags: 'a' })
+  // A full disk or a vanished directory must not take the app down with it.
+  stream.on('error', () => {})
+  return { file, stream }
 }
 
 async function waitForServer(base, isAlive) {
@@ -115,10 +144,18 @@ async function signIn(base, token) {
  * and the session the shell obtained opens it, from the window as well.
  */
 async function smoke(base, dir, cookie) {
-  const Database = require(path.join(dir, 'node_modules', 'better-sqlite3'))
-  const db = new Database(':memory:')
-  const { v } = db.prepare('select sqlite_version() as v').get()
-  db.close()
+  // Load SQLite the way the server does: through each alias the build left in
+  // `.next/node_modules`, so a link that did not survive packaging fails here.
+  const aliasDir = path.join(dir, '.next', 'node_modules')
+  const aliases = fs.readdirSync(aliasDir).filter((name) => name.startsWith('better-sqlite3'))
+  if (aliases.length === 0) throw new Error(`No better-sqlite3 alias in ${aliasDir}.`)
+  let v
+  for (const name of aliases) {
+    const Database = require(path.join(aliasDir, name))
+    const db = new Database(':memory:')
+    v = db.prepare('select sqlite_version() as v').get().v
+    db.close()
+  }
 
   const anonymous = await fetch(`${base}/api/settings`)
   if (anonymous.status !== 401) throw new Error(`Expected 401 without a session, got ${anonymous.status}.`)
@@ -137,6 +174,46 @@ async function smoke(base, dir, cookie) {
   console.log(`SMOKE OK electron=${process.versions.electron} sqlite=${v} platform=${process.platform}-${process.arch}`)
 }
 
+/**
+ * The dashboard is the only thing these windows show. Every web contents the
+ * app ever creates gets the same rules: it stays on the dashboard's origin,
+ * other links go to the system browser, it opens no child windows, and it is
+ * granted no device or browser permission beyond writing to the clipboard.
+ */
+function lockDown(origin) {
+  const isOurs = (url) => {
+    try {
+      return new URL(url).origin === origin
+    } catch {
+      return false
+    }
+  }
+  const openOutside = (url) => {
+    if (/^https?:\/\//i.test(url) && !isOurs(url)) shell.openExternal(url)
+  }
+  app.on('web-contents-created', (_event, contents) => {
+    const guard = (event, url) => {
+      if (isOurs(url)) return
+      event.preventDefault()
+      openOutside(url)
+    }
+    contents.on('will-navigate', guard)
+    contents.on('will-redirect', guard)
+    contents.setWindowOpenHandler(({ url }) => {
+      if (isOurs(url)) contents.loadURL(url)
+      else openOutside(url)
+      return { action: 'deny' }
+    })
+  })
+  const allowed = (permission, requestingUrl) => permission === 'clipboard-sanitized-write' && isOurs(requestingUrl)
+  session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) =>
+    callback(allowed(permission, details.requestingUrl || contents?.getURL() || '')),
+  )
+  session.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) =>
+    allowed(permission, requestingOrigin),
+  )
+}
+
 function createWindow(base) {
   mainWindow = new BrowserWindow({
     width: 1360,
@@ -151,29 +228,6 @@ function createWindow(base) {
       sandbox: true,
     },
   })
-  const origin = new URL(base).origin
-  const isOurs = (url) => {
-    try {
-      return new URL(url).origin === origin
-    } catch {
-      return false
-    }
-  }
-  const openOutside = (url) => {
-    if (/^https?:\/\//i.test(url)) shell.openExternal(url)
-  }
-  // The window only ever shows the dashboard. Anything else goes to the
-  // system browser instead of loading inside a window that holds the session.
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (isOurs(url)) return { action: 'allow' }
-    openOutside(url)
-    return { action: 'deny' }
-  })
-  mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (isOurs(url)) return
-    event.preventDefault()
-    openOutside(url)
-  })
   mainWindow.on('closed', () => {
     mainWindow = null
   })
@@ -181,6 +235,10 @@ function createWindow(base) {
 }
 
 function fail(title, detail) {
+  // One failure, one report: a server that dies while starting trips both the
+  // exit handler and the startup wait.
+  if (failed) return
+  failed = true
   if (SMOKE) {
     console.error(`SMOKE FAILED: ${title}\n${detail}`)
     quitting = true
@@ -213,7 +271,7 @@ async function start() {
     return fail('Swarm Map is incomplete', `The server is missing from this build:\n${entry}`)
   }
 
-  const host = bindHost(process.platform, merged)
+  const host = bindHost(process.platform, merged, os.networkInterfaces())
   let port
   try {
     port = await choosePort({ pinned: merged.SWARM_MAP_DESKTOP_PORT, saved: settings.port, isFree: isPortFree(host) })
@@ -256,7 +314,8 @@ async function start() {
     fail('Swarm Map stopped', `The server exited (code ${code}). The log is at:\n${log.file}`)
   })
 
-  const base = `http://127.0.0.1:${port}`
+  const base = `http://${connectHost(host)}:${port}`
+  lockDown(new URL(base).origin)
   try {
     await waitForServer(base, () => serverProcess !== null)
     const cookie = await signIn(base, token)

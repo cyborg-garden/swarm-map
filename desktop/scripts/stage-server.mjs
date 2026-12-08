@@ -66,6 +66,27 @@ if (kept.length === 0) {
   process.exit(1)
 }
 
+// The build refers to external packages through hashed aliases, links in
+// `.next/node_modules` pointing at the real package. Links do not survive every
+// installer format, and a Windows junction is an absolute path into the build
+// machine. Replace each with a real package that re-exports its target.
+const aliasDir = path.join(out, '.next', 'node_modules')
+const aliases = []
+for (const entry of fs.existsSync(aliasDir) ? fs.readdirSync(aliasDir, { withFileTypes: true }) : []) {
+  const full = path.join(aliasDir, entry.name)
+  if (!fs.lstatSync(full).isSymbolicLink()) continue
+  const target = path.basename(fs.readlinkSync(full).replace(/[\\/]+$/, ''))
+  if (!fs.existsSync(path.join(out, 'node_modules', target))) {
+    console.error(`Alias ${entry.name} points at ${target}, which is not staged.`)
+    process.exit(1)
+  }
+  fs.rmSync(full, { recursive: true, force: true })
+  fs.mkdirSync(full)
+  fs.writeFileSync(path.join(full, 'package.json'), `${JSON.stringify({ name: entry.name, main: 'index.js' })}\n`)
+  fs.writeFileSync(path.join(full, 'index.js'), `module.exports = require(${JSON.stringify(`../../../node_modules/${target}`)})\n`)
+  aliases.push(`${entry.name} -> ${target}`)
+}
+
 // Next copies the checkout's env files into standalone output. On a developer
 // machine .env.local holds the operator token; an installer must never carry
 // one. Remove every env file and every per-deployment override, then verify.
@@ -83,7 +104,14 @@ const walk = (dir) => {
   }
 }
 walk(out)
-const leftover = fs.readdirSync(out).filter((n) => SECRET_NAME.test(n))
+const leftover = []
+const verify = (dir) => {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (SECRET_NAME.test(entry.name)) leftover.push(path.relative(out, path.join(dir, entry.name)))
+    else if (entry.isDirectory() && entry.name !== 'node_modules') verify(path.join(dir, entry.name))
+  }
+}
+verify(out)
 if (leftover.length > 0) {
   console.error(`Env files survived staging: ${leftover.join(', ')}`)
   process.exit(1)
@@ -99,4 +127,5 @@ const size = (dir) =>
 console.log(`Staged ${out}`)
 console.log(`  size: ${(size(out) / 1024 / 1024).toFixed(1)} MB`)
 console.log(`  sqlite binaries: ${kept.join(', ')}`)
+if (aliases.length > 0) console.log(`  aliases: ${aliases.join(', ')}`)
 if (removed.length > 0) console.log(`  removed: ${removed.join(', ')}`)

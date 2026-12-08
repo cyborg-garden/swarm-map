@@ -2,6 +2,9 @@
   "name": "swarm-map",
   "version": "1.0.0",
   "private": true,
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "bash bin/dev.sh",
     "dev:raw": "next dev",
