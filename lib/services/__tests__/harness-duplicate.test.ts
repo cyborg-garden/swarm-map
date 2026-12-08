@@ -43,7 +43,7 @@ describe('HarnessService.duplicate', () => {
     expect(result).toBeDefined()
     expect(result!.id).toBe('h_personal_v2')
     expect(result!.name).toBe('personal-v2')
-    expect(result!.tier).toBe('individual')
+    expect(result!.models).toEqual(['claude-sonnet-4'])
     expect(result!.tools).toEqual(['t_web'])
 
     // Original should still exist
@@ -250,7 +250,7 @@ describe('HarnessService.duplicate — host access is not inherited', () => {
     storage.write('harnesses.json', [{
       id: 'h_heron',
       name: 'heron',
-      tier: 'team',
+      models: ['model-a'],
       extraMounts: [SPOOL],
       extraEnv: { HERON_INTAKE_DIR: '/opt/heron-intake' },
     }])
@@ -292,7 +292,7 @@ describe('HarnessService.duplicate — host access is not inherited', () => {
   it('still carries the non-host-access fields it always did', async () => {
     // Guard against over-stripping: only the two host-access fields go.
     const result = await service.duplicateOverlay('h_heron', 'heron-copy')
-    expect(result!.tier).toBe('team')
+    expect(result!.models).toEqual(['model-a'])
     expect(result!.parentId).toBe('h_heron')
   })
 })

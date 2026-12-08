@@ -7,14 +7,10 @@
  * Hermes profile (`personal`, whose data dir is ~/.hermes) is scanned. Harnesses
  * created in the app are found through harnesses.json either way.
  *
- * SWARM_MAP_ORG_PUBLIC_HARNESSES: agents whose memory scope is shown as
- * org-managed but public (`orgpublic`). Unset, none are.
- *
  * Names become paths (~/.hermes-<name>), so anything that isn't a plain
  * lowercase harness name is ignored, with a warning so a typo is visible.
  */
 export const DEFAULT_HARNESSES_ENV = 'SWARM_MAP_DEFAULT_HARNESSES'
-export const ORG_PUBLIC_HARNESSES_ENV = 'SWARM_MAP_ORG_PUBLIC_HARNESSES'
 
 const HARNESS_NAME = /^[a-z0-9][a-z0-9-]*$/
 const warned = new Set<string>()

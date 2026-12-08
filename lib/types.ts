@@ -1,4 +1,3 @@
-export type HabitatTier = 'individual' | 'team' | 'org' | 'orgpublic' | 'public'
 
 export type HarnessStatus = 'running' | 'idle' | 'stopped' | 'error' | 'restarting'
 
@@ -21,7 +20,6 @@ export type Harness = {
   status: HarnessStatus
   health: { errors: number; errorMsg?: string }
   persona: string
-  tier: HabitatTier
   platform: string
   channel: string
   lastSeen: number
@@ -148,7 +146,6 @@ export type Tool = {
   name: string
   source: 'builtin' | 'mcp' | 'custom'
   risk: 1 | 2 | 3 | 4 | 5
-  allowedTiers: HabitatTier[]
   reviewed: boolean
   description: string
 }
@@ -156,10 +153,8 @@ export type Tool = {
 export type MemoryScope = {
   id: string
   name: string
-  strategy: 'siloed-runtime' | 'tag-gated'
   members: string[]
   sizeMb: number
-  tier: HabitatTier
 }
 
 export type AuditEntry = {

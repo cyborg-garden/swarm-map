@@ -2,7 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import os from 'os'
 import { execSync } from 'child_process'
-import type { Harness, HarnessStatus, HabitatTier, RestartMode, Settings } from '@/lib/types'
+import type { Harness, HarnessStatus, RestartMode, Settings } from '@/lib/types'
 import { generateDefaultConfig } from '@/lib/templates/config-yaml'
 import type { Storage } from './storage'
 import type { DockerService } from './docker'
@@ -1080,7 +1080,7 @@ export class HarnessService {
     return tools
   }
 
-  // Load stored overlays — tier, tools, keys, and other user-configured fields
+  // Load stored overlays — tools, keys, and other user-configured fields
   private loadOverlays(): Record<string, Partial<Harness>> {
     const stored = this.storage.read<Harness[]>(HARNESSES_FILE, [])
     const overlays: Record<string, Partial<Harness>> = {}
@@ -1206,7 +1206,7 @@ export class HarnessService {
       // container is projected under that id while the row exists, whether
       // the overlay is the only thing claiming the container or an adapter
       // claims it by name too (a live `hermes-foo` beside a retired `h_foo`).
-      // Projecting it would merge the retired row's tier, mounts and env onto
+      // Projecting it would merge the retired row's mounts and env onto
       // a Hermes agent and put the id in both list() and listRetired(). The
       // row is reported by listRetired(); once it is forgotten, the container
       // shows up here as a plain agent with none of the row's fields.
@@ -1237,7 +1237,6 @@ export class HarnessService {
         composeFile: live.composeFile,
         serviceName: live.serviceName,
         // Overlay fields (user-configured) — fall back to sensible defaults
-        tier: overlay.tier ?? 'individual',
         platform: overlay.platform ?? 'hermes',
         channel: overlay.channel ?? (port ? `:${port}` : ''),
         models: overlay.models?.length ? overlay.models : effAdapter.readModels(dataDir),
@@ -1346,7 +1345,6 @@ export class HarnessService {
       lastSeen: o.lastSeen ?? 0,
       cpu: o.cpu ?? 0,
       mem: o.mem ?? 0,
-      tier: o.tier ?? 'individual',
       platform: o.platform ?? 'hermes',
       channel: o.channel ?? '',
       models: o.models ?? [],
@@ -2198,7 +2196,7 @@ export class HarnessService {
     return { removed: true, stopped, filesDeleted, volumeRemoved }
   }
 
-  async createOverlay(input: { name: string; tier?: HabitatTier; platform?: string; channel?: string; models?: string[]; tools?: string[]; selection?: Selection; searchBackend?: string } & ActorOpts): Promise<Partial<Harness>> {
+  async createOverlay(input: { name: string; platform?: string; channel?: string; models?: string[]; tools?: string[]; selection?: Selection; searchBackend?: string } & ActorOpts): Promise<Partial<Harness>> {
     // Force a lowercase slug so all docker identifiers + data/compose dirs are
     // consistent (see toHarnessSlug — capital names break docker on case-
     // insensitive filesystems). Creation-time only: existing overlays keep
@@ -2256,7 +2254,6 @@ export class HarnessService {
     const overlay: Partial<Harness> = {
       id,
       name: input.name,
-      tier: input.tier ?? 'individual',
       platform: input.platform ?? 'hermes',
       channel: input.channel ?? `:${port}`,
       apiPort: port,

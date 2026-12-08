@@ -10,7 +10,7 @@ import { render, screen } from '@testing-library/react'
 import DashboardPage from './page'
 
 const HERMES = {
-  id: 'h_alpha', name: 'alpha', runtime: 'hermes', status: 'running', tier: 'team', platform: 'discord', channel: 'general',
+  id: 'h_alpha', name: 'alpha', runtime: 'hermes', status: 'running', platform: 'discord', channel: 'general',
   persona: 'An example agent', models: [], tools: [], costToday: 1.5, invocations: 7, cpu: 0, mem: 0, lastSeen: 0, health: { errors: 0 },
 }
 const DOOR = { ...HERMES, id: 'h_pi_one', name: 'pi-one', runtime: 'pi', costToday: null, invocations: null }

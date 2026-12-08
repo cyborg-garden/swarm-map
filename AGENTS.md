@@ -136,10 +136,10 @@ swarm-map/
 │   ├── surfaces/             # Surface registry: one definition per platform
 │   ├── hooks/                # React hooks (useApi)
 │   ├── types.ts              # Shared TypeScript types
-│   ├── constants.ts          # Tier colors, risk levels
+│   ├── constants.ts          # Status and risk colors
 │   └── seed.ts               # Dev seed data script
 ├── components/
-│   ├── shared/               # TierBadge, StatusDot, RiskBar, SplitButton, etc.
+│   ├── shared/               # StatusDot, RiskBar, SplitButton, etc.
 │   ├── shell/                # Sidebar, Topbar
 │   ├── wizard/               # StepIndicator
 │   ├── surfaces/             # Platform setup dialogs
@@ -202,7 +202,7 @@ Requests need a session: sign in at `/login` (or `POST /api/auth/login`) with `H
 
 ```bash
 pnpm install
-pnpm seed        # first run only — writes settings + tier overlays
+pnpm seed        # first run only — writes settings + starter data
 pnpm dev         # starts at http://localhost:3000 (or next free port)
 ```
 

@@ -22,7 +22,7 @@ storage.write('settings.json', {
 })
 
 // Harnesses are discovered live from Docker; harnesses.json only stores
-// user-configured overlays (tier, platform, channel, etc.) that attach to a
+// user-configured overlays (platform, channel, etc.) that attach to a
 // discovered container by id. Seed it empty so a fresh install shows a clean
 // empty dashboard instead of 8 placeholder "bots" the user never created
 // (which also read as orphan overlays with no live container behind them).

@@ -39,7 +39,7 @@ vi.mock('@/lib/services', () => ({ services: holder.svc }))
 
 import { requireHarness, refuseUnknownHarnesses } from '@/lib/harness-ref'
 import { DELETE as deleteAgent, GET as getAgent } from '../[id]/route'
-import { PATCH as patchTier } from '../[id]/tier/route'
+import { PUT as putTools } from '../[id]/tools/route'
 import { POST as startAgent } from '../[id]/start/route'
 import { GET as getAdmins, PUT as putAdmins } from '../[id]/surfaces/[platform]/admins/route'
 import { GET as getIsAdmin } from '../[id]/surfaces/[platform]/admins/[userId]/route'
@@ -48,6 +48,7 @@ import { HarnessService } from '@/lib/services/harness'
 import { SurfaceAdminService } from '@/lib/services/surface-admins'
 import { Storage } from '@/lib/services/storage'
 import { DockerService } from '@/lib/services/docker'
+import { ToolsService } from '@/lib/services/tools'
 import { AuditService } from '@/lib/services/audit'
 import { ConfigService } from '@/lib/services/config'
 
@@ -96,7 +97,7 @@ beforeEach(() => {
   const audit = new AuditService(storage)
   harness = new HarnessService(storage, docker, audit, new ConfigService(storage))
   for (const key of Object.keys(holder.svc)) delete holder.svc[key]
-  Object.assign(holder.svc, { harness, audit, surfaceAdmins: new SurfaceAdminService(storage, audit, harness) })
+  Object.assign(holder.svc, { harness, audit, tools: new ToolsService(storage), surfaceAdmins: new SurfaceAdminService(storage, audit, harness) })
 })
 
 afterEach(() => {
@@ -139,8 +140,8 @@ describe.each([
   })
 
   it('write and lifecycle routes change nothing', async () => {
-    const tier = await patchTier(json('PATCH', { tier: 'public' }), params({ id: 'h_old' }))
-    expect(tier.status).toBe(409)
+    const tools = await putTools(json('PUT', { tools: [] }), params({ id: 'h_old' }))
+    expect(tools.status).toBe(409)
     const start = await startAgent(json('POST', {}), params({ id: 'h_old' }))
     expect(start.status).toBe(409)
     expect(rows()).toEqual([row, HERON])
@@ -179,9 +180,9 @@ describe.each([
 
   it('the other agent in the file is not affected', async () => {
     expect(requireHarness('h_heron').harness?.id).toBe('h_heron')
-    const tier = await patchTier(json('PATCH', { tier: 'public' }), params({ id: 'h_heron' }))
-    expect(tier.status).toBe(200)
-    expect(rows()).toEqual([row, { ...HERON, tier: 'public' }])
+    const tools = await putTools(json('PUT', { tools: [] }), params({ id: 'h_heron' }))
+    expect(tools.status).toBe(200)
+    expect(rows()).toEqual([row, { ...HERON, tools: [] }])
     const invite = await postGroup(json('POST', { addedByUserId: OWNER }), params({ id: 'heron', platform: 'discord', groupId: 'c2' }))
     expect(await invite.json()).toMatchObject({ approved: true })
   })

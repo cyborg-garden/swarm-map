@@ -85,7 +85,6 @@ function makeHarness(name: string, opts: { config: string; env?: string; trackin
     status: 'running',
     health: { errors: 0 },
     persona: '',
-    tier: 'individual',
     platform: 'hermes',
     channel: '',
     lastSeen: 0,

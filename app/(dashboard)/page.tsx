@@ -6,7 +6,6 @@ import { HarnessCard } from '@/components/harness/harness-card'
 import { DriftBanner, type DriftSummary } from '@/components/shared/drift-chip'
 import { FleetAnalytics } from '@/components/fleet/fleet-analytics'
 import { ModelUpdatesCard } from '@/components/fleet/model-updates-card'
-import { TIER_COLORS, TIER_ORDER } from '@/lib/constants'
 import type { Harness, AuditEntry } from '@/lib/types'
 
 function StatCard({ label, value, sub }: { label: string; value: string | number; sub?: string }) {
@@ -15,27 +14,6 @@ function StatCard({ label, value, sub }: { label: string; value: string | number
       <p className="text-xs text-muted-foreground uppercase tracking-wide">{label}</p>
       <p className="text-2xl font-semibold mt-1">{value}</p>
       {sub && <p className="text-xs text-muted-foreground mt-0.5">{sub}</p>}
-    </div>
-  )
-}
-
-function TierBar({ harnesses }: { harnesses: Harness[] }) {
-  const counts = Object.fromEntries(TIER_ORDER.map((t) => [t, 0])) as Record<string, number>
-  harnesses.forEach((h) => { counts[h.tier] = (counts[h.tier] || 0) + 1 })
-  const total = harnesses.length || 1
-  return (
-    <div className="flex rounded-full overflow-hidden h-2 gap-0.5">
-      {TIER_ORDER.map((tier) => {
-        const pct = (counts[tier] / total) * 100
-        if (pct === 0) return null
-        return (
-          <div
-            key={tier}
-            style={{ width: `${pct}%`, backgroundColor: TIER_COLORS[tier] }}
-            title={`${tier}: ${counts[tier]}`}
-          />
-        )
-      })}
     </div>
   )
 }
@@ -112,23 +90,6 @@ export default function DashboardPage() {
             <h3 className="font-medium text-sm">Harness Fleet</h3>
             <span className="text-xs text-muted-foreground">{harnesses?.length ?? 0} total</span>
           </div>
-          {!hLoading && harnesses && harnesses.length > 0 && (
-            <div className="mb-4">
-              <TierBar harnesses={harnesses} />
-              <div className="flex gap-3 mt-2 flex-wrap">
-                {TIER_ORDER.map((tier) => {
-                  const count = harnesses.filter((h) => h.tier === tier).length
-                  if (count === 0) return null
-                  return (
-                    <span key={tier} className="flex items-center gap-1 text-xs text-muted-foreground">
-                      <span className="inline-block h-2 w-2 rounded-[2px]" style={{ backgroundColor: TIER_COLORS[tier] }} />
-                      {tier} ({count})
-                    </span>
-                  )
-                })}
-              </div>
-            </div>
-          )}
           <div className="space-y-1">
             {hLoading && <p className="text-sm text-muted-foreground">Loading harnesses...</p>}
             {harnesses?.map((h) => (

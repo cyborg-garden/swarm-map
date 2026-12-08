@@ -29,7 +29,6 @@ type WizardState = {
   // Step 1
   name: string
   persona: string
-  tier: string
   template: string
   // Step 2
   provider: string
@@ -68,7 +67,6 @@ type WizardState = {
 const INITIAL_STATE: WizardState = {
   name: '',
   persona: '',
-  tier: 'individual',
   template: '',
   provider: 'anthropic',
   primaryModel: '',
@@ -99,12 +97,6 @@ const INITIAL_STATE: WizardState = {
   githubToken: '',
   braveKey: '',
 }
-
-const TIER_OPTIONS = [
-  { value: 'individual', label: 'Individual', desc: 'Personal agent' },
-  { value: 'team', label: 'Team', desc: 'Shared with your team' },
-  { value: 'org', label: 'Org', desc: 'Organization-wide' },
-]
 
 const PROVIDER_OPTIONS = [
   { value: 'anthropic', label: 'Anthropic' },
@@ -260,7 +252,6 @@ export default function WizardPage() {
           template: state.template || undefined,
           bundledOllama: state.provider === 'ollama' ? state.bundledOllama : false,
           persona: state.persona,
-          tier: state.tier,
           mattermostEnabled: state.mattermostEnabled,
           mattermostUrl: state.mattermostUrl,
           mattermostToken: state.mattermostToken,
@@ -402,35 +393,6 @@ export default function WizardPage() {
                 rows={3}
                 className="w-full rounded-md border border-input bg-background px-3 py-2 text-base md:text-sm resize-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
-            </div>
-
-            <div>
-              <FieldLabel>Tier</FieldLabel>
-              <div className="space-y-2">
-                {TIER_OPTIONS.map((t) => (
-                  <label
-                    key={t.value}
-                    className={`flex items-center gap-3 p-3 rounded-lg border cursor-pointer transition-colors ${
-                      state.tier === t.value
-                        ? 'border-[var(--accent)] bg-[var(--accent)]/10'
-                        : 'border-[var(--border)] hover:bg-muted/30'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="tier"
-                      value={t.value}
-                      checked={state.tier === t.value}
-                      onChange={() => update({ tier: t.value })}
-                      className="accent-[var(--accent)]"
-                    />
-                    <div>
-                      <div className="font-medium text-sm">{t.label}</div>
-                      <div className="text-xs text-muted-foreground">{t.desc}</div>
-                    </div>
-                  </label>
-                ))}
-              </div>
             </div>
 
             {templates.length > 0 && (
@@ -1022,10 +984,6 @@ export default function WizardPage() {
               <div className="flex justify-between">
                 <span className="text-muted-foreground">Runtime</span>
                 <span>Hermes agent</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Tier</span>
-                <span>{state.tier}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-muted-foreground">Provider</span>

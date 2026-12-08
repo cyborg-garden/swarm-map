@@ -16,7 +16,7 @@ The setup wizard does most of the work.
 git clone https://github.com/cyborg-garden/swarm-map.git
 cd swarm-map
 pnpm install
-pnpm seed    # first run only: writes settings and tier config
+pnpm seed    # first run only: writes settings and starter data
 pnpm dev     # http://localhost:3000
 ```
 
@@ -39,7 +39,6 @@ The setup wizard has 5 steps.
 
 - **Name.** For example "Research Assistant". The name becomes the agent's slug.
 - **Persona** (optional). Describe the agent's purpose and personality. This becomes the agent's `SOUL.md`. Left blank, the agent gets a default `SOUL.md` that covers behavior across platforms, memory isolation, session lifecycle and guardrails.
-- **Tier.** Individual (just you), Team (shared) or Org (organization-wide).
 - **Use-case package** (optional, shown when templates exist). A package presets the model, provider, platforms and browser for a common use.
 
 ### Step 2: Model
