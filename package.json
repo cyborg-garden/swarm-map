@@ -8,7 +8,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "seed": "npx tsx lib/seed.ts",
+    "seed": "tsx lib/seed.ts",
     "conformance": "vitest run --config vitest.conformance.config.ts",
     "conformance:smoke": "node conformance/smoke.ts",
     "conformance:docker": "vitest run --config vitest.docker.config.ts",
@@ -49,6 +49,7 @@
     "jsdom": "^29.1.1",
     "pm2": "^7.1.2",
     "tailwindcss": "^4",
+    "tsx": "4.23.15",
     "typescript": "^5",
     "vitest": "^4.1.12"
   },
