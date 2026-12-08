@@ -887,10 +887,11 @@ describe('Colibri connector: stopping, limits and what is held', () => {
     b.fake.react(b.root, b.room, { did: b.agent, rkey: rkeyOf(first.id) }, '✅')
     b.fake.say(b.root, b.room, 'said with the tick')
     await b.connector.pollNow(); await b.connector.pollNow()
-    // Nothing shows the post as it stands yet, so the tick is no answer. What root said is heard all the same.
-    expect([texts(b), reactions(b)]).toEqual([['said with the tick'], []])
+    // Nothing shows the post as it stands yet, so the tick is no answer. What root said after it waits behind it.
+    expect([texts(b), reactions(b)]).toEqual([[], []])
     down = false
     await b.connector.pollNow()
+    expect(texts(b)).toEqual(['said with the tick'])
     expect(reactions(b).map((r) => [r.messageId, r.emoji])).toEqual([[first.id, '✅']])
     // One that waits longer than a few reads is let go of, counted, and never passed on after.
     const second = await b.connector.send(home(b), { text: 'Approval needed: two' })
