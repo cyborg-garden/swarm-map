@@ -110,7 +110,7 @@ export async function GET() {
       for (const line of psOutput.split('\n')) {
         const [name, configFile] = line.split('\t')
         if (!name || !configFile) continue
-        // Check if this looks like a hermes container (has gateway in command or hermes in name)
+        // A Hermes container carries the name
         if (name.includes('hermes')) {
           // configFile might be comma-separated
           for (const cf of configFile.split(',')) {

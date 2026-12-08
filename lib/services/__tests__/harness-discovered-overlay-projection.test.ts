@@ -177,4 +177,38 @@ describe('discovered harness projection carries overlay host access (#222)', () 
     storage.write('harnesses.json', [{ id: 'h_heron', name: 'heron', modelTracking: {} }])
     expect('modelTracking' in service.get('h_heron')!).toBe(false)
   })
+
+  // The discovery gate claims `hermes-*` containers by name. A container under
+  // any other name is an agent only when harnesses.json records it.
+  describe('a container without the hermes- prefix', () => {
+    beforeEach(() => {
+      ;(docker.listComposeProjects as any).mockReturnValue([
+        { name: 'scout', status: 'running', configFiles: [composeFile] },
+      ])
+      ;(docker.inspectContainers as any).mockReturnValue([
+        {
+          name: 'scout-alpha',
+          service: 'scout-alpha',
+          state: 'running',
+          status: 'Up 3 days',
+          ports: [{ published: 8650, target: 8000 }],
+          composeFile,
+        },
+      ])
+    })
+
+    it('is listed, running, when harnesses.json has its row', () => {
+      storage.write('harnesses.json', [{ id: 'h_scout_alpha', name: 'scout-alpha' }])
+      const agent = service.get('h_scout_alpha')
+      expect(agent).toBeDefined()
+      expect(agent!.status).toBe('running')
+      expect(agent!.name).toBe('scout-alpha')
+    })
+
+    it('is not an agent when nothing records it', () => {
+      storage.write('harnesses.json', [])
+      expect(service.list().map((h) => h.id)).not.toContain('h_scout_alpha')
+    })
+  })
+
 })
