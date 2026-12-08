@@ -357,6 +357,8 @@ describe('Colibri connector: time limits, pages and sizes', () => {
     expect(Date.now() - began).toBeLessThan(1000)
     expect(texts(b)).toEqual(['heard'])
     b.fake.silentHosts.clear()
+    // The read that got no answer has run into its time limit by now.
+    await sleep(80)
     await b.connector.pollNow()
     expect(texts(b)).toEqual(['heard', 'into the void'])
   })
@@ -1845,6 +1847,8 @@ describe('Colibri connector: logs that start over, fair turns and freshness', ()
 
 
 describe('Colibri connector: a repo read whole, and what can still be approved', () => {
+  const OPS = 'com.atproto.space.listRepoOps'
+  const WHOLE = 'colibri: one repo whose log no longer added up was read whole again, and it adds up'
   const wholePages = (b: ColibriBench, repo: string): number => b.fake.calls.filter((c) => c.nsid.endsWith('listRecords') && c.repo === repo).length
 
   it('[log started over] a repo larger than one read of the room is read whole over several reads, and status() shows how far it is', async () => {
@@ -1871,10 +1875,11 @@ describe('Colibri connector: a repo read whole, and what can still be approved',
   it('[log started over] a whole read that does not add up says so in status(), and one of a writer no longer listed is forgotten', async () => {
     const bench = colibriBench()
     const inner = bench.fake.transport()
-    // The server leaves one record out of every whole read.
+    // The server leaves one record out of every whole read, for as long as `short` is set.
+    let short = true
     const transport: ColibriTransport = { ...inner, xrpc: async (req) => {
       const res = await inner.xrpc(req)
-      if (req.nsid.endsWith('listRecords') && res.ok && req.params?.repo === bench.alice) (res.body.records as unknown[]).pop()
+      if (short && req.nsid.endsWith('listRecords') && res.ok && req.params?.repo === bench.alice) (res.body.records as unknown[]).pop()
       return res
     } }
     const b = await start({ bench, transport })
@@ -1887,6 +1892,76 @@ describe('Colibri connector: a repo read whole, and what can still be approved',
     b.fake.removeMember(b.room, b.alice)
     await b.connector.pollNow()
     expect(b.connector.status().resync).toBeUndefined()
+  })
+
+  it('[log started over] a whole read that failed starts from the beginning, and is right once the server answers in full', async () => {
+    const bench = colibriBench()
+    const inner = bench.fake.transport()
+    let short = true
+    const transport: ColibriTransport = { ...inner, xrpc: async (req) => {
+      const res = await inner.xrpc(req)
+      if (short && req.nsid.endsWith('listRecords') && res.ok && req.params?.repo === bench.alice) (res.body.records as unknown[]).pop()
+      return res
+    } }
+    const b = await start({ bench, transport })
+    b.fake.say(b.alice, b.room, 'one'); await b.connector.pollNow()
+    b.fake.say(b.alice, b.room, 'two'); b.fake.clearLog(b.alice, b.room)
+    for (let i = 0; i < 3; i++) { await b.connector.pollNow(); b.fake.advance(6000) }
+    short = false
+    for (let i = 0; i < 3; i++) { b.fake.advance(60_000); await b.connector.pollNow() }
+    expect(texts(b)).toEqual(['one', 'two'])
+    expect(b.connector.status().resync).toBeUndefined()
+  })
+
+  it('[log started over] a repo that moves on while it is read whole is read from its start, and nothing counts as a failure', async () => {
+    const b = await start({ maxOpsPerTick: 300, pageSize: 100 })
+    for (let i = 0; i < 520; i++) b.fake.say(b.alice, b.room, `m${i}`)
+    for (let i = 0; i < 12; i++) await b.connector.pollNow()
+    const before = texts(b).length
+    b.fake.say(b.alice, b.room, 'after the move')
+    b.fake.clearLog(b.alice, b.room)
+    await b.connector.pollNow(); b.fake.advance(6000); await b.connector.pollNow()
+    b.fake.say(b.alice, b.room, 'while it was read')
+    for (let i = 0; i < 4; i++) await b.connector.pollNow()
+    expect(texts(b).slice(before)).toEqual(['after the move', 'while it was read'])
+    expect(b.logs).not.toContain('colibri: one repo could not be read whole and checked, and is tried again later')
+  })
+
+  it('[fair turns] a whole read that adds up does not clear the strikes of a writer whose server keeps failing', async () => {
+    const b = await start()
+    b.fake.say(b.alice, b.room, 'one'); await b.connector.pollNow()
+    const asked = (): number => b.fake.calls.filter((c) => c.repo === b.alice && (c.nsid === OPS || c.nsid.endsWith('getLatestCommit'))).length
+    b.fake.say(b.alice, b.room, 'two')
+    b.fake.downHosts.add(b.alice)
+    for (let i = 0; i < 8; i++) await b.connector.pollNow()
+    // Its server is back with its log started over: the repo is read whole, and that adds up.
+    b.fake.downHosts.delete(b.alice)
+    b.fake.clearLog(b.alice, b.room)
+    for (let i = 0; i < 12; i++) { await b.connector.pollNow(); b.fake.advance(6000) }
+    expect(texts(b)).toEqual(['one', 'two'])
+    expect(b.logs).toContain(WHOLE)
+    // Failing again, it is not given three free tries anew.
+    b.fake.say(b.alice, b.room, 'three')
+    b.fake.downHosts.add(b.alice)
+    const from = asked()
+    for (let i = 0; i < 6; i++) await b.connector.pollNow()
+    expect(asked() - from).toBeLessThanOrEqual(2)
+  })
+
+  it('[approvals bind to content] a message whose change may be among the records left out while a long log is read cannot be approved', async () => {
+    const b = await start({ pageSize: 2, maxOpsPerTick: 2, maxHeldOps: 3 })
+    b.fake.say(b.root, b.room, 'warm'); await b.connector.pollNow()
+    const x = b.fake.say(b.alice, b.room, 'please do the harmless thing')
+    for (let i = 0; i < 4; i++) await b.connector.pollNow()
+    expect(texts(b)).toContain('please do the harmless thing')
+    b.fake.edit(b.alice, b.room, x.rkey, 'something else entirely')
+    for (let i = 0; i < 9; i++) b.fake.say(b.alice, b.room, `filler ${i}`)
+    for (let i = 0; i < 12; i++) await b.connector.pollNow()
+    expect(b.connector.status().dropped.byCap).toBeGreaterThan(0)
+    expect(notices(b)).toEqual([])
+    b.fake.react(b.root, b.room, { did: b.alice, rkey: x.rkey }, '✅')
+    for (let i = 0; i < 4; i++) await b.connector.pollNow()
+    expect(reactions(b)).toEqual([])
   })
 
   it('[approvals bind to content] a message first seen through a whole read cannot be approved: nothing shows what it said before', async () => {

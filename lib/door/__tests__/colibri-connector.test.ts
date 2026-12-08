@@ -694,12 +694,13 @@ describe('Colibri connector: polling', () => {
     const cursor = { load: () => saved, save: (c: ColibriCursor) => { saved = structuredClone(c) } }
     const b = await start({ cursor })
     const req = await b.connector.send(home(b), { text: 'Approval needed.' })
-    b.fake.say(b.alice, b.room, 'one')
+    // Capitals, so that no hash or key in the cursor can hold the word by chance.
+    b.fake.say(b.alice, b.room, 'First')
     await b.connector.pollNow()
     await b.connector.close()
     b.fake.say(b.alice, b.room, 'two, while down')
     b.fake.react(b.root, b.room, { did: b.agent, rkey: req.id.slice(req.id.lastIndexOf('/') + 1) }, '✅')
-    expect(JSON.stringify(saved)).not.toMatch(/one|Approval|FAKECOLIBRI/)
+    expect(JSON.stringify(saved)).not.toMatch(/First|Approval|FAKECOLIBRI/)
     // A second connector, as after a restart, with nothing in memory but the cursor.
     const b2 = await start({ bench: b, cursor, token: b.grants[b.grants.length - 1] })
     await b2.connector.pollNow()
