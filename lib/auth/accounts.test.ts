@@ -85,6 +85,10 @@ describe('accounts store', () => {
     ['admin', 400],
     ['Operator', 400],
     ['API', 400],
+    ['scheduler', 400],
+    ['test', 400],
+    ['system', 400],
+    ['agent', 400],
     [42, 400],
   ])('refuses the name %j', (name, status) => {
     expect(statusOf(() => createAccount({ name, role: 'admin', createdBy: 'operator' }))).toBe(status)
@@ -181,10 +185,26 @@ describe('accounts store', () => {
 
   it('ending sessions moves the epoch on and leaves the code working', () => {
     const { account, code } = createAccount({ name: 'Rowan', role: 'admin', createdBy: 'operator' })
-    expect(endSessions(account.id)).toBe(true)
+    expect(endSessions(account.id, 1)).toBe('Rowan')
     expect(findAccountForSession(account.id)).toMatchObject({ epoch: 2, role: 'admin', disabled: false })
     expect(findAccountByCode(code)?.id).toBe(account.id)
-    expect(endSessions('acct_nope')).toBe(false)
+  })
+
+  it('ending sessions does nothing for a stale epoch, a disabled account or no account', () => {
+    const { account } = createAccount({ name: 'Rowan', role: 'admin', createdBy: 'operator' })
+    expect(endSessions(account.id, 0)).toBeNull()
+    expect(endSessions(account.id, 2)).toBeNull()
+    expect(endSessions('acct_nope', 1)).toBeNull()
+    expect(findAccountForSession(account.id)!.epoch).toBe(1)
+    updateAccount(account.id, { disabled: true })
+    expect(endSessions(account.id, 2)).toBeNull()
+    expect(findAccountForSession(account.id)!.epoch).toBe(2)
+  })
+
+  it('ending sessions throws when the accounts file cannot be read', () => {
+    const { account } = createAccount({ name: 'Rowan', role: 'admin', createdBy: 'operator' })
+    fs.writeFileSync(file(), '{ nope')
+    expect(statusOf(() => endSessions(account.id, 1))).toBe(500)
   })
 
   it('sees a change of the same size made within the same timestamp', () => {

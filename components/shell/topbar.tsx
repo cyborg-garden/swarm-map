@@ -5,6 +5,7 @@ import { useTheme } from 'next-themes'
 import { Button } from '@/components/ui/button'
 import { Sun, Moon, LogOut } from 'lucide-react'
 import { toast } from 'sonner'
+import { navigate } from '@/lib/navigate'
 
 export function Topbar() {
   const { theme, setTheme } = useTheme()
@@ -22,17 +23,23 @@ export function Topbar() {
     return () => { live = false }
   }, [])
 
+  const [leaving, setLeaving] = useState(false)
   async function signOut() {
-    // The cookie is cleared either way. A refusal means sessions on other
-    // devices are still open, so say that before leaving the page.
-    const res = await fetch('/api/auth/logout', { method: 'POST' }).catch(() => null)
-    if (res && !res.ok) {
-      const body = await res.json().catch(() => null)
-      toast.error(body?.error ?? 'Signed out of this browser. Sessions elsewhere could not be ended.', { duration: 6000 })
-      setTimeout(() => { window.location.href = '/login' }, 6000)
+    if (leaving) return
+    setLeaving(true)
+    const res = await fetch('/api/auth/logout', {
+      method: 'POST',
+      headers: { 'X-SM-Sign-Out': 'everywhere' },
+    }).catch(() => null)
+    if (!res) {
+      // Nothing reached the server: the cookie and the session are both live.
+      setLeaving(false)
+      toast.error('Could not reach the server. You are still signed in.')
       return
     }
-    window.location.href = '/login'
+    // The cookie is cleared either way. A refusal means sessions on other
+    // devices are still open; the login page says so.
+    navigate(res.ok ? '/login' : '/login?notice=sessions-open')
   }
 
   return (
@@ -41,7 +48,7 @@ export function Topbar() {
         {who && (
           <>
             <span className="text-sm text-muted-foreground">{who}</span>
-            <Button variant="ghost" size="icon" onClick={signOut} className="h-8 w-8" aria-label="Sign out" title="Sign out">
+            <Button variant="ghost" size="icon" onClick={signOut} disabled={leaving} className="h-8 w-8" aria-label="Sign out" title="Sign out">
               <LogOut className="h-4 w-4" />
             </Button>
           </>

@@ -59,6 +59,12 @@ export function DashboardAccess() {
     let live = true
     loadAccess().then((state) => {
       if (!live) return
+      // A refresh that fails must not take a just-issued code off the screen:
+      // keep what is shown and say the list could not be refreshed.
+      if (!state.me && version > 0) {
+        setError('Could not refresh the list.')
+        return
+      }
       setMe(state.me)
       setAccounts(state.accounts)
       setError(state.error)
@@ -167,7 +173,7 @@ export function DashboardAccess() {
                 {accounts.map((account) => {
                   // Your own row: every change here signs you out, and a new code
                   // would be lost with the page. Another owner (or the operator
-                  // token) makes those changes.
+                  // token) makes those changes. The server refuses them too.
                   const self = account.id === me.id
                   return (
                   <li key={account.id} className="flex flex-wrap items-center gap-3 py-2">

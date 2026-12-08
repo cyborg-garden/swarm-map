@@ -157,6 +157,25 @@ describe('DashboardAccess', () => {
     expect(screen.getByLabelText('Role for Rowan')).toHaveValue('admin')
   })
 
+  it('a refresh that fails leaves a just-issued code on the screen', async () => {
+    accounts = [ROWAN]
+    stubFetch(OWNER)
+    render(<DashboardAccess />)
+    fireEvent.click(await screen.findByRole('button', { name: 'New code' }))
+
+    // The code is issued, and then the session check fails.
+    const working = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/me') return new Response('{"error":"auth required"}', { status: 401 })
+      return working(url, init)
+    }))
+    fireEvent.click(screen.getByRole('button', { name: 'Make new code' }))
+
+    expect(await screen.findByDisplayValue('smc_reset-code')).toBeInTheDocument()
+    expect(await screen.findByText('Could not refresh the list.')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('smc_reset-code')).toBeInTheDocument()
+  })
+
   it('removing asks first, and Cancel removes nothing', async () => {
     accounts = [ROWAN]
     stubFetch(OWNER)

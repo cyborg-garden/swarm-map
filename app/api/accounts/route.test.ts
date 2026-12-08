@@ -113,6 +113,23 @@ describe('account routes', () => {
     expect(findAccountByCode(reset.code)?.id).toBe(id)
   })
 
+  it('an owner cannot change or remove their own account, whatever the page shows', async () => {
+    const mine = (await make('Sage', 'owner')).body.account
+    const asMe: Identity = { id: mine.id, name: 'Sage', role: 'owner', kind: 'account' }
+    for (const patch of [{ resetCode: true }, { role: 'admin' }, { disabled: true }]) {
+      const res = await PATCH(request('PATCH', asMe, patch), at(mine.id))
+      expect(res.status, JSON.stringify(patch)).toBe(409)
+      expect(JSON.stringify(await res.json())).not.toContain('smc_')
+    }
+    expect((await DELETE(request('DELETE', asMe), at(mine.id))).status).toBe(409)
+    expect(listAccounts()).toEqual([mine])
+    expect(auditLines().map((l) => l.what)).toEqual(['account.create'])
+
+    // Another owner, and the operator, still can.
+    expect((await PATCH(request('PATCH', OWNER, { role: 'admin' }), at(mine.id))).status).toBe(200)
+    expect((await DELETE(request('DELETE', OPERATOR_IDENTITY), at(mine.id))).status).toBe(200)
+  })
+
   it('PATCH with no code reset returns no code', async () => {
     const { body } = await make()
     const res = await PATCH(request('PATCH', OWNER, { role: 'owner' }), at(body.account.id))

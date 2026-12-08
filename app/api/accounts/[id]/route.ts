@@ -13,6 +13,16 @@ function failure(err: unknown): NextResponse {
 const PATCH_KEYS = new Set(['role', 'disabled', 'resetCode'])
 
 /**
+ * Every change to an account signs it out. Made to your own account, that
+ * leaves you signed out mid-request, with a new code the page can no longer
+ * show you. Another owner, or the operator token, changes an owner's account.
+ */
+function ownAccount(id: string, ownerId: string): NextResponse | null {
+  if (id !== ownerId) return null
+  return NextResponse.json({ error: 'Another owner changes your own account.' }, { status: 409 })
+}
+
+/**
  * PATCH /api/accounts/:id — change a role, disable or enable, or make a new
  * sign-in code. Body: any of `{ role, disabled, resetCode: true }`. Owner only.
  * Every change signs the account out everywhere.
@@ -25,6 +35,8 @@ export async function PATCH(
   if (owner instanceof NextResponse) return owner
 
   const { id } = await params
+  const own = ownAccount(id, owner.id)
+  if (own) return own
   const body = await request.json().catch(() => null)
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
     return NextResponse.json({ error: 'invalid body' }, { status: 400 })
@@ -58,6 +70,8 @@ export async function DELETE(
   if (owner instanceof NextResponse) return owner
 
   const { id } = await params
+  const own = ownAccount(id, owner.id)
+  if (own) return own
   try {
     const account = removeAccount(id)
     auditAuth({ who: owner.name, what: 'account.remove', target: account.id, meta: { name: account.name } })

@@ -55,7 +55,7 @@ const CODE_PREFIX = 'smc_'
 const MAX_NAME_LENGTH = 64
 
 /** Names the audit log already uses for someone who is not an account. */
-const RESERVED_NAMES = new Set(['admin', 'operator', 'system', 'agent', 'api'])
+const RESERVED_NAMES = new Set(['admin', 'operator', 'system', 'agent', 'api', 'scheduler', 'test'])
 
 export class AccountError extends Error {
   constructor(message: string, readonly status: 400 | 404 | 409 | 500) {
@@ -271,17 +271,22 @@ export function updateAccount(id: string, patch: AccountPatch): { account: Publi
 }
 
 /**
- * End every open session of an account, on every device. Signing out calls
- * this: the session is stateless, so the only way to make a copied cookie
- * worthless is to move the account's epoch on. Returns false for no such
- * account.
+ * End every open session of an account, on every device, for the holder of a
+ * session issued at `epoch`. Signing out calls this: a session is stateless,
+ * so the only way to make a copied cookie worthless is to move the account's
+ * epoch on.
+ *
+ * Returns the account's name when sessions were ended, and null when there
+ * was nothing to end: no such account, a disabled one, or a session from an
+ * epoch already left behind. Throws when the accounts file cannot be read or
+ * written, so the caller never reports a sign-out that did not happen.
  */
-export function endSessions(id: string): boolean {
+export function endSessions(id: string, epoch: number): string | null {
   const accounts = readAll()
   const current = accounts.find((a) => a.id === id)
-  if (!current) return false
+  if (!current || current.disabled || current.epoch !== epoch) return null
   writeAll(accounts.map((a) => (a.id === id ? { ...a, epoch: a.epoch + 1 } : a)))
-  return true
+  return current.name
 }
 
 /** Remove an account. Its sessions stop at once: there is no account to match. */

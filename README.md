@@ -75,7 +75,7 @@ Swarm Map assumes a small team that trusts each other.
 
 - **Everyone signs in.** Every write, and most reads, need a session. If the operator token is unset, those requests are refused.
 - **The operator token is the master key.** It signs in as an owner and names nobody. Keep it for setup and recovery.
-- **Each person gets an account.** An owner adds people in Settings, under Dashboard access, and hands each a sign-in code. An account is an owner or an admin. An admin can manage every agent and key, and cannot manage accounts. Give the admin role only to people you trust with the machine: someone who manages agents can reach what the host can reach, so the role decides who manages accounts and is not a sandbox. A session lasts 30 days. Signing out, changing a role, switching sign-in off, making a new code or removing the account ends that person's sessions on every device at once. Changing the operator token signs every account out; their codes still work.
+- **Each person gets an account.** An owner adds people in Settings, under Dashboard access, and hands each a sign-in code. An account is an owner or an admin. An admin can manage every agent and key, and cannot manage accounts. Give the admin role only to people you trust with the machine: someone who manages agents can reach what the host can reach, so the role decides who manages accounts and is not a sandbox. An account's session lasts 30 days. Signing out from the dashboard, changing a role, switching sign-in off, making a new code or removing the account ends that person's sessions on every device at once. Changing the operator token signs every account out; their codes still work.
 - **Agents reach a few routes without signing in.** They ask yes/no questions (is this person an admin, is this group allowed) and ask for approval when added to a group. Those answers carry no secrets.
 - **Keys are encrypted at rest.** The audit log records changes.
 - **Hermes agents enforce their own rules.** Like any LLM agent, they can be steered by text in messages or documents they read.
@@ -112,7 +112,7 @@ The encryption key for stored API keys is at `<DATA_DIR>/.key`.
 ## API reference
 
 Everything in the dashboard is also a REST call, so another agent can drive the fleet.
-Calls need the `hsm_session` cookie from `POST /api/auth/login` with `{ "token": "..." }`. The token is the operator token or an account's sign-in code.
+Calls need the `hsm_session` cookie from `POST /api/auth/login` with `{ "token": "..." }`. The token is the operator token or an account's sign-in code. `POST /api/auth/logout` clears the cookie; add the header `X-SM-Sign-Out: everywhere` to end that account's sessions on every device too.
 
 | Method | Path | Does |
 |--------|------|------|

@@ -10,6 +10,7 @@ import { safeNextPath } from '@/lib/auth/safe-next'
 function LoginForm() {
   const searchParams = useSearchParams()
   const rawNext = searchParams.get('next')
+  const sessionsOpen = searchParams.get('notice') === 'sessions-open'
   const [token, setToken] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -48,6 +49,11 @@ function LoginForm() {
               Enter your sign-in code, or the operator token.
             </p>
           </div>
+          {sessionsOpen && (
+            <p role="alert" className="text-sm text-red-500">
+              You are signed out of this browser. Sessions on your other devices could not be ended. Ask an owner to make you a new code.
+            </p>
+          )}
           <Input
             type="password"
             autoComplete="off"
