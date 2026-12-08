@@ -48,6 +48,27 @@ describe('Colibri HTTP transport: where a request may go', () => {
     for (const [ip, kind] of table) expect([ip, addressKind(ip)]).toEqual([ip, kind])
   })
 
+  it('holds every IPv4 block of the registry at its written first and last address, and no more addresses than the registry reserves', () => {
+    // Written out here by hand from the IANA special-purpose registry, and not taken from the table under test.
+    const written: [string, string, 'loopback' | 'blocked'][] = [
+      ['0.0.0.0', '0.255.255.255', 'blocked'], ['10.0.0.0', '10.255.255.255', 'blocked'], ['100.64.0.0', '100.127.255.255', 'blocked'],
+      ['127.0.0.0', '127.255.255.255', 'loopback'], ['169.254.0.0', '169.254.255.255', 'blocked'], ['172.16.0.0', '172.31.255.255', 'blocked'],
+      ['192.0.0.0', '192.0.0.255', 'blocked'], ['192.0.2.0', '192.0.2.255', 'blocked'], ['192.31.196.0', '192.31.196.255', 'blocked'],
+      ['192.52.193.0', '192.52.193.255', 'blocked'], ['192.88.99.0', '192.88.99.255', 'blocked'], ['192.168.0.0', '192.168.255.255', 'blocked'],
+      ['192.175.48.0', '192.175.48.255', 'blocked'], ['198.18.0.0', '198.19.255.255', 'blocked'], ['198.51.100.0', '198.51.100.255', 'blocked'],
+      ['203.0.113.0', '203.0.113.255', 'blocked'], ['224.0.0.0', '239.255.255.255', 'blocked'], ['240.0.0.0', '255.255.255.255', 'blocked'],
+    ]
+    for (const [first, last, kind] of written) expect([first, addressKind(first), last, addressKind(last)]).toEqual([first, kind, last, kind])
+    // Three blocks of 2^24, one of 2^22, two of 2^16, one of 2^20, eight of 2^8, one of 2^17 and two of 2^28: a block
+    // written wider than the registry has it makes the table hold more than this.
+    const num = (ip: string): number => ip.split('.').reduce((n, part) => n * 256 + Number(part), 0)
+    const ranges = SPECIAL_V4.map(([base, bits]) => [num(base), num(base) + 2 ** (32 - bits) - 1]).sort((x, y) => x[0] - y[0])
+    let held = 0
+    let upTo = -1
+    for (const [from, to] of ranges) { if (to > upTo) { held += to - Math.max(from, upTo + 1) + 1; upTo = to } }
+    expect(held).toBe(592_709_632)
+  })
+
   it('keeps to the edges of every IPv4 block in its table: the first and last address inside are of the block\'s kind, and the ones just outside are public unless another block holds them', () => {
     const num = (ip: string): number => ip.split('.').reduce((n, part) => n * 256 + Number(part), 0)
     const text = (n: number): string => [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.')
