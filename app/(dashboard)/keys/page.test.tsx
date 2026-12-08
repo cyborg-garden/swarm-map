@@ -26,7 +26,7 @@ beforeEach(() => {
     const body = init?.method === 'PUT' ? { ...KEY, restarts }
       : init?.method === 'DELETE' ? { ok: true, restarts }
       : url === '/api/keys' ? [KEY]
-      : [{ id: 'h_alpha', name: 'alpha', tier: 'private' }]
+      : [{ id: 'h_alpha', name: 'alpha' }]
     return { ok: true, status: 200, statusText: 'OK', json: async () => body }
   }))
 })

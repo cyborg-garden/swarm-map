@@ -72,10 +72,10 @@ describe('HarnessService', () => {
     storage.write('harnesses.json', [
       { id: 'h_test', name: 'test', runtime: 'hermes', status: 'running', health: { errors: 0 }, persona: 'Old', tier: 'individual', platform: 'mattermost', channel: 'test', lastSeen: 0, models: [], costToday: 0, invocations: 0, cpu: 0, mem: 0, tools: [] },
     ])
-    service.updateConfig('h_test', { persona: 'New persona', tier: 'team' })
+    service.updateConfig('h_test', { persona: 'New persona', platform: 'telegram' })
     const updated = service.get('h_test')
     expect(updated!.persona).toBe('New persona')
-    expect(updated!.tier).toBe('team')
+    expect(updated!.platform).toBe('telegram')
   })
 })
 

@@ -23,7 +23,7 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push: nav.push }) }))
 vi.setConfig({ testTimeout: 20000 })
 
 const ROW = {
-  id: 'h_pi_one', name: 'pi-one', runtime: 'pi', status: 'stopped', tier: 'team', platform: 'discord', channel: '100000000000000001',
+  id: 'h_pi_one', name: 'pi-one', runtime: 'pi', status: 'stopped', platform: 'discord', channel: '100000000000000001',
   persona: 'Answers questions.', models: ['provider/model-a'], tools: [], costToday: null, invocations: null, cpu: 0, mem: 0, lastSeen: 0, health: { errors: 0 },
 }
 const HERMES = { ...ROW, id: 'h_alpha', name: 'alpha', runtime: 'hermes', status: 'running', costToday: 0, invocations: 0 }
@@ -711,8 +711,8 @@ describe('a door agent in the fleet table', () => {
     expect(within(door).getByText('Pi · door')).toBeInTheDocument()
     expect(door).toHaveTextContent('provider/model-a')
     const cells = within(door).getAllByRole('cell')
+    expect(cells[3].textContent).toBe('—')
     expect(cells[4].textContent).toBe('—')
-    expect(cells[5].textContent).toBe('—')
     expect(within(hermes).queryByText(/door/)).toBeNull()
   })
 

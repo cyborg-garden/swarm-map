@@ -42,12 +42,6 @@
   --warning: #d58a5a;
   --success: #6bb39a;
 
-  --tier-individual: #6BB39A;
-  --tier-team: #7FA9D6;
-  --tier-org: #C7A86B;
-  --tier-orgpublic: #D58A5A;
-  --tier-public: #C46A6A;
-
   /* Categorical chart series (dataviz skill, validated on #ffffff):
      fixed order, never cycled — a 9th series folds into "Other". */
   --chart-1: #2a78d6;

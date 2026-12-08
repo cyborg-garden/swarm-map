@@ -14,7 +14,7 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.setConfig({ testTimeout: 20000 })
 
 const HARNESS = {
-  id: 'h_alpha', name: 'alpha', status: 'running', tier: 'private', platform: 'discord', channel: 'general',
+  id: 'h_alpha', name: 'alpha', status: 'running', platform: 'discord', channel: 'general',
   models: ['m1'], tools: [], costToday: 0, invocations: 0, health: { errors: 0, restartCount: 0 },
 }
 const POOL_KEY = { id: 'k_pool', provider: 'openai', maskedValue: 'masked-1', assignedTo: [], health: 'good' }

@@ -4,16 +4,13 @@ import { use, useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { useApi } from '@/lib/hooks/use-api'
 import { StatusDot } from '@/components/shared/status-dot'
-import { TierBadge } from '@/components/shared/tier-badge'
-import { TierSelect } from '@/components/shared/tier-select'
 import { CacheStatePill } from '@/components/shared/cache-state-pill'
 import { DbHealthBadge, type DbIntegritySummary, type DbWriteFailureSummary } from '@/components/shared/db-health-badge'
 import { Button } from '@/components/ui/button'
 import { SplitButton } from '@/components/shared/split-button'
 import { RiskBar } from '@/components/shared/risk-bar'
-import { TierMix } from '@/components/shared/tier-mix'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import type { Harness, HabitatTier, Tool, Key, MemoryScope, Surface } from '@/lib/types'
+import type { Harness, Tool, Key, MemoryScope, Surface } from '@/lib/types'
 import { providerOptions } from '@/lib/key-providers'
 import { SignalSetupDialog } from '@/components/surfaces/signal-setup-dialog'
 import { TelegramSetupDialog } from '@/components/surfaces/telegram-setup-dialog'
@@ -31,7 +28,6 @@ import { SURFACE_SLUGS } from '@/lib/surfaces/registry'
 import { ADMISSION_FIELD_LABELS, SURFACE_LIST_ICONS } from '@/components/surfaces/platform-ui'
 import { TagInput } from '@/components/ui/tag-input'
 import { Switch } from '@/components/ui/switch'
-import { TIER_LABELS } from '@/lib/constants'
 import { ModelsTab, cascadeSaveConflict, type ModelConfig } from '@/components/harness/models-tab'
 import { BUDGET_HINT, BUDGET_LABEL } from '@/lib/budget-copy'
 import { busyRefusal, failedRestarts, requestRestart, restartAnyway, restartFailureMessage } from '@/lib/restart-outcome'
@@ -177,7 +173,6 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
 
   const [connectDialog, setConnectDialog] = useState<string | null>(null)
   const [editSurface, setEditSurface] = useState<Surface | null>(null)
-  const [tierOverride, setTierOverride] = useState<HabitatTier | null>(null)
 
   // Model edit state
   const [modelSaving, setModelSaving] = useState(false)
@@ -637,12 +632,6 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
           <div>
             <h2 className="text-2xl font-semibold">{harness.name}</h2>
             <div className="flex items-center gap-2 mt-1">
-              <TierSelect
-                harnessId={harness.id}
-                currentTier={tierOverride ?? harness.tier}
-                tools={harnessTools}
-                onTierChanged={(newTier) => setTierOverride(newTier)}
-              />
               <span className="text-sm text-muted-foreground">{harness.persona}</span>
               {harness.cacheState && (
                 <CacheStatePill state={harness.cacheState} age={harness.cacheAge} />
@@ -1278,20 +1267,18 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
                   <th className="text-left px-4 py-3">Tool</th>
                   <th className="text-left px-4 py-3">Source</th>
                   <th className="text-left px-4 py-3">Risk</th>
-                  <th className="text-left px-4 py-3">Tiers</th>
                 </tr>
               </thead>
               <tbody>
                 {allTools.map((t) => {
                   const enabled = allToolsEnabled || harness.tools.includes(t.id)
-                  const tierAllowed = t.allowedTiers.includes(harness.tier)
                   return (
-                    <tr key={t.id} className={`border-b border-[var(--border)] last:border-0 ${!tierAllowed ? 'opacity-50' : ''}`}>
+                    <tr key={t.id} className="border-b border-[var(--border)] last:border-0">
                       <td className="px-4 py-3">
                         <Switch
                           checked={enabled}
                           onCheckedChange={(checked) => toggleTool(t.id, checked)}
-                          disabled={toolsSaving || !tierAllowed}
+                          disabled={toolsSaving}
                         />
                       </td>
                       <td className="px-4 py-3">
@@ -1300,20 +1287,11 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
                       </td>
                       <td className="px-4 py-3 text-muted-foreground">{t.source}</td>
                       <td className="px-4 py-3"><RiskBar level={t.risk} /></td>
-                      <td className="px-4 py-3">
-                        <div className="flex flex-wrap gap-1">
-                          {t.allowedTiers.map((tier) => (
-                            <span key={tier} className="text-xs px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
-                              {TIER_LABELS[tier]}
-                            </span>
-                          ))}
-                        </div>
-                      </td>
                     </tr>
                   )
                 })}
                 {allTools.length === 0 && (
-                  <tr><td colSpan={5} className="px-4 py-6 text-center text-muted-foreground text-sm">No tools discovered.</td></tr>
+                  <tr><td colSpan={4} className="px-4 py-6 text-center text-muted-foreground text-sm">No tools discovered.</td></tr>
                 )}
               </tbody>
             </table>
@@ -1506,9 +1484,7 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
             <div key={m.id} className="flex justify-between text-sm">
               <span className="text-muted-foreground">Memory: {m.name}</span>
               <span className="text-xs">
-                <span className="mr-2">{m.strategy}</span>
-                <span className="mr-2">{m.sizeMb.toFixed(1)} MB</span>
-                <TierBadge tier={m.tier} />
+                <span>{m.sizeMb.toFixed(1)} MB</span>
               </span>
             </div>
           ))}

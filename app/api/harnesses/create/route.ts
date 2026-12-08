@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
-import { getDefaultToolsForTier } from '@/lib/services/tools'
 import {
   loadBasePackage,
   validateSelection,
@@ -11,16 +10,15 @@ import {
   DEFAULT_SURFACE,
   type Selection,
 } from '@/lib/services/base-package'
-import type { HabitatTier } from '@/lib/types'
 import { actorName } from '@/lib/auth/identity'
 
 // POST /api/harnesses/create
-// Body: { name, tier?, platform?, channel?, models?, surface?: 'private'|'team'|'public', packs?: string[] }
+// Body: { name, platform?, channel?, models?, surface?: 'private'|'team'|'public', packs?: string[] }
 // The base package (core + chosen packs + surface profile) is injected at
 // scaffold time; required research keys are then assigned from the key store.
 export async function POST(request: Request) {
   const body = await request.json().catch(() => ({}))
-  const { name, tier, platform, channel, models } = body
+  const { name, platform, channel, models } = body
 
   if (!name || typeof name !== 'string') {
     return NextResponse.json({ error: 'name is required' }, { status: 400 })
@@ -40,19 +38,12 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: (e as Error).message }, { status: 400 })
   }
 
-  // Compute default tools for the chosen tier
-  const effectiveTier: HabitatTier = tier ?? 'individual'
-  const allTools = services.tools.list()
-  const defaultTools = getDefaultToolsForTier(effectiveTier, allTools)
-
   try {
     const result = await services.harness.createOverlay({
       name: name.trim(),
-      tier,
       platform,
       channel,
       models,
-      tools: defaultTools,
       selection,
       searchBackend: searchBackendFor(pkg, storeHasProvider(services.keys, 'brave')),
       who: actorName(request),

@@ -44,9 +44,8 @@ describe('Harness E2E', () => {
   describe('createOverlay', () => {
     it('creates overlay entry with compose file and service name', async () => {
       storage.write('harnesses.json', [])
-      const result = await service.createOverlay({ name: 'e2e-test-agent', tier: 'team' })
+      const result = await service.createOverlay({ name: 'e2e-test-agent' })
       expect(result.name).toBe('e2e-test-agent')
-      expect(result.tier).toBe('team')
       expect(result.composeFile).toBeTruthy()
       expect(result.serviceName).toBe('hermes-e2e-test-agent')
     })

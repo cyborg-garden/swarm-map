@@ -233,14 +233,14 @@ describe('a stored row with a retired runtime', () => {
       expect(fs.existsSync(path.join(decoyDataDir, 'SOUL.md'))).toBe(true)
 
       const live = service.get('h_old')
-      expect(live).toMatchObject({ id: 'h_old', runtime: 'hermes', status: 'running', tier: 'individual' })
+      expect(live).toMatchObject({ id: 'h_old', runtime: 'hermes', status: 'running', platform: 'hermes' })
       // Nothing from the forgotten row survives onto the Hermes agent.
       expect(live).not.toHaveProperty('extraMounts')
       expect(live).not.toHaveProperty('extraEnv')
       expect(live).not.toHaveProperty('pinnedImageRef')
       expect(service.listRetired().map((r) => r.id)).not.toContain('h_old')
       // And it is an ordinary, editable agent again.
-      expect(service.updateConfig('h_old', { tier: 'team' })?.tier).toBe('team')
+      expect(service.updateConfig('h_old', { channel: 'edited' })?.channel).toBe('edited')
     })
 
     it('control: without the retired row the same container IS listed and stoppable', () => {
@@ -300,7 +300,7 @@ describe('a stored row with a retired runtime', () => {
 
   it('updateConfig refuses and leaves the stored row untouched', () => {
     const before = fs.readFileSync(path.join(tmpDir, 'harnesses.json'), 'utf-8')
-    expect(service.updateConfig('h_old', { tier: 'public' })).toBeUndefined()
+    expect(service.updateConfig('h_old', { persona: 'edited' })).toBeUndefined()
     expect(fs.readFileSync(path.join(tmpDir, 'harnesses.json'), 'utf-8')).toBe(before)
   })
 
