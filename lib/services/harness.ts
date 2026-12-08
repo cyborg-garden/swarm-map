@@ -1167,10 +1167,6 @@ export class HarnessService {
     // If project-based lookup gave nothing, fall back to per-file inspection
     if (Object.keys(liveContainers).length === 0) {
       for (const composeFile of composeFiles) {
-        const containers = this.docker.inspectContainers(
-          path.basename(path.dirname(composeFile))
-        )
-        // Also try direct file-based approach
         const raw = this.docker.listContainers(composeFile)
         for (const c of raw) {
           if (EXCLUDED_SERVICES.has(c.service)) continue
@@ -1181,7 +1177,6 @@ export class HarnessService {
             serviceName: c.service,
           }
         }
-        void containers // suppress unused warning
       }
     }
 
