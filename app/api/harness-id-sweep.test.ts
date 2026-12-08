@@ -152,6 +152,7 @@ const BODY_ID: Record<string, BodyRoute> = {
 // is broad on purpose: it also picks up fields read from the JSON of an
 // outgoing fetch (`result`, `ok`, …), which are listed here like the rest.
 const OTHER_FIELDS: Record<string, string> = {
+  './accounts/route.ts': 'name role',
   './audit/route.ts': '?since ?what ?who',
   './auth/login/route.ts': 'token',
   './cascades/[name]/apply/route.ts': 'restart',
@@ -215,6 +216,7 @@ const OTHER_FIELDS: Record<string, string> = {
 // off the source. Each says where the body goes and why no agent id can ride
 // in it unchecked.
 const WHOLE_BODY: Record<string, string> = {
+  './accounts/[id]/route.ts': 'updateAccount: a dashboard account, no per-agent target; any key but role, disabled and resetCode is refused',
   './harnesses/[id]/models/tracking/route.ts': 'iterated as { "provider/model": boolean }; every key is checked against that shape',
   './keys/route.ts': 'KeysService.add, which checks every assignedTo entry; the route resolves them first',
   './settings/model-auto-update/route.ts': 'ConfigService.updateModelAutoUpdate: fleet settings, no per-agent target',
@@ -231,12 +233,15 @@ const NEW_NAME: Record<string, string> = {
   './setup/deploy/route.ts': 'lib/services/__tests__/deploy-route.integration.test.ts',
 }
 
-// Routes that take no agent id. `[id]` / `[name]` here is a key id, a tool id
-// or a cascade name.
+// Routes that take no agent id. `[id]` / `[name]` here is a dashboard account
+// id, a key id, a tool id or a cascade name.
 const NO_AGENT_ID = new Set([
+  './accounts/[id]/route.ts',
+  './accounts/route.ts',
   './audit/route.ts',
   './auth/login/route.ts',
   './auth/logout/route.ts',
+  './auth/me/route.ts',
   './cascades/[name]/route.ts',
   './cascades/route.ts',
   './fleet/analytics/route.ts',

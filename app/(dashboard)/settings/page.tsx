@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import { useApi } from '@/lib/hooks/use-api'
 import { Switch } from '@/components/ui/switch'
 import { ModelAutoUpdateControls, useModelAutoUpdate } from '@/components/fleet/model-auto-update-controls'
+import { DashboardAccess } from '@/components/auth/dashboard-access'
 import { toast } from 'sonner'
 import { Shield, Loader2 } from 'lucide-react'
 import type { Settings } from '@/lib/types'
@@ -97,6 +98,8 @@ export default function SettingsPage() {
       <div className="rounded-lg border border-[var(--border)] bg-muted/30 px-4 py-3 text-sm text-muted-foreground">
         Per-harness settings (access policies, mention-gating, memory scope) are managed from each harness's detail page.
       </div>
+
+      <DashboardAccess />
 
       {/* Runtime Info */}
       <section>

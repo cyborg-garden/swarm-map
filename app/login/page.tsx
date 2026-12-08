@@ -30,7 +30,7 @@ function LoginForm() {
         window.location.href = safeNextPath(rawNext, window.location.origin)
         return
       }
-      setError(res.status === 401 ? 'Invalid operator token.' : `Login failed (${res.status}).`)
+      setError(res.status === 401 ? 'That code or token is not valid.' : `Login failed (${res.status}).`)
     } catch {
       setError('Login request failed.')
     } finally {
@@ -43,15 +43,16 @@ function LoginForm() {
       <Card className="w-full max-w-sm p-6">
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <div>
-            <h1 className="text-lg font-semibold">Operator sign-in</h1>
+            <h1 className="text-lg font-semibold">Sign in</h1>
             <p className="text-sm text-muted-foreground">
-              Enter the operator token to manage the swarm.
+              Enter your sign-in code, or the operator token.
             </p>
           </div>
           <Input
             type="password"
             autoComplete="off"
-            placeholder="Operator token"
+            placeholder="Sign-in code or operator token"
+            aria-label="Sign-in code or operator token"
             value={token}
             onChange={(e) => setToken(e.target.value)}
             autoFocus
