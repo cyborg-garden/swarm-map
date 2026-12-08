@@ -8,7 +8,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { armTripwire, tripwireAttempts } from '../../../conformance/guards/tripwire.ts'
 import type { ConnectorInbound, NoticeEvent, ReactionEvent } from '../connector.ts'
-import { ColibriSendError, createColibriConnector, MENTION, MESSAGE, REACTION, type ColibriCursor, type ColibriTransport } from '../connectors/colibri.ts'
+import { ColibriSendError, createColibriConnector, MEMBER, MENTION, MESSAGE, REACTION, scopeProblem, type ColibriCursor, type ColibriTransport } from '../connectors/colibri.ts'
 import { colibriBench, startConnector, STAFF_ROLE, type ColibriBench, type ConnectorBench } from '../testing/colibri-rig.ts'
 
 armTripwire()
@@ -523,6 +523,8 @@ describe('Colibri connector: a writer that was not listed [finding 7]', () => {
     const late = b.fake.addAccount('late')
     b.fake.setMember(b.room, late, { write: false })
     for (let i = 0; i < 6; i++) b.fake.say(late, b.room, `staged ${i}`)
+    // The connector looks at the list once more before the account comes onto it.
+    await b.connector.pollNow()
     b.fake.setMember(b.room, late)
     b.fake.say(late, b.room, 'first listed write')
     await b.connector.pollNow()
@@ -730,5 +732,259 @@ describe('Colibri connector: smaller things [finding 11]', () => {
     await b.connector.send(home(b), { text: 'y' })
     expect(seen.length).toBeGreaterThan(5)
     expect(seen.every(Boolean)).toBe(true)
+  })
+})
+
+describe('Colibri connector: second review', () => {
+  it('[listed while written] everything a new writer says after it is listed arrives, however much there is between two reads [item 1]', async () => {
+    const b = await start()
+    const carol = b.fake.addAccount('carol'); b.fake.setMember(b.room, carol)
+    await b.connector.pollNow()
+    for (const t of ['carol 1', 'carol 2', 'carol 3']) b.fake.say(carol, b.room, t)
+    await b.connector.pollNow(); await b.connector.pollNow()
+    expect(texts(b)).toEqual(['carol 1', 'carol 2', 'carol 3'])
+  })
+
+  it('[listed while written] the same across a restart: a writer new since the last look is read from that look on [item 1]', async () => {
+    const cursor = memory()
+    const b = await start({ cursor })
+    b.fake.say(b.alice, b.room, 'before')
+    await b.connector.pollNow()
+    const carol = b.fake.addAccount('carol')
+    b.fake.setMember(b.room, carol, { write: false })
+    b.fake.say(carol, b.room, 'staged before the last look') // never listed: not in the room
+    await b.connector.pollNow()
+    await b.connector.close()
+    b.fake.say(carol, b.room, 'staged while down')
+    b.fake.setMember(b.room, carol)
+    b.fake.say(carol, b.room, 'down 1'); b.fake.say(carol, b.room, 'down 2'); b.fake.say(b.alice, b.room, 'alice down')
+    // A new process: all it has is the cursor, which holds the time of the last look.
+    expect(typeof cursor.saved?.seenAt).toBe('number')
+    const b2 = await start({ bench: b, cursor, token: b.grants[b.grants.length - 1] })
+    await b2.connector.pollNow()
+    // What an account wrote since the last look is delivered, listed yet or not: that is the bound. Nothing older is.
+    expect(texts(b2).sort()).toEqual(['alice down', 'down 1', 'down 2', 'staged while down'])
+  })
+
+  it('[listed while written] the allowance for clocks that differ reaches back that far before the last look, and no further [item 1]', async () => {
+    const b = await start({ listingSlackMs: 10_000 })
+    const late = b.fake.addAccount('late')
+    b.fake.setMember(b.room, late, { write: false })
+    b.fake.say(late, b.room, 'staged long ago')
+    b.fake.advance(60_000)
+    b.fake.say(late, b.room, 'staged just now')
+    await b.connector.pollNow()
+    b.fake.setMember(b.room, late)
+    b.fake.say(late, b.room, 'listed')
+    await b.connector.pollNow(); await b.connector.pollNow()
+    expect(texts(b)).toEqual(['staged just now', 'listed'])
+  })
+
+  it('[sign-in] a sign-in answered late is used when it comes, and its spent grant is never sent again [item 2]', async () => {
+    const b = await start({ requestTimeoutMs: 30 })
+    const kept = b.grants.length
+    b.fake.advance(b.fake.accessTokenSeconds * 1000)
+    const release = b.fake.hold('oauth.token')
+    const mark = b.fake.calls.length
+    await b.connector.pollNow()
+    await b.connector.pollNow()
+    expect(b.fake.calls.slice(mark).filter((c) => c.nsid === 'oauth.token')).toHaveLength(1)
+    expect([b.fatal, b.connector.status().state]).toEqual([[], 'live'])
+    release()
+    await sleep(10)
+    expect(b.grants).toHaveLength(kept + 1)
+    b.fake.say(b.alice, b.room, 'after the slow sign-in')
+    await b.connector.pollNow()
+    expect(texts(b)).toEqual(['after the slow sign-in'])
+    expect(b.fake.calls.slice(mark).filter((c) => c.nsid === 'oauth.token')).toHaveLength(1)
+    expect(b.fake.liveGrants(b.agent)).toBe(1)
+  })
+
+  it('[sign-in] the sign-in request carries a size limit and a signal, which gives it up after four time limits [items 2, 8]', async () => {
+    const bench = colibriBench()
+    const inner = bench.fake.transport()
+    const seen: { signal?: AbortSignal; maxBytes?: number }[] = []
+    const transport: ColibriTransport = { ...inner, refresh: (token, o) => { seen.push(o ?? {}); return inner.refresh(token, o) } }
+    const b = await start({ bench, transport, requestTimeoutMs: 20 })
+    expect(typeof seen[0].maxBytes).toBe('number')
+    b.fake.advance(b.fake.accessTokenSeconds * 1000)
+    b.fake.hold('oauth.token')
+    await b.connector.pollNow()
+    expect(seen[1].signal?.aborted).toBe(false)
+    await sleep(100)
+    expect(seen[1].signal?.aborted).toBe(true)
+    expect(b.fatal).toEqual([])
+  })
+
+  it('[cut-off races] revoke() with a sign-in answered after its wait: the grant that comes is still ended at the server [item 3]', async () => {
+    const b = await start({ revokeWaitMs: 20 })
+    b.fake.advance(b.fake.accessTokenSeconds * 1000)
+    const release = b.fake.hold('oauth.token')
+    const reading = b.connector.pollNow()
+    await sleep(5)
+    await b.connector.revoke()
+    // The keys are kept until the request that was under way has settled, and no longer.
+    expect(b.fake.forgotten).toBe(0)
+    await sleep(5)
+    release()
+    await reading; await sleep(10)
+    expect(b.fake.liveGrants(b.agent)).toBe(0)
+    expect(b.fake.forgotten).toBe(1)
+    expect(b.connector.status()).toEqual({ state: 'revoked', holding: false })
+    expect(b.fatal).toEqual([])
+  })
+
+  it('[cut-off races] a grant that could not be ended is said, in status and to onFatal, and nothing hangs [items 3, 8]', async () => {
+    const bench = colibriBench()
+    const inner = bench.fake.transport()
+    // The account server never answers a request to end a grant.
+    const transport: ColibriTransport = { ...inner, revokeGrant: () => new Promise<void>(() => {}) }
+    const b = await start({ bench, transport, revokeWaitMs: 20, requestTimeoutMs: 30, connect: false })
+    const release = b.fake.hold('oauth.token')
+    const connecting = b.connector.connect({ token: b.token }).then(() => 'connected', (e: Error) => e.message)
+    await sleep(5)
+    await b.connector.revoke()
+    release()
+    expect(await Promise.race([connecting, sleep(1000).then(() => 'hung')])).toBe('colibri: closed')
+    await sleep(60)
+    const why = 'revoked here, but a grant could not be ended at the account server'
+    expect(b.connector.status()).toEqual({ state: 'revoked', why, holding: false })
+    expect(b.fatal).toEqual([why])
+    expect(b.fake.forgotten).toBe(1)
+  })
+
+  it('[roles] a member record pointed at someone else takes the role from whoever it named before [item 4]', async () => {
+    const b = await start()
+    const ms = b.fake.membersSpace(b.org)
+    const of = async (id: string) => (await b.connector.facts({ principal: { id, display: '', isBot: false, isSelf: false, roles: [] } })).rolesOf?.[id]
+    b.fake.put(b.org, ms, MEMBER, { $type: MEMBER, subject: b.bob, roles: [STAFF_ROLE] }, 'k1')
+    await b.connector.pollNow()
+    expect(await of(b.bob)).toEqual([STAFF_ROLE])
+    b.fake.put(b.org, ms, MEMBER, { $type: MEMBER, subject: b.alice, roles: [STAFF_ROLE] }, 'k1')
+    await b.connector.pollNow()
+    expect([await of(b.bob), await of(b.alice)]).toEqual([undefined, [STAFF_ROLE]])
+  })
+
+  it('[approvals] a reaction read before the message it is on waits for the message, a few reads at most [item 5]', async () => {
+    const bench = colibriBench()
+    const inner = bench.fake.transport()
+    let inject: (() => void) | undefined
+    // Between the writer list and the read of root's repo, alice posts and root ticks it.
+    const transport: ColibriTransport = { ...inner, xrpc: async (req) => {
+      if (req.nsid.endsWith('listRepoOps') && req.params?.repo === bench.root && inject) { const f = inject; inject = undefined; f() }
+      return inner.xrpc(req)
+    } }
+    const b = await start({ bench, transport })
+    b.fake.say(b.root, b.room, 'root talks')
+    inject = () => { const m = b.fake.say(b.alice, b.room, 'please approve'); b.fake.react(b.root, b.room, { did: b.alice, rkey: m.rkey }, '✅') }
+    await b.connector.pollNow(); await b.connector.pollNow()
+    expect(b.events.map((e) => (e.kind === 'inbound' ? e.text : e.kind === 'reaction' ? e.emoji : e.kind))).toEqual(['root talks', 'please approve', '✅'])
+    // One on a message that never comes is let go of after a few reads, and said once.
+    b.fake.react(b.root, b.room, { did: b.alice, rkey: 'never-written' }, '✅')
+    for (let i = 0; i < 6; i++) await b.connector.pollNow()
+    expect(reactions(b)).toHaveLength(1)
+    expect(b.logs.filter((l) => l === 'colibri: a reaction on an edited or unknown message was not passed on')).toHaveLength(1)
+  })
+
+  it('[status] a connect that fails leaves the connector closed; one that stopped for good does not connect again [item 6]', async () => {
+    const b = await start()
+    await expect(b.connector.connect({ token: `${b.token}-spent` })).rejects.toThrow('colibri: the sign-in was refused')
+    expect(b.connector.status()).toEqual({ state: 'closed', holding: false })
+    await b.connector.connect({ token: b.grants[b.grants.length - 1] })
+    b.fake.removeMember(b.room, b.agent)
+    b.fake.advance(61_000)
+    await b.connector.pollNow()
+    expect(b.connector.status().state).toBe('stopped')
+    b.fake.setMember(b.room, b.agent)
+    await expect(b.connector.connect({ token: b.grants[b.grants.length - 1] })).rejects.toThrow('colibri: this connector stopped for good: the room refused this account a credential')
+    expect(b.connector.status().state).toBe('stopped')
+  })
+
+  it('[own posts] a post whose outcome was never heard, or that could not be taken back, is not handed back as a message heard [item 7]', async () => {
+    const b = await start({ requestTimeoutMs: 30 })
+    await b.connector.send(home(b), { text: 'warm-up' })
+    await b.connector.pollNow()
+    // The write lands; its answer never comes in time.
+    const release = b.fake.hold('com.atproto.space.createRecord')
+    const lost = await failure(b.connector.send(home(b), { text: 'did it land' }))
+    expect(lost.uncertain).toBe(true)
+    release()
+    // The check fails and so does the take-back: the record stays.
+    b.fake.failNext('com.atproto.space.listWriters', 500, 'InternalServerError')
+    b.fake.failNext('com.atproto.space.deleteRecord', 500, 'InternalServerError')
+    const stuck = await failure(b.connector.send(home(b), { text: 'stuck' }))
+    expect(stuck.left).toHaveLength(1)
+    expect(inRoom(b)).toEqual(['warm-up', 'did it land', 'stuck'])
+    b.fake.react(b.root, b.room, { did: b.agent, rkey: rkeyOf(stuck.left[0]) }, '✅')
+    await b.connector.pollNow(); await b.connector.pollNow()
+    expect(b.events).toEqual([])
+  })
+
+  it('[limits] a transport that throws at once leaves no timer behind [item 8]', async () => {
+    const bench = colibriBench()
+    const inner = bench.fake.transport()
+    let broken = false
+    const transport: ColibriTransport = { ...inner, xrpc: (req) => { if (broken) throw new Error('thrown at once'); return inner.xrpc(req) } }
+    const b = await start({ bench, transport })
+    vi.useFakeTimers()
+    broken = true
+    const before = vi.getTimerCount()
+    await b.connector.pollNow()
+    expect(vi.getTimerCount()).toBe(before)
+  })
+
+  it('[limits] the cap on one read of the room stops the paging, so no more is fetched than is handed on [item 9]', async () => {
+    const b = await start({ pageSize: 2, maxOpsPerTick: 3 })
+    for (let i = 1; i <= 12; i++) b.fake.say(b.alice, b.room, `m${i}`)
+    const mark = b.fake.calls.length
+    await b.connector.pollNow()
+    expect(b.fake.calls.slice(mark).filter((c) => c.nsid.endsWith('listRepoOps') && c.repo === b.alice).length).toBeLessThanOrEqual(2)
+    for (let i = 0; i < 8; i++) await b.connector.pollNow()
+    expect(texts(b)).toEqual(Array.from({ length: 12 }, (_, i) => `m${i + 1}`))
+  })
+
+  it('[one bad host] a member server that is behind the room loses nothing: the place moves only to what was read [item 10]', async () => {
+    const bench = colibriBench()
+    const inner = bench.fake.transport()
+    let behind = false
+    const transport: ColibriTransport = { ...inner, xrpc: async (req) => {
+      const res = await inner.xrpc(req)
+      if (behind && req.nsid.endsWith('listRepoOps') && req.params?.repo === bench.alice) res.body.ops = []
+      return res
+    } }
+    const b = await start({ bench, transport })
+    behind = true
+    b.fake.say(b.alice, b.room, 'not served yet')
+    await b.connector.pollNow()
+    expect(texts(b)).toEqual([])
+    behind = false
+    await b.connector.pollNow()
+    expect(texts(b)).toEqual(['not served yet'])
+  })
+
+  it('[edits and deletes] a message whose first version and edit fall in different reads is delivered once, as it stands [item 11]', async () => {
+    const b = await start({ pageSize: 2, maxPagesPerWriter: 1 })
+    b.fake.say(b.alice, b.room, 'm1')
+    const m = b.fake.say(b.alice, b.room, 'first words')
+    b.fake.say(b.alice, b.room, 'm3')
+    b.fake.edit(b.alice, b.room, m.rkey, 'final words')
+    for (let i = 0; i < 6; i++) await b.connector.pollNow()
+    expect(texts(b)).toEqual(['m1', 'm3', 'final words'])
+    expect(notices(b)).toEqual([])
+    // It was read in a later version than its first, so a reaction on it does not count.
+    b.fake.react(b.root, b.room, { did: b.alice, rkey: m.rkey }, '✅')
+    await b.connector.pollNow()
+    expect(reactions(b)).toEqual([])
+  })
+
+  it('[scoped auth] a session with a right to manage a room is not used [item 12]', () => {
+    const room = 'at:space/did:plc:org/social.colibri.beta.channel.text/general'
+    const members = 'at:space/did:plc:org/social.colibri.beta.community.members/self'
+    const own = 'space:social.colibri.beta.channel.text?authority=did:plc:org&skey=general'
+    const read = 'space:social.colibri.beta.community.members?authority=did:plc:org&skey=self&action=read'
+    expect(scopeProblem(`atproto ${own} ${read}`, room, [members])).toBeUndefined()
+    expect(scopeProblem(`atproto ${own}&manage=members ${read}`, room, [members])).toBe('the session carries a right to manage a room')
+    expect(scopeProblem(`atproto ${own} ${read}&manage=members`, room, [members])).toBe('the session carries a right to manage a room')
+    expect(scopeProblem(`atproto ${own}&action=manage`, room, [members])).toBe('the session carries a right to manage a room')
   })
 })

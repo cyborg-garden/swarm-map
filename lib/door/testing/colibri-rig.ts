@@ -105,7 +105,7 @@ export async function startColibriRig(opts: {
   const b = colibriBench(opts.env)
   const logs: string[] = []
   const connector = createColibriConnector({
-    transport: b.fake.transport(), space: b.room, did: b.agent, botRoster: [b.otherBot], mentionNames: ['agent'],
+    transport: b.fake.transport(), space: b.room, did: b.agent, botRoster: [b.otherBot], mentionNames: ['agent'], listingSlackMs: 0,
     pollMs: 3_600_000, now: b.fake.now, log: (line) => logs.push(line), ...opts.connector,
   })
   const receipts = createReceiptLog()
@@ -142,7 +142,7 @@ export async function startConnector(opts: Partial<ColibriOptions> & { connect?:
   const base = bench ?? colibriBench()
   const b: ConnectorBench = { ...base, events: [], logs: [], fatal: [], grants: [], connector: undefined as never }
   b.connector = createColibriConnector({
-    transport: base.fake.transport(), space: base.room, did: base.agent, botRoster: [base.otherBot], mentionNames: ['agent'],
+    transport: base.fake.transport(), space: base.room, did: base.agent, botRoster: [base.otherBot], mentionNames: ['agent'], listingSlackMs: 0,
     pollMs: 3_600_000, now: base.fake.now, log: (l) => b.logs.push(l), onFatal: (why) => b.fatal.push(why),
     onGrantRotated: (g) => b.grants.push(g), ...rest,
   })

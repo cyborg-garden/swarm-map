@@ -145,11 +145,22 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
   const held = new Map<string, Promise<void>>()
   const failing = new Map<string, { status: number; error: string; times: number; skip: number }>()
   let clock = opts.start ?? Date.now()
-  let counter = 0
   let serial = 0
 
-  /** Sortable as text, like the revisions and record keys a real server hands out. */
-  const tid = (): string => (++counter).toString(36).padStart(13, '0')
+  /**
+   * A revision or record key as a real server hands them out: the time in microseconds, written so
+   * that text order is time order. Each one is a millisecond later than the last, so time passes
+   * as things happen.
+   */
+  const B32 = '234567abcdefghijklmnopqrstuvwxyz'
+  const tid = (): string => {
+    clock += 1
+    let n = clock * 1000
+    let out = ''
+    for (let i = 0; i < 11; i++) { out = B32[n % 32] + out; n = Math.floor(n / 32) }
+    // The last two characters name the clock that made it.
+    return `${out}22`
+  }
   const cidOf = (value: unknown): string => `bafyrei${createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 52)}`
   const secret = (kind: string): string => `${prefix}-${kind}${++serial}-${randomBytes(6).toString('hex')}`
   const serverOf = (did: string): string | undefined => accounts.get(did)?.server
@@ -407,7 +418,7 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
     transport() {
       let key: string | undefined = `did:key:zFake${randomBytes(8).toString('hex')}`
       return {
-        async refresh(refreshToken): Promise<Grant> {
+        async refresh(refreshToken, o): Promise<Grant> {
           if (!refreshToken.startsWith(`${prefix}-`)) throw new RefusingFakeColibri('the grant is not the fake one minted for this run (value not shown)')
           fake.calls.push({ host: 'oauth', nsid: 'oauth.token', auth: 'none' })
           if (fake.down.has('oauth.token')) throw new Error('fake colibri: unreachable')
@@ -426,7 +437,11 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
           return { ok: true, tokenType: 'DPoP', accessToken, refreshToken: next, scope: g.scope, sub: g.did, expiresInSec: fake.accessTokenSeconds }
           })()
           // A held sign-in is done at the server already: it is the answer that is late.
-          if (late) { held.delete('oauth.token '); await late }
+          if (late) {
+            held.delete('oauth.token ')
+            // A caller that gives the request up gets no answer at all.
+            await Promise.race([late, new Promise<never>((_, reject) => o?.signal?.addEventListener('abort', () => reject(new Error('fake colibri: the request was given up'))))])
+          }
           return answer
         },
         async revokeGrant(refreshToken) {

@@ -80,7 +80,7 @@ export type Grant =
  */
 export interface ColibriTransport {
   /** Trade the stored grant for a fresh session. The answer carries the grant to keep for next time. */
-  refresh(refreshToken: string): Promise<Grant>
+  refresh(refreshToken: string, opts?: { signal?: AbortSignal; maxBytes?: number }): Promise<Grant>
   /** Tell the account's server the grant is over. Best effort. */
   revokeGrant?(refreshToken: string): Promise<void>
   /** The public key that space credentials are issued to. */
@@ -96,13 +96,17 @@ export interface ColibriCursor {
   /** Per writer, the last revision handed on. */
   revs: Record<string, string>
   /** Messages already handed on: id, content hash (empty once deleted), and whether it was ever edited. */
-  known: [string, string, boolean][]
+  known: ([string, string, boolean] | [string, string, boolean, boolean])[]
   /** Reaction records already looked at. */
   reactions: string[]
   /** The accounts the room listed as writers at the last read. */
   listed?: string[]
-  /** For a writer that was listed after the connector started: the revision it was first listed at. */
+  /** For a writer that turned up on the list after the connector started: the revision its messages are read from. */
   floors?: Record<string, string>
+  /** When the writer list was last looked at, in milliseconds. */
+  seenAt?: number
+  /** Records of the agent's own that it tried to write and could not confirm. */
+  own?: string[]
 }
 export interface ColibriCursorStore { load(): ColibriCursor | undefined; save(cursor: ColibriCursor): void }
 
@@ -125,6 +129,11 @@ export interface ColibriOptions {
    * or `@` and the agent's DID.
    */
   mentionNames?: string[]
+  /**
+   * A writer that turns up on the list is read from the last time the connector looked at the list
+   * without it, less this allowance for clocks that differ between servers. Default two seconds.
+   */
+  listingSlackMs?: number
   /** How often the room is read. Default one second. */
   pollMs?: number
   /** How often a fresh credential is asked for. A removed agent stops within this long. Default one minute. */
@@ -233,6 +242,8 @@ export function scopeProblem(scope: string, space: string, readOnly: string[] = 
     const q = new URLSearchParams(at < 0 ? '' : token.slice(at + 1))
     const authority = q.getAll('authority')
     const skey = q.getAll('skey')
+    // An agent's session never carries a right to manage a room, its own or any other.
+    if (q.has('manage') || q.getAll('action').includes('manage')) return 'the session carries a right to manage a room'
     if (authority.length !== 1 || skey.length !== 1) return 'the session is not pinned to one room'
     const ref = `at:space/${authority[0]}/${type}/${skey[0]}`
     if (ref === space) { pinned = true; continue }
@@ -326,8 +337,24 @@ const retryable = (status: number): boolean => status >= 500 || status === 408 |
 const MAX_FIELD = 512
 const READS_AT_ONCE = 8
 
-/** `cid` is empty once the message is deleted. `edited` is for good: it also covers a delete. */
-interface Known { cid: string; edited: boolean }
+const REACTION_READS = 3
+const MAX_PENDING = 200
+
+/** A time in microseconds as a revision: text that sorts in time order, as servers write them. */
+const B32 = '234567abcdefghijklmnopqrstuvwxyz'
+function tidOf(micros: number): string {
+  let n = Math.max(0, Math.floor(micros))
+  let out = ''
+  for (let i = 0; i < 11; i++) { out = B32[n % 32] + out; n = Math.floor(n / 32) }
+  return `${out}22`
+}
+
+/**
+ * `cid` is empty once the message is deleted. `edited` is for good: it also covers a delete.
+ * `unread` marks a message whose body has not been read yet: only a version already replaced was seen.
+ */
+interface Known { cid: string; edited: boolean; unread?: boolean }
+interface Reacted { id: string; target: string; event: ReactionEvent; reads: number }
 interface Op { rev: string; collection: string; rkey: string; cid: string | null; prev: string | null; value: unknown }
 interface Held { value: string; space: string }
 interface Written { id: string; rkey: string; cid: string }
@@ -354,6 +381,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   const maxOps = opts.maxOpsPerTick ?? 2000
   const knownMax = opts.knownMax ?? 5000
   const maxMentions = opts.maxOutboundMentions ?? 0
+  const listingSlackMs = opts.listingSlackMs ?? 2000
   const listeners: ((e: ConnectorEvent) => void)[] = []
 
   // What is delivered once stays delivered once: this outlives close() and a new connect().
@@ -362,8 +390,15 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   const reactionsSeen = new Set<string>()
   /** Writers the room listed at the last read. One that turns up outside it is newly listed. */
   let listed = new Set<string>()
-  /** For a newly listed writer, the revision it was first listed at. Nothing older is ever handed on. */
+  /** For a writer new to the list, the revision its messages are read from. Nothing older is ever handed on. */
   const floors = new Map<string, string>()
+  /** When the list was last looked at. A writer new to the list is read from then on. */
+  let seenAt: number | undefined
+  /** Reactions whose message has not been read yet. Each waits a few reads, in memory only. */
+  const pending = new Map<string, Reacted>()
+  /** Records the agent tried to write and could not confirm. They are never handed back as heard. */
+  const ownWrites = new Set<string>()
+  let lastOwnMicros = 0
   let baselined = false
   let loaded = false
   const roles = new Map<string, string[]>()
@@ -451,10 +486,12 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   function saveCursor(): void {
     opts.cursor?.save({
       space, revs: Object.fromEntries(revs),
-      known: [...known].map(([id, k]) => [id, k.cid, k.edited]),
+      known: [...known].map(([id, k]) => (k.unread ? [id, k.cid, k.edited, true] : [id, k.cid, k.edited])),
       reactions: [...reactionsSeen],
       listed: [...listed],
       floors: Object.fromEntries(floors),
+      ...(seenAt !== undefined ? { seenAt } : {}),
+      own: [...ownWrites],
     })
   }
 
@@ -466,13 +503,33 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       t = setTimeout(() => { ac.abort(); reject(new Error('colibri: a server did not answer in time')) }, requestTimeoutMs)
       t.unref?.()
     })
-    return Promise.race([make(ac.signal), late]).finally(() => clearTimeout(t))
+    // A transport that throws at once is a failed request like any other.
+    const asked = new Promise<T>((resolve) => resolve(make(ac.signal)))
+    return Promise.race([asked, late]).finally(() => clearTimeout(t))
   }
   const call = (req: XrpcRequest): Promise<XrpcResponse> => within((signal) => transport.xrpc({ ...req, signal, maxBytes }))
 
-  /** A grant that arrived after the connector stopped. It is never used: revoked if the agent was, handed back for safe keeping if not. */
+  /** Said once when a grant may still be good at the account server after a revoke. */
+  function notEnded(): void {
+    if (state.why !== undefined) return
+    const why = 'revoked here, but a grant could not be ended at the account server'
+    state = { state: 'revoked', why }
+    log(`colibri: ${why}`)
+    opts.onFatal?.(why)
+  }
+  /** Tell the account's server a grant is over, within one time limit. A failure is said, never passed over. */
+  async function endGrant(token: string): Promise<void> {
+    try {
+      const end = transport.revokeGrant?.bind(transport)
+      if (!end) throw new Error('colibri: this transport cannot end a grant')
+      await within(() => end(token))
+    } catch {
+      notEnded()
+    }
+  }
+  /** A grant that arrived after the connector stopped. It is never used: ended if the agent was revoked, handed back for safe keeping if not. */
   async function lateGrant(token: string): Promise<void> {
-    if (revoked) { try { await transport.revokeGrant?.(token) } catch { /* best effort */ } }
+    if (revoked) await endGrant(token)
     else opts.onGrantRotated?.(token)
   }
 
@@ -490,34 +547,37 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
     }
   }
 
-  /** A fresh session from the grant. One at a time: a grant is good for one use. */
+  /**
+   * A fresh session from the grant. A grant is good for one use, so one request at a time: while it
+   * is unanswered nothing else is sent with that grant. A caller waits one time limit; the request
+   * itself stays out for four, and an answer that comes in that time is used. Then it is given up.
+   */
   function signIn(my: number): Promise<void> {
-    if (signing?.my === my) return signing.done
-    const grant = refreshToken
-    const done = (async () => {
-      if (!grant) throw new Refused('there is no grant to sign in with')
-      const asked = transport.refresh(grant)
-      let g: Grant
-      try {
-        g = await within(() => asked)
-      } catch (err) {
-        // The answer may still come. A grant in it is used if this is still the same run, and never left lying.
-        void asked.then((late) => {
-          if (!late.ok) return
-          if (my === gen && refreshToken === grant) { try { take(late) } catch { /* the next sign-in says why */ } } else void lateGrant(late.refreshToken)
-        }, () => {})
-        throw err
-      }
-      if (my !== gen) {
-        if (g.ok) await lateGrant(g.refreshToken)
-        throw new Stopped()
-      }
-      take(g)
-    })()
-    const entry = { my, done }
-    signing = entry
-    void done.catch(() => {}).finally(() => { if (signing === entry) signing = undefined })
-    return done
+    if (signing?.my !== my) {
+      const grant = refreshToken
+      const done = (async () => {
+        if (!grant) throw new Refused('there is no grant to sign in with')
+        const ac = new AbortController()
+        const giveUp = setTimeout(() => ac.abort(), requestTimeoutMs * 4)
+        giveUp.unref?.()
+        let g: Grant
+        try {
+          g = await transport.refresh(grant, { signal: ac.signal, maxBytes })
+        } finally {
+          clearTimeout(giveUp)
+        }
+        if (my !== gen) {
+          if (g.ok) await lateGrant(g.refreshToken)
+          throw new Stopped()
+        }
+        take(g)
+      })()
+      const entry = { my, done }
+      signing = entry
+      void done.catch(() => {}).finally(() => { if (signing === entry) signing = undefined })
+    }
+    const outstanding = (signing as { done: Promise<void> }).done
+    return within(() => outstanding)
   }
 
   /**
@@ -623,16 +683,20 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
    * One repo's ops after `since`, a page at a time, up to the page limit. Returns whole revisions
    * only, and the revision to carry on from. Undefined when the server said no.
    */
-  async function opsAfter(my: number, which: 'room' | 'members', target: string, repo: string, since: string | undefined): Promise<{ ops: Op[]; next: string | undefined; done: boolean } | undefined> {
+  async function opsAfter(my: number, which: 'room' | 'members', target: string, repo: string, since: string | undefined, budget?: { left: number }): Promise<{ ops: Op[]; next: string | undefined; done: boolean } | undefined> {
     const ops: Op[] = []
     let cursor: string | undefined
     let done = false
     for (let page = 0; page < maxPages && !done; page++) {
       const res = await read(my, which, repo, 'com.atproto.space.listRepoOps', { space: target, repo, since, limit: String(pageSize), cursor })
       if (!res.ok) { log(`colibri: one repo could not be read (status ${res.status})`); return undefined }
-      ops.push(...opsOf(res))
+      const got = opsOf(res)
+      ops.push(...got)
+      // Once one read of the room has all it will hand on, no further page is fetched.
+      if (budget) budget.left -= got.length
       cursor = short(res.body.cursor) ? res.body.cursor : undefined
       done = cursor === undefined
+      if (budget && budget.left <= 0) break
     }
     // In the order the server keeps them. Ops of one revision stay together.
     ops.sort((a, b) => (a.rev < b.rev ? -1 : a.rev > b.rev ? 1 : 0))
@@ -684,14 +748,13 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
     for (const op of got.ops) {
       if (op.collection !== MEMBER) continue
       const v = op.value as Raw | null
-      if (op.cid === null) {
-        const subject = memberOf.get(op.rkey)
-        if (subject) roles.delete(subject)
-        memberOf.delete(op.rkey)
-      } else if (v && short(v.subject) && Array.isArray(v.roles)) {
-        memberOf.set(op.rkey, v.subject)
-        roles.set(v.subject, v.roles.filter((r: unknown): r is string => short(r)).slice(0, 64))
-      }
+      const before = memberOf.get(op.rkey)
+      const named = op.cid !== null && v && short(v.subject) && Array.isArray(v.roles) ? (v.subject as string) : undefined
+      // A record that is deleted, or now names someone else, no longer gives a role to whoever it named.
+      if (before !== undefined && before !== named) roles.delete(before)
+      if (named === undefined) { memberOf.delete(op.rkey); continue }
+      memberOf.set(op.rkey, named)
+      roles.set(named, (v as Raw).roles.filter((r: unknown): r is string => short(r)).slice(0, 64))
     }
     if (got.next !== undefined) membersRev = got.next
     // Only a read that reached the end makes the roles current.
@@ -708,20 +771,29 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
     return out
   }
 
+  function sawReaction(id: string): void {
+    reactionsSeen.add(id)
+    if (reactionsSeen.size > knownMax) reactionsSeen.delete(reactionsSeen.values().next().value as string)
+  }
+
   /** Turn one writer's new ops into events, and keep what they change. Reactions are held back until every writer is applied. */
-  function apply(repo: string, ops: Op[], out: ConnectorEvent[], reactions: ReactionEvent[]): void {
+  function apply(repo: string, ops: Op[], out: ConnectorEvent[], reactions: Reacted[]): void {
     const fresh = new Map<string, { op: Op; versions: number }>()
     const churned = new Set<string>()
     for (const op of ops) {
       const id = recordId(space, repo, op.collection, op.rkey)
+      // A record the agent tried to write and could not confirm is its own doing, not something heard.
+      if (repo === self && ownWrites.has(id)) {
+        if (op.collection === MESSAGE) remember(id, { cid: op.cid ?? '', edited: true })
+        continue
+      }
       if (op.collection === REACTION) {
         const v = op.value as Raw | null
         // A reaction that was taken off again has no body left, and is nothing.
-        if (op.cid === null || reactionsSeen.has(id) || !v) continue
-        reactionsSeen.add(id)
-        if (reactionsSeen.size > knownMax) reactionsSeen.delete(reactionsSeen.values().next().value as string)
-        if (!short(v.emoji) || v.emoji.length > 64 || !short(v.target?.did) || !short(v.target?.rkey)) continue
-        reactions.push({ kind: 'reaction', surface: 'colibri', room: space, emoji: v.emoji, messageId: recordId(space, v.target.did, MESSAGE, v.target.rkey), sender: sender(repo) })
+        if (op.cid === null || reactionsSeen.has(id) || pending.has(id) || !v) continue
+        if (!short(v.emoji) || v.emoji.length > 64 || !short(v.target?.did) || !short(v.target?.rkey)) { sawReaction(id); continue }
+        // It is marked as seen only once its message is known, or has not turned up after a few reads.
+        reactions.push({ id, target: v.target.did, reads: 0, event: { kind: 'reaction', surface: 'colibri', room: space, emoji: v.emoji, messageId: recordId(space, v.target.did, MESSAGE, v.target.rkey), sender: sender(repo) } })
         continue
       }
       if (op.collection !== MESSAGE) continue
@@ -729,9 +801,17 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       if (op.cid === null) {
         // Made and deleted before it was ever read: there is nothing to take back. If it comes back at this key, it was swapped.
         if (fresh.delete(id)) { churned.add(id); continue }
+        // Never read in a version with a body: nobody was handed it, so there is nothing to take back.
+        if (had?.unread) { remember(id, { cid: '', edited: true }); continue }
         // The key is kept, marked: whatever is written at it later is not the message that was there.
         remember(id, { cid: '', edited: true })
         out.push({ kind: 'notice', what: 'delete', surface: 'colibri', room: space, messageId: id })
+      } else if (had?.unread) {
+        // Its body at last: the first version was replaced before it could be read. Handed on once, as it stands now.
+        if (op.value === null) { remember(id, { cid: op.cid, edited: true, unread: true }); continue }
+        const event = toInbound(repo, op.rkey, op.value, ctx)
+        remember(id, { cid: op.cid, edited: true })
+        if (event) out.push(event)
       } else if (had) {
         // The same content again is a replay. Anything else is an edit, and marks the message for good.
         if (had.cid === op.cid) continue
@@ -746,6 +826,8 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       }
     }
     for (const [id, f] of fresh) {
+      // Replaced already, and the version that replaced it is further on than this read went: its body comes later.
+      if (f.op.value === null) { remember(id, { cid: f.op.cid as string, edited: true, unread: true }); continue }
       const event = toInbound(repo, f.op.rkey, f.op.value, ctx)
       // Read in a later version than the first: a reaction may have been on the earlier one.
       remember(id, { cid: f.op.cid as string, edited: f.versions > 1 || churned.has(id) })
@@ -758,6 +840,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
     if (!live) return
     try {
       if (!(await renewIfDue())) return
+      const lookedAt = now()
       const writers = await writersNow(my)
       if (!writers) return
       if (!baselined) {
@@ -767,11 +850,15 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
         baselined = true
         saveCursor()
       }
-      // A writer that was not on the list at the last read is newly listed, at this revision. What it
-      // wrote before that was written while the room did not list it, and is never handed on.
-      for (const [repo, rev] of writers) if (!listed.has(repo) && !floors.has(repo)) floors.set(repo, rev)
+      // A writer that was not on the list at the last look came onto it since then. It is read from that
+      // look on: what it wrote earlier was written while the room did not list it, and is never handed on.
+      // Revisions are times, so the look is a revision too. A cursor from before looks were timed falls
+      // back to the latest place it holds.
+      const since = seenAt !== undefined ? tidOf((seenAt - listingSlackMs) * 1000) : [...revs.values()].sort().at(-1)
+      for (const repo of writers.keys()) if (!listed.has(repo) && !floors.has(repo) && since !== undefined) floors.set(repo, since)
       for (const repo of [...floors.keys()]) if (!writers.has(repo)) floors.delete(repo)
       listed = new Set(writers.keys())
+      seenAt = lookedAt
       await readMembers(my)
       // With nobody listening there is nobody to hand a message to. Nothing is read, and no place moves.
       if (listeners.length === 0) return
@@ -779,18 +866,22 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       // Listed writers only: a repo the room does not list is never asked for. Each is read on its own,
       // so one that fails or never answers costs the others nothing.
       const moved = [...writers].filter(([repo, rev]) => revs.get(repo) !== rev)
-      const batches = new Map<string, { ops: Op[]; next: string }>()
+      const batches = new Map<string, { ops: Op[]; next: string | undefined }>()
+      // What one read of the room hands on. Paging stops when it is used up, so no more is held than that and a page per reader.
+      const budget = { left: maxOps }
       const waiting = new Set<string>()
       let at = 0
       await Promise.all(Array.from({ length: Math.min(READS_AT_ONCE, moved.length) }, async () => {
         while (at < moved.length) {
-          const [repo, rev] = moved[at++]
+          const [repo] = moved[at++]
+          if (budget.left <= 0) { waiting.add(repo); continue }
           try {
-            const got = await opsAfter(my, 'room', space, repo, revs.get(repo))
+            const got = await opsAfter(my, 'room', space, repo, revs.get(repo), budget)
             if (!got) { waiting.add(repo); continue }
             const floor = floors.get(repo)
-            const ops = floor === undefined ? got.ops : got.ops.filter((o) => o.rev >= floor)
-            batches.set(repo, { ops, next: got.done ? (got.next !== undefined && got.next > rev ? got.next : rev) : (got.next as string) })
+            const ops = floor === undefined ? got.ops : got.ops.filter((o) => o.rev > floor)
+            // The place moves to what this server handed over, and no further: where it is behind the room, the rest is read later.
+            batches.set(repo, { ops, next: got.next })
           } catch (err) {
             if (err instanceof Stopped || err instanceof Refused) throw err
             log('colibri: one writer could not be reached, and is read again next time')
@@ -821,22 +912,33 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
         }
       }
       const out: ConnectorEvent[] = []
-      const reactions: ReactionEvent[] = []
+      const reactions: Reacted[] = [...pending.values()]
+      pending.clear()
       for (const [repo] of moved) {
         const got = batches.get(repo)
         if (got) apply(repo, got.ops, out, reactions)
       }
       // A reaction counts only on a message still at the content hash that was handed on or posted.
       for (const r of reactions) {
-        const target = known.get(r.messageId)
-        if (target && !target.edited) out.push(r)
-        else log('colibri: a reaction on an edited or unknown message was not passed on')
+        const target = known.get(r.event.messageId)
+        if (target && !target.unread) {
+          sawReaction(r.id)
+          if (!target.edited) out.push(r.event)
+          else log('colibri: a reaction on an edited or unknown message was not passed on')
+          continue
+        }
+        // Its message has not been read yet. It waits for it: a few reads of that writer, and no longer.
+        if (!waiting.has(r.target)) r.reads++
+        if (r.reads <= REACTION_READS && pending.size < MAX_PENDING) { pending.set(r.id, r); continue }
+        sawReaction(r.id)
+        log('colibri: a reaction on an edited or unknown message was not passed on')
       }
       for (const e of out) {
         for (const cb of listeners) { try { cb(e) } catch { log('colibri: a listener failed on an event') } }
       }
       // Only now, with a listener having been handed everything, does each writer's place move.
       for (const [repo, got] of batches) {
+        if (got.next === undefined) continue
         revs.set(repo, got.next)
         // A floor is done with once the writer has been read up to it.
         if ((floors.get(repo) ?? '') <= got.next) floors.delete(repo)
@@ -897,9 +999,15 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   async function write(my: number, collection: string, record: Raw): Promise<Written> {
     // The agent's own place in its repo, as it is now. Reads of that repo wait while this post is checked.
     const since = revs.get(self)
+    // The key is chosen here, so the record is known for the agent's own whatever becomes of the request.
+    lastOwnMicros = Math.max(lastOwnMicros + 1, now() * 1000)
+    const key = tidOf(lastOwnMicros)
+    const attempt = recordId(space, self, collection, key)
+    ownWrites.add(attempt)
+    if (ownWrites.size > MAX_PENDING) ownWrites.delete(ownWrites.values().next().value as string)
     let res: XrpcResponse
     try {
-      res = await own(my, 'POST', 'com.atproto.space.createRecord', { body: { space, repo: self, collection, record } }, true)
+      res = await own(my, 'POST', 'com.atproto.space.createRecord', { body: { space, repo: self, collection, rkey: key, record } }, true)
     } catch (err) {
       if (err instanceof Refused) throw new ColibriSendError(`colibri: the post was not made: ${err.message}`)
       if (err instanceof Stopped) throw new ColibriSendError('colibri: closed before the post was made')
@@ -918,7 +1026,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
         shown = got !== undefined && got.ops.some((o) => o.collection === collection && o.rkey === rkey && o.cid === cid)
       }
     } catch { /* not confirmed */ }
-    if (shown && my === gen) return { id, rkey, cid }
+    if (shown && my === gen) { ownWrites.delete(attempt); return { id, rkey, cid } }
     if (await takeBack(my, collection, rkey)) throw new ColibriSendError('colibri: the post was not confirmed as visible in the room, so it counts as failed')
     log('colibri: a post that was not confirmed could not be taken back')
     throw new ColibriSendError('colibri: the post was not confirmed as visible in the room, and could not be taken back. It is still stored', [id])
@@ -948,6 +1056,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       const left = err instanceof ColibriSendError ? [...err.left] : []
       for (const piece of made.reverse()) {
         remember(piece.id, { cid: '', edited: true })
+        ownWrites.add(piece.id)
         if (!(await takeBack(my, MESSAGE, piece.rkey))) left.unshift(piece.id)
       }
       const uncertain = err instanceof ColibriSendError && err.uncertain
@@ -977,16 +1086,20 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
     id: 'colibri',
     async connect(creds) {
       if (revoked) throw new Error('colibri: this connector was revoked')
+      if (state.state === 'stopped') throw new Error(`colibri: this connector stopped for good: ${state.why}`)
       if (!creds.token) throw new Error('colibri: no grant was given')
       // A connect starts over: whatever an earlier one left running is stopped first.
       letGo()
+      if (state.state === 'live') state = { state: 'closed' }
       const my = gen
       if (!loaded) {
         loaded = true
         const saved = opts.cursor?.load()
         if (saved && saved.space === space) {
           for (const [repo, rev] of Object.entries(saved.revs)) revs.set(repo, rev)
-          for (const [id, cid, edited] of saved.known) known.set(id, { cid, edited })
+          for (const [id, cid, edited, unread] of saved.known) known.set(id, unread ? { cid, edited, unread } : { cid, edited })
+          seenAt = saved.seenAt
+          for (const id of saved.own ?? []) ownWrites.add(id)
           for (const id of saved.reactions) reactionsSeen.add(id)
           listed = new Set(saved.listed ?? Object.keys(saved.revs))
           for (const [repo, rev] of Object.entries(saved.floors ?? {})) floors.set(repo, rev)
@@ -1052,18 +1165,18 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       revoked = true
       state = { state: 'revoked' }
       // Cut off here first: from this line nothing is read and nothing is held. Then the account's
-      // server is told the grant is over, for a few seconds at most, and the keys are forgotten. A
-      // sign-in that was under way is waited for in the same few seconds: the grant it brings is ended too.
+      // server is told the grant is over. A sign-in that was under way may still bring a new grant, and
+      // that one is ended too: the transport keeps its keys until that request has settled, for six time
+      // limits at most, and forgets them then. revoke() itself returns after `revokeWaitMs`.
       letGo()
-      try {
-        const telling = Promise.all([
-          grant && transport.revokeGrant ? transport.revokeGrant(grant).catch(() => {}) : undefined,
-          underWay?.catch(() => {}),
-        ])
-        await Promise.race([telling, new Promise((resolve) => setTimeout(resolve, opts.revokeWaitMs ?? 3000).unref?.())])
-      } finally {
-        transport.forget()
-      }
+      let forgot = false
+      const forget = (): void => { if (!forgot) { forgot = true; transport.forget() } }
+      let settled = false
+      const bound = setTimeout(() => { if (!settled) notEnded(); forget() }, Math.max(opts.revokeWaitMs ?? 3000, requestTimeoutMs * 6))
+      bound.unref?.()
+      const ending = Promise.all([grant ? endGrant(grant) : undefined, underWay?.catch(() => {})])
+        .then(() => { settled = true; clearTimeout(bound); forget() })
+      await Promise.race([ending, new Promise((resolve) => setTimeout(resolve, opts.revokeWaitMs ?? 3000).unref?.())])
     },
   }
 }
