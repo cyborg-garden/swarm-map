@@ -48,8 +48,9 @@ copy(path.join(repoRoot, '.next', 'static'), path.join(out, '.next', 'static'))
 // working directory: the artifact manifest, base package, templates, and the
 // signal-cli compose files. Both are copied from git's list of tracked files,
 // not from disk, so a file a developer keeps there untracked (a local skill
-// config, a Python cache) never reaches an installer.
-const copyTracked = (dir) => {
+// config, a Python cache) never reaches an installer. `public/` is optional:
+// the app serves no static files unless the repo tracks some there.
+const copyTracked = (dir, { optional = false } = {}) => {
   let files
   try {
     files = execFileSync('git', ['ls-files', '-z', '--', dir], { cwd: repoRoot }).toString().split('\0').filter(Boolean)
@@ -58,6 +59,7 @@ const copyTracked = (dir) => {
     process.exit(1)
   }
   if (files.length === 0) {
+    if (optional) return
     console.error(`git lists no tracked files under ${dir}/. Stage from a git checkout.`)
     process.exit(1)
   }
@@ -72,7 +74,7 @@ const copyTracked = (dir) => {
     fs.copyFileSync(from, to)
   }
 }
-copyTracked('public')
+copyTracked('public', { optional: true })
 copyTracked('infra')
 
 // better-sqlite3 loads its binary by platform at runtime, which tracing cannot

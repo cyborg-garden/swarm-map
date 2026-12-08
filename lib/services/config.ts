@@ -21,7 +21,8 @@ export function isIpAddress(value: unknown): value is string {
 /**
  * Keys a settings.json or an API client may still carry that no setting reads.
  * A patch naming one is accepted and the key is dropped, so a client that
- * sends back a whole stored settings object is not refused.
+ * sends back a whole stored settings object is not refused. Reading stored
+ * settings drops them too.
  */
 const RETIRED_SETTINGS_KEYS: ReadonlySet<string> = new Set(['localApiEnabled', 'localApiPort'])
 
@@ -237,8 +238,16 @@ function parseEnvFile(envPath: string): Record<string, string> {
 export class ConfigService {
   constructor(private storage: Storage) {}
 
+  /**
+   * Stored settings without the retired keys, so a settings.json that carries
+   * them loads, and the next save writes the file without them.
+   */
   getSettings(): Settings {
-    return this.storage.read<Settings>(SETTINGS_FILE, DEFAULT_SETTINGS)
+    const stored = this.storage.read<Settings>(SETTINGS_FILE, DEFAULT_SETTINGS)
+    if (!Object.keys(stored).some(key => RETIRED_SETTINGS_KEYS.has(key))) return stored
+    return Object.fromEntries(
+      Object.entries(stored).filter(([key]) => !RETIRED_SETTINGS_KEYS.has(key)),
+    ) as unknown as Settings
   }
 
   updateSettings(partial: Partial<Settings>): Settings {

@@ -157,20 +157,47 @@ describe('ConfigService: useStateVolume is automatic unless set', () => {
 })
 
 describe('ConfigService: a settings.json that still carries the retired local API keys', () => {
-  it('loads, and takes further updates', () => {
+  const stored = {
+    hermesDir: '/srv/hermes', dataDir: '/srv/data', theme: 'dark', composeFiles: [],
+    localApiEnabled: true, localApiPort: 8600,
+  }
+  const withStored = (run: (config: ConfigService, storage: Storage) => void) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-retired-keys-'))
     try {
       const storage = new Storage(dir)
-      storage.write('settings.json', {
-        hermesDir: '/srv/hermes', dataDir: dir, theme: 'dark', composeFiles: [],
-        localApiEnabled: true, localApiPort: 8600,
-      })
-      const config = new ConfigService(storage)
-      expect(config.getSettings()).toMatchObject({ hermesDir: '/srv/hermes', theme: 'dark' })
-      expect(config.updateSettings({ theme: 'light' })).toMatchObject({ hermesDir: '/srv/hermes', theme: 'light' })
-      expect(config.getSettings().theme).toBe('light')
+      storage.write('settings.json', stored)
+      run(new ConfigService(storage), storage)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
+  }
+  const onDisk = (storage: Storage) => storage.read<Record<string, unknown>>('settings.json', {})
+
+  it('loads without the retired keys', () => {
+    withStored((config) => {
+      const settings = config.getSettings()
+      expect(settings).toMatchObject({ hermesDir: '/srv/hermes', theme: 'dark' })
+      expect(settings).not.toHaveProperty('localApiEnabled')
+      expect(settings).not.toHaveProperty('localApiPort')
+    })
+  })
+
+  it('accepts the whole stored object sent back as a patch, and saves the file without the retired keys', () => {
+    withStored((config, storage) => {
+      const updated = config.updateSettings({ ...stored, theme: 'light' } as never)
+      expect(updated).toMatchObject({ hermesDir: '/srv/hermes', theme: 'light' })
+      for (const settings of [updated, config.getSettings(), onDisk(storage)]) {
+        expect(settings).not.toHaveProperty('localApiEnabled')
+        expect(settings).not.toHaveProperty('localApiPort')
+      }
+      expect(onDisk(storage)).toMatchObject({ hermesDir: '/srv/hermes', theme: 'light' })
+    })
+  })
+
+  it('an unrelated save also writes the file without the retired keys', () => {
+    withStored((config, storage) => {
+      config.updateSettings({ theme: 'light' })
+      expect(onDisk(storage)).toEqual({ hermesDir: '/srv/hermes', dataDir: '/srv/data', theme: 'light', composeFiles: [] })
+    })
   })
 })
