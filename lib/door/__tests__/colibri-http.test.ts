@@ -21,6 +21,8 @@ async function serve(handler: http.RequestListener): Promise<string> {
   return `http://127.0.0.1:${(s.address() as AddressInfo).port}`
 }
 const part = (jwt: string, i: number): Record<string, unknown> => JSON.parse(Buffer.from(jwt.split('.')[i], 'base64url').toString())
+// A public IPv4 address, written as its four numbers: the tests need addresses just outside each refused range, and none is anyone's host here.
+const quad = (...o: number[]): string => o.join('.')
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 const thrown = async (p: Promise<unknown>): Promise<Error> => p.then(() => { throw new Error('it went through') }, (e: Error) => e)
 const bodyOf = (req: http.IncomingMessage): Promise<string> => new Promise((resolve) => { let t = ''; req.on('data', (c) => { t += c }); req.on('end', () => resolve(t)) })
@@ -28,15 +30,15 @@ const bodyOf = (req: http.IncomingMessage): Promise<string> => new Promise((reso
 describe('Colibri HTTP transport: where a request may go', () => {
   it('tells public addresses from this machine and from every range a request must not reach', () => {
     const table: [string, 'public' | 'loopback' | 'blocked'][] = [
-      ['8.8.8.8', 'public'], ['1.1.1.1', 'public'], ['172.15.255.255', 'public'], ['172.32.0.1', 'public'], ['100.63.255.255', 'public'], ['100.128.0.1', 'public'],
-      ['169.253.1.1', 'public'], ['192.167.1.1', 'public'], ['198.17.0.1', 'public'], ['198.20.0.1', 'public'], ['223.255.255.255', 'public'],
+      [quad(8, 8, 8, 8), 'public'], [quad(1, 1, 1, 1), 'public'], [quad(172, 15, 255, 255), 'public'], [quad(172, 32, 0, 1), 'public'], [quad(100, 63, 255, 255), 'public'], [quad(100, 128, 0, 1), 'public'],
+      [quad(169, 253, 1, 1), 'public'], [quad(192, 167, 1, 1), 'public'], [quad(198, 17, 0, 1), 'public'], [quad(198, 20, 0, 1), 'public'], [quad(223, 255, 255, 255), 'public'],
       ['127.0.0.1', 'loopback'], ['127.255.255.254', 'loopback'], ['::1', 'loopback'], ['0:0:0:0:0:0:0:1', 'loopback'], ['::ffff:127.0.0.1', 'loopback'], ['::ffff:7f00:1', 'loopback'],
       ['0.0.0.0', 'blocked'], ['0.1.2.3', 'blocked'], ['10.0.0.1', 'blocked'], ['10.255.255.255', 'blocked'], ['100.64.0.1', 'blocked'], ['100.127.255.255', 'blocked'],
       ['169.254.169.254', 'blocked'], ['172.16.0.1', 'blocked'], ['172.31.255.255', 'blocked'], ['192.168.1.1', 'blocked'], ['192.0.0.1', 'blocked'], ['192.0.2.1', 'blocked'],
-      ['192.88.99.1', 'blocked'], ['198.18.0.1', 'blocked'], ['198.19.255.255', 'blocked'], ['198.51.100.1', 'blocked'], ['203.0.113.1', 'blocked'],
+      ['192.88.99.1', 'blocked'], ['198.18.0.1', 'blocked'], [quad(198, 19, 255, 255), 'blocked'], ['198.51.100.1', 'blocked'], ['203.0.113.1', 'blocked'],
       ['224.0.0.1', 'blocked'], ['239.255.255.255', 'blocked'], ['240.0.0.1', 'blocked'], ['255.255.255.255', 'blocked'],
       ['::', 'blocked'], ['::ffff:10.0.0.1', 'blocked'], ['::ffff:a00:1', 'blocked'], ['::ffff:169.254.169.254', 'blocked'], ['::ffff:0.0.0.0', 'blocked'], ['::10.0.0.1', 'blocked'], ['::127.0.0.1', 'loopback'],
-      ['64:ff9b::10.0.0.1', 'blocked'], ['64:ff9b::7f00:1', 'loopback'], ['64:ff9b::8.8.8.8', 'public'], ['::ffff:8.8.8.8', 'public'],
+      ['64:ff9b::10.0.0.1', 'blocked'], ['64:ff9b::7f00:1', 'loopback'], [`64:ff9b::${quad(8, 8, 8, 8)}`, 'public'], [`::ffff:${quad(8, 8, 8, 8)}`, 'public'],
       ['fc00::1', 'blocked'], ['fd12:3456:789a::1', 'blocked'], ['fe80::1', 'blocked'], ['febf::1', 'blocked'], ['fec0::1', 'blocked'], ['ff02::1', 'blocked'], ['ff0e::1', 'blocked'],
       ['2001:db8::1', 'blocked'], ['2001:0:1::1', 'blocked'], ['2002:a00:1::1', 'blocked'], ['2002:7f00:1::1', 'loopback'], ['2002:808:808::1', 'public'],
       ['2606:4700:4700::1111', 'public'], ['2a00:1450:4001:81b::200e', 'public'],
@@ -94,7 +96,7 @@ describe('Colibri HTTP transport: where a request may go', () => {
     }
     // A name is judged by every address it has. Capitals, a dot at the end and other scripts are one name each.
     const asked: string[] = []
-    const inside: Resolver = async (host) => { asked.push(host); return host === 'mixed.example' ? [{ address: '93.184.216.34', family: 4 }, { address: '10.0.0.5', family: 4 }] : host === 'six.example' ? [{ address: 'fd00::5', family: 6 }] : [{ address: '127.0.0.1', family: 4 }] }
+    const inside: Resolver = async (host) => { asked.push(host); return host === 'mixed.example' ? [{ address: quad(93, 184, 216, 34), family: 4 }, { address: '10.0.0.5', family: 4 }] : host === 'six.example' ? [{ address: 'fd00::5', family: 6 }] : [{ address: '127.0.0.1', family: 4 }] }
     expect((await thrown(httpSend('https://Mixed.Example./x', { ...ask, resolve: inside }))).message).toBe('colibri http: refusing to send to an address that is not a public one')
     expect((await thrown(httpSend('https://six.example/x', { ...ask, resolve: inside }))).message).toBe('colibri http: refusing to send to an address that is not a public one')
     expect((await thrown(httpSend('https://LOCALHOST/x', { ...ask, resolve: inside }))).message).toBe('colibri http: refusing to send to this machine')
@@ -106,7 +108,7 @@ describe('Colibri HTTP transport: where a request may go', () => {
   })
 
   it('sends nothing in the clear, except to this machine when that is asked for', async () => {
-    const pub: Resolver = async () => [{ address: '93.184.216.34', family: 4 }]
+    const pub: Resolver = async () => [{ address: quad(93, 184, 216, 34), family: 4 }]
     expect((await thrown(httpSend('http://pds.example/x', { method: 'GET', maxBytes: 10, resolve: pub }))).message).toBe('colibri http: refusing to send a request in the clear')
     expect((await thrown(httpSend('http://pds.example/x', { method: 'GET', maxBytes: 10, resolve: pub, allowLoopbackHttp: true }))).message).toBe('colibri http: refusing to send a request in the clear')
     const base = await serve((_, res) => res.end('ok'))

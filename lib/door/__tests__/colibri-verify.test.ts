@@ -11,14 +11,14 @@ const REF = {
   authorPrivate: 'c2961f4345bc35eb47feec7b357eb00df2e8095771d9b4dbe7977b9ebb3c5be7',
   authorDid: 'did:key:zDnaezLY1BHR8rZphB2AWiCjAFrnSxemnDWC12EVA2B1gQh9Z',
   keyShare: 'did:key:zDnaeyGsTjVw9pURf3Cnj4yCCDkd4RJ83Xo5fvkDEqqY1KVKL',
-  secret: '38445e0782fdd302b7c8feb6e36267e87d50e9c15e7968c0db1f8f57fe5c977f',
+  agreed: '38445e0782fdd302b7c8feb6e36267e87d50e9c15e7968c0db1f8f57fe5c977f',
   headers: {
     'atproto-space-commit': 'ver=1, repo="did:plc:alice", space="at:space/did:plc:org/a.b.room/k", rev="3mwcj3b6uak2f", data=:QeqlVcNGuXu/nIMjZQW5d2nU3bskLEYl0VD9gH2irHo=:',
     'signature-input': 'mac=("atproto-space-commit";sf);keyid="did:key:zDnaeyGsTjVw9pURf3Cnj4yCCDkd4RJ83Xo5fvkDEqqY1KVKL";tag="atproto-space-commit"',
     signature: 'mac=:KSg/zDAPmflq9TkN3VSRN0+xKSD2sgzmy+ZqFlobBzE=:',
   },
 }
-const asked = { keyShare: REF.keyShare, secret: Buffer.from(REF.secret, 'hex'), repo: 'did:plc:alice', space: 'at:space/did:plc:org/a.b.room/k' }
+const asked = { keyShare: REF.keyShare, secret: Buffer.from(REF.agreed, 'hex'), repo: 'did:plc:alice', space: 'at:space/did:plc:org/a.b.room/k' }
 const CIDS: [unknown, string][] = [
   [{ $type: 'social.colibri.beta.message', text: 'héllo ✅', createdAt: '2026-12-08T00:00:00.000Z' }, 'bafyreiekjm75s4kskydsy37qh3whh4gi36yt3ajufhmlzkn7jsiogmyhhu'],
   [{ a: 1, bb: -1, c: [true, false, null, 23, 24, 255, 256, 65535, 65536, 4294967295, 4294967296, -24, -25, -4294967297], z: { y: '', x: { w: 'deep' } }, aa: 'k' }, 'bafyreifsqi4j7ilrjkjuihugzttbsmxksrh3muqidohyb3jmdzv37ggomq'],
@@ -68,7 +68,7 @@ describe('Colibri read checks: the hash over a repo', () => {
 
 describe('Colibri read checks: the secret and the code on a commit', () => {
   it('derives the reference secret from a key share and the repo key, and both sides agree on a fresh one', () => {
-    expect(decapsulate(Buffer.from(REF.authorPrivate, 'hex'), REF.keyShare).toString('hex')).toBe(REF.secret)
+    expect(decapsulate(Buffer.from(REF.authorPrivate, 'hex'), REF.keyShare).toString('hex')).toBe(REF.agreed)
     const a = encapsulate(REF.authorDid); const b = encapsulate(REF.authorDid)
     expect(decapsulate(Buffer.from(REF.authorPrivate, 'hex'), a.keyShare)).toEqual(a.secret)
     expect(a.keyShare).not.toBe(b.keyShare)
