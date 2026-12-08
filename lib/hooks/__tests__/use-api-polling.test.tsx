@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
-import { useApi } from '../use-api'
+import { useApi, STALLED_MS } from '../use-api'
 
 type Pending = { resolve: (body: unknown) => void }
 let pending: Pending[] = []
@@ -63,6 +63,26 @@ describe('useApi polling', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it('asks again once a request has been out too long, so one that never returns cannot stop the page', async () => {
+    renderHook(() => useApi('/api/x', 5000))
+    await tick(STALLED_MS - 5000)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await tick(5000)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    // The new request gets the same patience.
+    await tick(STALLED_MS - 5000)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('polls again after an answer that is an error status', async () => {
+    fetchMock.mockImplementationOnce(async () => ({ ok: false, status: 500, statusText: 'Internal Server Error', json: async () => ({ error: 'nope' }) }))
+    const { result } = renderHook(() => useApi('/api/x', 5000))
+    await tick(0)
+    expect(result.current.error).toBe('500 Internal Server Error: nope')
+    await tick(5000)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
   it('stops asking while the page is hidden, and asks at once when it shows again', async () => {
     renderHook(() => useApi('/api/x', 5000))
     await answer()
@@ -71,6 +91,27 @@ describe('useApi polling', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
     await setHidden(false)
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('a page shown again within the interval does not ask early', async () => {
+    renderHook(() => useApi('/api/x', 60000))
+    await answer()
+    await tick(10000)
+    await setHidden(true)
+    await setHidden(false)
+    await setHidden(true)
+    await setHidden(false)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await tick(50000)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('a page shown again while a request is out does not ask a second time', async () => {
+    renderHook(() => useApi('/api/x', 5000))
+    await tick(6000)
+    await setHidden(true)
+    await setHidden(false)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   it('a refetch the page asks for runs even while a request is out or the page is hidden', async () => {

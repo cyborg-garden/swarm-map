@@ -21,17 +21,23 @@ export async function failureMessage(res: Response): Promise<string> {
  *
  * The timer is polite to a slow server and to a tab nobody is looking at: a
  * tick is skipped while a request is still out, and while the page is hidden.
- * A page that becomes visible again refreshes at once. `refetch()` called by
- * the page (after an action) always runs.
+ * A request that has been out for STALLED_MS no longer holds the timer back,
+ * so one that never comes back cannot stop the page refreshing. A page that
+ * becomes visible again refreshes at once if an interval has passed since it
+ * last asked. `refetch()` called by the page (after an action) always runs.
  */
+export const STALLED_MS = 30_000
+
 export function useApi<T>(url: string, refreshInterval?: number) {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const inFlight = useRef(0)
+  const lastAsked = useRef(0)
 
   const refetch = useCallback(async () => {
     inFlight.current++
+    lastAsked.current = Date.now()
     try {
       const res = await fetch(url)
       if (!res.ok) throw new Error(await failureMessage(res))
@@ -50,12 +56,14 @@ export function useApi<T>(url: string, refreshInterval?: number) {
     refetch()
     if (!refreshInterval) return
     const hidden = () => typeof document !== 'undefined' && document.hidden
+    const waiting = () => inFlight.current > 0 && Date.now() - lastAsked.current < Math.max(STALLED_MS, refreshInterval)
     const id = setInterval(() => {
-      if (inFlight.current > 0 || hidden()) return
+      if (waiting() || hidden()) return
       refetch()
     }, refreshInterval)
     const onVisible = () => {
-      if (!hidden() && inFlight.current === 0) refetch()
+      if (hidden() || waiting()) return
+      if (Date.now() - lastAsked.current >= refreshInterval) refetch()
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => {
