@@ -174,7 +174,13 @@ async function waitForServer(base, isAlive) {
       await new Promise((r) => setTimeout(r, 300))
     }
   }
-  throw new Error('The server did not start in time.')
+  // On macOS the server waits, silent, for as long as a folder access question
+  // stays unanswered.
+  const hint =
+    process.platform === 'darwin'
+      ? ' If macOS asked whether Swarm Map may access a folder, choose Allow and open Swarm Map again.'
+      : ''
+  throw new Error(`The server did not start in time.${hint}`)
 }
 
 /**

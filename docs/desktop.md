@@ -64,7 +64,7 @@ The app keeps its own files in the per-user application data directory:
 
 | File | Purpose |
 | --- | --- |
-| `operator-token` | The operator token (owner-only). Use it to sign in from a browser or to call the API. When `HSM_OPERATOR_TOKEN` is set, that value is the token and this file is not used. |
+| `operator-token` | The operator token (owner-only). Use it to sign in from a browser. When `HSM_OPERATOR_TOKEN` is set, that value is the token and this file is not used. |
 | `desktop.json` | The port the app uses. |
 | `swarm-map.env` | Optional. `KEY=value` lines passed to the server: the settings a checkout keeps in `.env`. |
 | `logs/server.log` | Server output. `server.log.1` holds the previous 5 MB. |
@@ -88,8 +88,8 @@ file. Choose the port with `SWARM_MAP_DESKTOP_PORT`.
 
 When the agent folder (`HERMES_DIR`) or an agent's files sit in Documents,
 Desktop or Downloads, macOS asks once whether Swarm Map may read that folder.
-The dashboard stays empty until you answer: choose **Allow**. To change the
-answer later, open System Settings → Privacy & Security → Files and Folders.
+The server waits on your answer: choose **Allow**. If the app gave up waiting
+and showed an error, open it again. To change the answer later, open System Settings → Privacy & Security → Files and Folders.
 
 ## Limits
 
