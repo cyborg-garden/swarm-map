@@ -31,7 +31,7 @@ import {
  *  - POST / PUT / PATCH / DELETE: require a valid hsm_session cookie.
  *  - GET / HEAD: require the session too — UNLESS the path is one of the few an
  *    agent legitimately reads at runtime (AGENT_READABLE_GET_PATHS). Many reads
- *    leak operator-sensitive data (keys roster, settings PII, people, admin
+ *    leak operator-sensitive data (keys roster, settings PII, admin
  *    rosters, decrypted PIN, audit trail), so reads are gated by default and the
  *    agent-read paths are an explicit allowlist. Agents get their policy/
  *    allowlist from env_file at boot; the only runtime HTTP reads they make are

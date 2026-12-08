@@ -46,9 +46,6 @@
       "@yourdomain.com",
       "@company.com",
       "+1234567890",
-      "1.31.38.89",
-      "3.5.7.9",
-      "1.5.75.75",
       "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
       "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345",
       "github_pat_11ABCDEFG0aBcDeFgHiJkLmnwvYN",
@@ -79,7 +76,7 @@
       "proxy.test.ts"
     ],
     "$comment_skip_paths": "Test code that holds credential-SHAPED fixtures on purpose. The gate accepts only test-fixture paths here (fixture dirs or test files); keep this tight.",
-    "$comment_allow_exact": "Exact values (never substrings), each verified in place: '+1234567890' is a UI placeholder in components/surfaces/platform-ui.ts; the three dotted quads are SVG path coordinates in public/*.svg, not addresses.",
+    "$comment_allow_exact": "Exact values (never substrings), each verified in place: '+1234567890' is a UI placeholder in components/surfaces/platform-ui.ts.",
     "$comment_allow_fixture_tokens": "The four ghp_/github_pat_ values are alphabet-sequence fakes in lib/services/__tests__ (keys, keys-env-sync, redact-secrets). Provider-token shapes are reported even inside skip_paths, so fixture fakes are listed here exactly."
   }
 }

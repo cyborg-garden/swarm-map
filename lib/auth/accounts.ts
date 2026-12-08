@@ -28,8 +28,6 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 
 export type AccountRole = 'owner' | 'admin'
 
-export const ACCOUNT_ROLES: readonly AccountRole[] = ['owner', 'admin']
-
 export interface Account {
   id: string
   name: string

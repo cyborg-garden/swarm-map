@@ -11,9 +11,6 @@
 // case, with an international name in its punycode form, and no trailing dot.
 import type { EgressPolicy } from '../policy/types.ts'
 
-/** The one web tool there is. Its class is `network`. */
-export const WEB_TOOL = 'web_fetch'
-
 /** The most entries an allowlist may hold. */
 export const MAX_WEB_ENTRIES = 50
 /** The longest address an agent may ask for. */

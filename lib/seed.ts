@@ -28,20 +28,6 @@ storage.write('settings.json', {
 // (which also read as orphan overlays with no live container behind them).
 storage.write('harnesses.json', [])
 
-// Models — static config (not discovered).
-// Native Anthropic + local Ollama only. The Bedrock (LiteLLM :4100) and
-// Gemini (vertex-proxy :4200) backends were retired 2026-06-04 — both were
-// down/auth-failing and removed from all agent cascades.
-storage.write('models.json', [
-  { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', vendor: 'anthropic', costClass: 'high', notes: 'Primary — direct Anthropic API.' },
-  { id: 'qwen3.5-9b', name: 'Qwen 3.5 9B', vendor: 'ollama', costClass: 'local', notes: 'Local fallback (Ollama).' },
-])
-
-// People — static admin config
-storage.write('people.json', [
-  { id: 'p_admin', handle: '@admin', role: 'admin', surfaces: ['int_mm', 'int_tg'] },
-])
-
 // Tools, keys, surfaces, memory-scopes are discovered live — no seed data needed.
 // tools.json, keys.json, surfaces.json, memory-scopes.json = user override stores only.
 

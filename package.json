@@ -14,6 +14,7 @@
     "seed": "npx tsx lib/seed.ts",
     "conformance": "vitest run --config vitest.conformance.config.ts",
     "conformance:smoke": "node conformance/smoke.ts",
+    "colibri:stack": "vitest run --config vitest.colibri-stack.config.ts",
     "conformance:docker": "vitest run --config vitest.docker.config.ts",
     "conformance:docker:build": "node conformance/docker/runner.ts build",
     "conformance:docker:clean": "node conformance/docker/runner.ts clean",
@@ -24,6 +25,7 @@
   },
   "dependencies": {
     "@base-ui/react": "^1.4.1",
+    "@noble/hashes": "1.8.0",
     "better-sqlite3": "^13.2.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",

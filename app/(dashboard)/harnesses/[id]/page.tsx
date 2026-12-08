@@ -4,7 +4,6 @@ import { use, useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { useApi } from '@/lib/hooks/use-api'
 import { StatusDot } from '@/components/shared/status-dot'
-import { CacheStatePill } from '@/components/shared/cache-state-pill'
 import { DbHealthBadge, type DbIntegritySummary, type DbWriteFailureSummary } from '@/components/shared/db-health-badge'
 import { Button } from '@/components/ui/button'
 import { SplitButton } from '@/components/shared/split-button'
@@ -633,9 +632,6 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
             <h2 className="text-2xl font-semibold">{harness.name}</h2>
             <div className="flex items-center gap-2 mt-1">
               <span className="text-sm text-muted-foreground">{harness.persona}</span>
-              {harness.cacheState && (
-                <CacheStatePill state={harness.cacheState} age={harness.cacheAge} />
-              )}
               <DbHealthBadge
                 integrity={healthData?.db?.integrity}
                 writeFailures={healthData?.db?.writeFailures}

@@ -163,7 +163,7 @@ All business logic in `lib/services/`. API routes are thin wrappers.
 | `ToolsService` | `tools.ts` | Discover tools from agent config.yaml + skills/ dirs |
 | `MemoryService` | `memory.ts` | Read memory scope sizes from agent data dirs |
 | `AuditService` | `audit.ts` | Append-only JSONL log, filtered queries |
-| `ConfigService` | `config.ts` | App settings, model/people/surfaces config |
+| `ConfigService` | `config.ts` | App settings, surfaces discovered from agent `.env` files |
 | `SharedVpn` | `shared-vpn.ts` | Shared gluetun VPN groups (see above) |
 | `Encryption` | `encryption.ts` | AES-256-GCM encrypt/decrypt, key file management |
 | `Storage` | `storage.ts` | JSON/JSONL file I/O for `~/.hermes-swarm-map/` |
