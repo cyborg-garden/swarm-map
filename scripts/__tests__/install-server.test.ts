@@ -298,6 +298,16 @@ describe('install-server.sh', () => {
       '/api/harnesses/h_x/policy/',
       '/api/harnesses/h_x/policy?action=budget-check',
       '/api/harnesses/h_x/policy/extra',
+      '/api/harnesses/h_x/policy.rsc',
+      '/api/harnesses/h_x/policy.rsc?action=budget-check',
+      '/_next/data/build1/api/harnesses/h_x/policy.json',
+      '/_next/data/build1/api/harnesses/h_x/policy.json?action=budget-check',
+      '/_next/data/build1/api/harnesses/h_x/surfaces/signal/groups/g1.json',
+      '/_next/data/build1/api/harnesses/h_x/surfaces/signal/admins/u1.json',
+      '/_next/data/build1/api/keys.json',
+      '/_next/data',
+      '/api/harnesses/h_x/surfaces/signal/groups/g1.rsc',
+      '/api/harnesses/h_x/surfaces/signal/admins/u1.rsc',
       '/api/harnesses/h_x/surfaces/signal/groups/g1',
       '/api/harnesses/h_x/surfaces/signal/groups/g1/',
       '/api/harnesses/h_x/surfaces/signal/groups/g1?x=1',
@@ -322,6 +332,13 @@ describe('install-server.sh', () => {
     // Other spellings of the same routes: at least one form refuses each.
     it.each([
       '/api/harnesses/h_x/%70olicy',
+      '/api/harnesses/h_x/policy%2Ersc',
+      '/api/harnesses/h_x/%70olicy%2e%72sc',
+      '/api/harnesses/h_x/policy.rsc/',
+      '/_next/dat%61/build1/api/harnesses/h_x/policy.json',
+      '/%5Fnext/data/build1/api/harnesses/h_x/policy.json',
+      '/_next//data/build1/api/harnesses/h_x/policy.json',
+      '/_NEXT/DATA/build1/api/harnesses/h_x/policy.json',
       '/api/harnesses/h_x/%70%6F%6C%69%63%79',
       '/api/harnesses/h_x/surfaces/signal/%67roups/g1',
       '/api/harnesses/h_x/surfaces/signal/%61dmins/u1',
@@ -350,6 +367,16 @@ describe('install-server.sh', () => {
       '/api/harnesses',
       '/api/harnesses/h_x',
       '/api/harnesses/h_policy',
+      '/api/harnesses/policy_x',
+      '/_next/static/chunks/policy.js',
+      '/api/harnesses/h_x/policy.json',
+      '/api/harnesses/h_x/policy.rscx',
+      '/_next/static/chunks/0abc.js',
+      '/_next/static/css/data.css',
+      '/_next/image?url=%2F_next%2Fdata%2Fx&w=64&q=75',
+      '/harnesses/h_x?_rsc=abc',
+      '/api/harnesses/h_x.rsc',
+      '/api/harnesses/h_x/surfaces/discord/admins.rsc',
       '/api/harnesses/h_x/surfaces/discord/admins',
       '/api/harnesses/h_x/surfaces/discord/admins?x=1',
       '/api/harnesses/h_x/surfaces/discord/admins/',
@@ -556,6 +583,10 @@ describe('install-server.sh', () => {
       expect(settings(['--port', '3002'], {}, SAVED).out).toBe('saved.example.com|saved@example.com|v1.2.0|/srv/saved|3002|0')
       expect(settings([], { SM_REF: 'main' }, SAVED).out).toBe('saved.example.com|saved@example.com|main|/srv/saved|3456|0')
       expect(settings(['--email', ''], {}, SAVED).out).toBe('saved.example.com||v1.2.0|/srv/saved|3456|0')
+      expect(settings(['--domain', 'flag.example.com'], {}, SAVED).out).toBe('flag.example.com|saved@example.com|v1.2.0|/srv/saved|3456|0')
+      expect(settings(['--repo', '/srv/flag'], {}, SAVED).out).toBe('saved.example.com|saved@example.com|v1.2.0|/srv/flag|3456|0')
+      expect(settings(['--ref', 'v2'], {}, SAVED).out).toBe('saved.example.com|saved@example.com|v2|/srv/saved|3456|0')
+      expect(settings(['--email', 'flag@example.com'], {}, SAVED).out).toBe('saved.example.com|flag@example.com|v1.2.0|/srv/saved|3456|0')
     })
 
     it('validates saved options like any other', () => {
@@ -646,7 +677,7 @@ describe('install-server.sh', () => {
       expect(r.out).not.toContain('PORT=3000')
     })
 
-    it('runs nothing from the network at install time but the lockfile install', () => {
+    it('never calls npx, and the seed script runs the installed tsx', () => {
       expect(r.out).not.toContain('npx')
       expect(JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).scripts.seed).toBe('tsx lib/seed.ts')
     })
@@ -667,11 +698,11 @@ describe('install-server.sh', () => {
   })
 
   describe('the checkout directory', () => {
-    const checkout = (prepare: (app: string, root: string) => void) => {
+    const checkout = (prepare: (app: string, root: string) => void, setup = ':') => {
       const root = scratchDir()
       const app = path.join(root, 'swarm-map')
       prepare(app, root)
-      const r = sh('APP_DIR="$1"; DRY_RUN=1; REF=main; REPO=/srv/src; checkout_source', [app])
+      const r = sh(`${setup}; APP_DIR="$1"; DRY_RUN=1; REF=main; REPO=/srv/src; checkout_source`, [app])
       return { ...r, app, root }
     }
 
@@ -689,9 +720,32 @@ describe('install-server.sh', () => {
     })
 
     it('clears what an interrupted clone left behind', () => {
-      const r = checkout((app) => fs.mkdirSync(`${app}.clone.123`))
+      const r = checkout((app) => fs.mkdirSync(`${app}.clone.123`), 'APP_USER="$(id -un)"')
       expect(r.code).toBe(0)
       expect(r.out).toContain(`rm -rf -- ${r.app}.clone.123\n`)
+    })
+
+    it('leaves a directory of that name alone when the service user does not own it', () => {
+      const r = checkout((app) => fs.mkdirSync(`${app}.clone.123`), 'APP_USER=sm-test-no-such-user')
+      expect(r.code).toBe(0)
+      expect(r.out).not.toContain('rm -rf')
+      expect(fs.existsSync(`${r.app}.clone.123`)).toBe(true)
+    })
+
+    it('removes its own clone directory when the clone fails', () => {
+      const root = scratchDir()
+      const app = path.join(root, 'swarm-map')
+      // Stand-ins: creating a directory without changing its owner, and a
+      // clone that fails after it has written something.
+      const r = sh(
+        `install() { mkdir -p "\${@: -1}"; }
+         as_app_in() { echo partial > "$1/partial"; return 1; }
+         APP_DIR="$1"; DRY_RUN=0; REF=main; REPO=/srv/src; checkout_source`,
+        [app],
+      )
+      expect(r.code).not.toBe(0)
+      expect(r.err).toContain('could not clone /srv/src')
+      expect(fs.readdirSync(root)).toEqual([])
     })
 
     it('never touches a directory that is not empty and not a checkout', () => {
@@ -727,6 +781,62 @@ describe('install-server.sh', () => {
       fs.writeFileSync(env, 'HSM_OPERATOR_TOKEN=s3cr3t\n')
       expect(sh('trap on_exit EXIT; ENV_FILE="$1"; TOKEN_IS_NEW=0; exit 7', [env]).err).toBe('')
       expect(sh('trap on_exit EXIT; ENV_FILE="$1"; TOKEN_IS_NEW=1; exit 0', [env]).err).toBe('')
+    })
+
+    // main with stand-in steps: one makes a token, a later one stops the run.
+    it('main says where the token is when a later step stops the run', () => {
+      const dir = scratchDir()
+      const r = sh(
+        `for step in preflight save_settings install_packages create_user checkout_source build_app write_caddyfile setup_firewall start_services summary; do eval "$step() { :; }"; done
+         getent() { return 0; }
+         ENV_FILE="$1/env"
+         write_env_file() { TOKEN=s3cr3t; TOKEN_IS_NEW=1; echo "HSM_OPERATOR_TOKEN=$TOKEN" > "$ENV_FILE"; }
+         write_unit() { exit 7; }
+         main --domain swarm.example.com`,
+        [dir],
+      )
+      expect(r.code).toBe(7)
+      expect(r.err).toContain(`stored in ${dir}/env`)
+      expect(r.out + r.err).not.toContain('s3cr3t')
+    })
+
+    // write_env_file with stand-ins for the two commands that need root.
+    const writeEnv = (dir: string) =>
+      sh(
+        `install() { mkdir -p "\${@: -1}"; }
+         chown() { :; }
+         ENV_DIR="$1/etc"; ENV_FILE="$1/etc/env"; TOKEN_SHOWN_MARK="$1/etc/token-shown"; PORT=3000
+         write_env_file >/dev/null; printf '%s %s' "$TOKEN_IS_NEW" "\${#TOKEN}"`,
+        [dir],
+      )
+
+    it('a new token is one that has not been shown yet', () => {
+      const dir = scratchDir()
+      fs.mkdirSync(path.join(dir, 'etc'))
+      fs.writeFileSync(path.join(dir, 'etc', 'token-shown'), '')
+      const r = writeEnv(dir)
+      expect(r.code).toBe(0)
+      expect(r.out).toBe('1 64')
+      expect(fs.readFileSync(path.join(dir, 'etc', 'env'), 'utf8')).toMatch(/^HSM_OPERATOR_TOKEN=[0-9a-f]{64}$/m)
+      expect(fs.statSync(path.join(dir, 'etc', 'env')).mode & 0o777).toBe(0o600)
+      expect(fs.existsSync(path.join(dir, 'etc', 'token-shown'))).toBe(false)
+    })
+
+    it('an existing token is kept, and stays marked as shown', () => {
+      const dir = scratchDir()
+      fs.mkdirSync(path.join(dir, 'etc'))
+      fs.writeFileSync(path.join(dir, 'etc', 'token-shown'), '')
+      fs.writeFileSync(path.join(dir, 'etc', 'env'), 'PORT=3002\nHSM_OPERATOR_TOKEN=kept\n')
+      const r = writeEnv(dir)
+      expect(r.code).toBe(0)
+      expect(r.out).toBe('0 4')
+      expect(fs.readFileSync(path.join(dir, 'etc', 'env'), 'utf8')).toBe('PORT=3000\nHSM_OPERATOR_TOKEN=kept\n')
+      expect(fs.existsSync(path.join(dir, 'etc', 'token-shown'))).toBe(true)
+    })
+
+    it('the summary names every reused option', () => {
+      const out = sh('TOKEN_SHOWN_MARK="$1/m"; DOMAIN=swarm.example.com; TOKEN=x; SKIP_SERVICES=0; summary', [scratchDir()]).out
+      expect(out).toContain('domain, email, ref, repository and port')
     })
 
     it('is shown at the end of the first run that finishes, and not again', () => {

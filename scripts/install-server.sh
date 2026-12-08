@@ -244,13 +244,17 @@ pct_word() {
 # Either one matching refuses the request. The dashboard's own routes
 # (.../surfaces/<platform>/admins, .../surfaces/connect, /api/surfaces/...)
 # match neither.
+# The framework also answers a route at <route>.rsc and under /_next/data/.
+# "policy.rsc" is refused like "policy". This app does not use /_next/data/,
+# so nothing under it is served.
 agent_path_re() {
-  printf '%s' '(^|/)(policy(/|$)|surfaces/.+/(groups|admins)/.+)'
+  printf '%s' '(^|/)(policy(\.rsc)?(/|$)|surfaces/.+/(groups|admins)/.+|_next/data(/|$))'
 }
 
 agent_raw_uri_re() {
-  printf '(?i)^[^?#]*/(%s(/|[?#]|$)|%s/[^?#]*/(%s|%s)/+[^/?#])' \
-    "$(pct_word policy)" "$(pct_word surfaces)" "$(pct_word groups)" "$(pct_word admins)"
+  printf '(?i)^[^?#]*/(%s((\\.|%%2e)%s)?(/|[?#]|$)|%s/[^?#]*/(%s|%s)/+[^/?#]|%s/+%s(/|[?#]|$))' \
+    "$(pct_word policy)" "$(pct_word rsc)" "$(pct_word surfaces)" "$(pct_word groups)" "$(pct_word admins)" \
+    "$(pct_word _next)" "$(pct_word data)"
 }
 
 # $1 domain, $2 port, $3 email (may be empty)
@@ -549,9 +553,11 @@ checkout_source() {
   log "Fetching ${REF} into ${APP_DIR}"
   local stale clone
   # A clone is made beside the target and moved into place when complete, so
-  # an interrupted run leaves only a directory of this name. Clear those.
+  # an interrupted run leaves only a directory of this name, owned by the
+  # service user. Clear those. A directory of that name with another owner
+  # was not made here and is left alone.
   for stale in "${APP_DIR}".clone.*; do
-    if [[ -d "$stale" ]]; then
+    if [[ -d "$stale" && -n "$(find "$stale" -maxdepth 0 -user "$APP_USER" 2>/dev/null)" ]]; then
       run rm -rf -- "$stale"
     fi
   done
@@ -747,7 +753,7 @@ summary() {
 
   Logs:    journalctl -u swarm-map -f
   Update:  run this installer again. It needs no options: it reuses the
-           domain, email, ref and port of this run.
+           domain, email, ref, repository and port of this run.
 EOF
 }
 
