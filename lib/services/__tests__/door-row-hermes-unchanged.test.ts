@@ -87,7 +87,7 @@ describe('HarnessService beside door agents', () => {
 
   it('does not change a door agent\'s row', () => {
     storage.write('harnesses.json', [...HERMES_ROWS, ...DOOR_ROWS])
-    expect(service.updateConfig('h_pi_one', { tier: 'public' })).toBeUndefined()
+    expect(service.updateConfig('h_pi_one', { persona: 'edited' })).toBeUndefined()
     expect(storage.read('harnesses.json', [])).toEqual([...HERMES_ROWS, ...DOOR_ROWS])
   })
 

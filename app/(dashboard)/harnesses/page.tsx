@@ -3,7 +3,6 @@
 import { useState } from 'react'
 import { useApi } from '@/lib/hooks/use-api'
 import { StatusDot } from '@/components/shared/status-dot'
-import { TierBadge } from '@/components/shared/tier-badge'
 import { DbHealthBadge, type DbIntegritySummary, type DbWriteFailureSummary } from '@/components/shared/db-health-badge'
 import { DriftChip, DriftBanner, type DriftSummary } from '@/components/shared/drift-chip'
 import { RetiredRows } from '@/components/fleet/retired-rows'
@@ -360,7 +359,6 @@ export default function HarnessesPage() {
             <thead>
               <tr className="border-b border-[var(--border)] text-xs text-muted-foreground uppercase tracking-wide">
                 <th className="text-left px-4 py-3">Name</th>
-                <th className="text-left px-4 py-3">Tier</th>
                 <th className="text-left px-4 py-3">Platform</th>
                 <th className="text-left px-4 py-3">Model</th>
                 <th className="text-right px-4 py-3">Cost</th>
@@ -390,9 +388,6 @@ export default function HarnessesPage() {
                       )}
                       {drift && !isDoorRuntime(h.runtime) && <DriftChip drift={driftById.get(h.id)} />}
                     </Link>
-                  </td>
-                  <td className="px-4 py-3">
-                    <TierBadge tier={h.tier} />
                   </td>
                   <td className="px-4 py-3 text-muted-foreground">
                     {h.platform} / {h.channel}

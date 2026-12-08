@@ -290,7 +290,7 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
     for (const name of ['matilde', 'Matilde']) {
       const res = await deploy({
         name, provider: 'anthropic', primaryModel: 'claude-opus-4-6',
-        tier: 'individual', existingKeyId: 'k_known',
+        existingKeyId: 'k_known',
       })
       expect(res.status, name).toBe(409)
       expect((await res.json()).error, name).toContain('already exists')
@@ -306,7 +306,7 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
   it('1A: resolves an existing key server-side, writes it to .env, records assignment', async () => {
     const res = await deploy({
       name: 'matilde', provider: 'anthropic', primaryModel: 'claude-opus-4-6',
-      tier: 'individual', existingKeyId: 'k_known',
+      existingKeyId: 'k_known',
     })
     const json = await res.json()
     expect(json.ok).toBe(true)

@@ -42,7 +42,7 @@ You need Node.js 22.14 or newer (22.18 or newer for door agents), pnpm, and Dock
 git clone https://github.com/cyborg-garden/swarm-map.git
 cd swarm-map
 pnpm install
-pnpm seed         # first run: writes settings and tier config
+pnpm seed         # first run: writes settings and starter data
 pnpm dev          # http://localhost:3000, or the next free port
 ```
 

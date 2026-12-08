@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { defaultHarnessNames, harnessNamesFromEnv, DEFAULT_HARNESSES_ENV, ORG_PUBLIC_HARNESSES_ENV } from '../default-harness-names'
+import { defaultHarnessNames, harnessNamesFromEnv, DEFAULT_HARNESSES_ENV } from '../default-harness-names'
 import { MemoryService } from '../memory'
 import { Storage } from '../storage'
 
@@ -37,25 +37,16 @@ describe('defaultHarnessNames', () => {
   })
 })
 
-describe('org-public memory tier', () => {
-  const scopeTier = (name: string) => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tier-home-'))
+describe('memory scope shape', () => {
+  it('carries no tier or strategy, whatever SWARM_MAP_ORG_PUBLIC_HARNESSES says', () => {
+    vi.stubEnv('SWARM_MAP_ORG_PUBLIC_HARNESSES', 'agent-a')
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'scope-home-'))
     vi.spyOn(os, 'homedir').mockReturnValue(home)
-    fs.mkdirSync(path.join(home, `.hermes-${name}`, 'memories'), { recursive: true })
-    const svc = new MemoryService(new Storage(fs.mkdtempSync(path.join(os.tmpdir(), 'tier-store-'))))
-    const scope = svc.list([name]).find((s) => s.name === name)
+    fs.mkdirSync(path.join(home, '.hermes-agent-a', 'memories'), { recursive: true })
+    const svc = new MemoryService(new Storage(fs.mkdtempSync(path.join(os.tmpdir(), 'scope-store-'))))
+    const scopes = svc.list(['agent-a'])
     fs.rmSync(home, { recursive: true, force: true })
-    return scope?.tier
-  }
-
-  it('is off by default and set per agent through the environment', () => {
-    expect(scopeTier('agent-a')).toBe('team')
-    vi.stubEnv(ORG_PUBLIC_HARNESSES_ENV, 'agent-a')
-    expect(scopeTier('agent-a')).toBe('orgpublic')
-    expect(scopeTier('agent-b')).toBe('team')
-  })
-
-  it('reads no tier from a name prefix', () => {
-    expect(scopeTier('scout-alpha')).toBe('team')
+    expect(scopes).toHaveLength(1)
+    expect(Object.keys(scopes[0]).sort()).toEqual(['id', 'members', 'name', 'sizeMb'])
   })
 })

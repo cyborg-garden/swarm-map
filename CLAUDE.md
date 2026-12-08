@@ -26,7 +26,7 @@ See **AGENTS.md** for architecture, patterns, service layer, and what not to do.
 pnpm dev          # smart port detection via bin/dev.sh
 pnpm build        # production build
 pnpm vitest run   # all tests
-pnpm seed         # re-seed settings + tier config
+pnpm seed         # re-seed settings + starter data
 ```
 
 ## Key Files

@@ -260,20 +260,6 @@ export class DockerService {
     }
   }
 
-  getContainerDetails(containerName: string): { startedAt?: string } {
-    try {
-      const output = execFileSync(
-        'docker',
-        ['inspect', containerName, '--format', '{{json .State}}'],
-        { stdio: 'pipe', timeout: 10000 }
-      ).toString().trim()
-      const state = JSON.parse(output)
-      return { startedAt: state.StartedAt }
-    } catch {
-      return {}
-    }
-  }
-
   /**
    * Bring a local build-source checkout up to the code it's SUPPOSED to build
    * before a `--build` reads it. Without this, a rebuild silently ships

@@ -35,13 +35,23 @@ describe('HarnessService.createOverlay', () => {
     storage.write('harnesses.json', [])
     const result = await service.createOverlay({
       name: 'test-agent',
-      tier: 'team',
       platform: 'mattermost',
       channel: 'test-channel',
     })
     expect(result.id).toBe('h_test_agent')
     expect(result.name).toBe('test-agent')
-    expect(result.tier).toBe('team')
+    expect(result.platform).toBe('mattermost')
+    expect(result).not.toHaveProperty('tier')
+  })
+
+  // The stored `tools` list is what the Tools tab shows as switched on. A new
+  // row starts with none, so the tab shows what is discovered from the agent.
+  it('stores an empty tools list unless one is passed', async () => {
+    storage.write('harnesses.json', [])
+    await service.createOverlay({ name: 'no-tools' })
+    await service.createOverlay({ name: 'some-tools', tools: ['t_abc'] })
+    const rows = storage.read<{ name: string; tools: string[] }[]>('harnesses.json', [])
+    expect(rows.map((r) => [r.name, r.tools])).toEqual([['no-tools', []], ['some-tools', ['t_abc']]])
   })
 
   it('prevents duplicate names', async () => {
@@ -52,7 +62,6 @@ describe('HarnessService.createOverlay', () => {
   it('uses sensible defaults', async () => {
     storage.write('harnesses.json', [])
     const result = await service.createOverlay({ name: 'minimal' })
-    expect(result.tier).toBe('individual')
     expect(result.platform).toBe('hermes')
   })
 
