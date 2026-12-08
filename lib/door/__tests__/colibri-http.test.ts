@@ -236,7 +236,7 @@ describe('Colibri HTTP transport: keys and proofs', () => {
     expect(h.authorization).toBe('Atproto-Space-Credential cred.jwt')
     expect(h['signature-input']).toBe('sig=("authorization" "atproto-space-audience");tag="atproto-space-credential"')
     const base = `"authorization": Atproto-Space-Credential cred.jwt\n"atproto-space-audience": did:plc:alice\n"@signature-params": ("authorization" "atproto-space-audience");tag="atproto-space-credential"`
-    const sig = Buffer.from(/^sig=:(.*):$/.exec(h.signature)?.[1] ?? '', 'base64')
+    const sig = Buffer.from(h.signature.match(/^sig=:(.*):$/)?.[1] ?? '', 'base64')
     expect(sig).toHaveLength(64)
     expect(verify('sha256', Buffer.from(base), { key: createPublicKey({ key: k.jwk, format: 'jwk' }), dsaEncoding: 'ieee-p1363' }, sig)).toBe(true)
     // Shown to someone else, the same signature does not hold.
