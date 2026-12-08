@@ -13,6 +13,7 @@ import { isSurfaceSlug, SURFACES } from '@/lib/surfaces/registry'
 import { DISCORD_DM_USERS_VAR, discordDmRefusedWarning, validIdentities } from '@/lib/surfaces/dm-allowlist'
 import { requireHarness } from '@/lib/harness-ref'
 import { signalComposeUpCommand } from '@/lib/signal-compose'
+import { actorName } from '@/lib/auth/identity'
 
 function agentDataDir(harnessId: string): string {
   const name = harnessId.replace(/^h_/, '').replace(/_/g, '-')
@@ -198,7 +199,7 @@ export async function POST(
     // Keep the policy-plane admin overlay (SurfaceAdminService) converged with
     // the allowlist we just wrote — the two stores must never diverge.
     try {
-      services.surfaceAdmins.syncFromAllowlist(id, 'telegram', telegramAdmins.ids)
+      services.surfaceAdmins.syncFromAllowlist(id, 'telegram', telegramAdmins.ids, { who: actorName(request) })
     } catch {}
   }
 
@@ -208,7 +209,7 @@ export async function POST(
   // force-recreate (no rebuild) is the minimal op to reload the env.
   let restarted = false
   try {
-    services.harness.restart(id, 'recreate')
+    services.harness.restart(id, 'recreate', { who: actorName(request) })
     restarted = true
   } catch {
     // Harness may have no compose file (e.g. not yet deployed) — env is still

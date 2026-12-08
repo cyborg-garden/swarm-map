@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
 import { checkModelUpdates } from '@/lib/services/model-update-scheduler'
+import { actorName } from '@/lib/auth/identity'
 
 // POST /api/fleet/model-updates/check — run the freshness check now and
 // return the report. Applies tracked successors only when the policy is
@@ -11,9 +12,9 @@ export async function POST(request: Request) {
   const settings = services.config.getModelAutoUpdate()
   const apply = body?.apply === false ? false : settings.enabled && settings.mode === 'apply'
   try {
-    const report = await checkModelUpdates(undefined, { apply })
+    const report = await checkModelUpdates(undefined, { apply, who: actorName(request) })
     services.audit.append({
-      who: 'api',
+      who: actorName(request),
       what: 'model-updates:check',
       target: 'fleet',
       meta: { apply, harnesses: report.harnesses.length },

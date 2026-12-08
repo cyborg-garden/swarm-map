@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
 import { invalidHarnessId, refuseDoorAgent, requireHarness } from '@/lib/harness-ref'
+import { actorName } from '@/lib/auth/identity'
 
 // GET  /api/harnesses/:id/image  → version status (current / pinned / latest / updateAvailable)
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -25,7 +26,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
   const ref = typeof body?.imageRef === 'string' ? body.imageRef.trim() : ''
   if (!ref) return NextResponse.json({ error: 'imageRef is required' }, { status: 400 })
   try {
-    return NextResponse.json(await services.harness.setAgentImage(id, ref))
+    return NextResponse.json(await services.harness.setAgentImage(id, ref, undefined, { who: actorName(request) }))
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'image update failed'
     return NextResponse.json({ error: msg }, { status: /not found/i.test(msg) ? 404 : 500 })

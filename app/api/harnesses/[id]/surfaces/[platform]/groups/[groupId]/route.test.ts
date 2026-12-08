@@ -56,7 +56,7 @@ describe('POST group-invite approval', () => {
     expect(await res.json()).toEqual({ approved: true, restarted: true })
     expect(approveGroupInvite).toHaveBeenCalledWith('h_sentinel', 'telegram', '-100777', '111')
     // env_file is only read at container creation — a recreate must follow the write.
-    expect(restart).toHaveBeenCalledWith('h_sentinel', 'recreate')
+    expect(restart).toHaveBeenCalledWith('h_sentinel', 'recreate', { who: 'agent' })
   })
 
   it('reports restarted:false (still approved) when the recreate fails', async () => {
@@ -85,7 +85,7 @@ describe('POST group-invite approval', () => {
     approveGroupInvite.mockReturnValue({ ok: true, approved: true, updated: true, harnessId: 'h_scout_alpha' })
     await POST(makePost('111'), makeParams('scout-alpha', 'telegram', '-100777'))
     expect(restart).toHaveBeenCalledTimes(1)
-    expect(restart).toHaveBeenCalledWith('h_scout_alpha', 'recreate')
+    expect(restart).toHaveBeenCalledWith('h_scout_alpha', 'recreate', { who: 'agent' })
   })
 
   it('404 and no recreate when the service knows no such agent', async () => {

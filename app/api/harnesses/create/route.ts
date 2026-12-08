@@ -12,6 +12,7 @@ import {
   type Selection,
 } from '@/lib/services/base-package'
 import type { HabitatTier } from '@/lib/types'
+import { actorName } from '@/lib/auth/identity'
 
 // POST /api/harnesses/create
 // Body: { name, tier?, platform?, channel?, models?, surface?: 'private'|'team'|'public', packs?: string[] }
@@ -54,12 +55,13 @@ export async function POST(request: Request) {
       tools: defaultTools,
       selection,
       searchBackend: searchBackendFor(pkg, storeHasProvider(services.keys, 'brave')),
+      who: actorName(request),
     })
     // Key bookkeeping is best-effort: the agent exists either way, and the
     // drift endpoint reports a missing research key.
     let keys: { provider: string; keyId?: string; action: string }[] = []
     try {
-      if (result.id) keys = assignBasePackageKeys(services.keys, result.id, pkg).map(({ provider, keyId, action }) => ({ provider, keyId, action }))
+      if (result.id) keys = assignBasePackageKeys(services.keys, result.id, pkg, { who: actorName(request) }).map(({ provider, keyId, action }) => ({ provider, keyId, action }))
     } catch (e) {
       console.error('[create] base-package key assignment failed:', e)
     }

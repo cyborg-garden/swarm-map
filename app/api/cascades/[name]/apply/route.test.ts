@@ -42,7 +42,7 @@ vi.mock('@/lib/services', async () => {
       cascades: new CascadeLibraryService(storage, audit),
       harness: {
         get: (id: string) => mockGet(id),
-        restart: (id: string, mode: string) => mockRestart(id, mode),
+        restart: (id: string, mode: string, opts?: unknown) => mockRestart(id, mode, opts),
         updateConfig: vi.fn(),
       },
     },
@@ -62,6 +62,7 @@ vi.mock('@/lib/services/harness', async () => {
 
 import { POST } from './route'
 import { services } from '@/lib/services'
+import { applyIdentityHeaders } from '@/lib/auth/identity'
 import { readFallbackProviders, readModelConfig, readCascade, cascadeChain } from '@/lib/services/harness'
 
 const configPath = path.join(agentDir, 'config.yaml')
@@ -78,11 +79,9 @@ function makeParams(name: string) {
   return { params: Promise.resolve({ name }) }
 }
 function post(body: unknown): Request {
-  return new Request('http://localhost/api/cascades/x/apply', {
-    method: 'POST',
-    body: JSON.stringify(body),
-    headers: { 'content-type': 'application/json' },
-  })
+  const headers = new Headers({ 'content-type': 'application/json' })
+  applyIdentityHeaders(headers, { id: 'acct_bbbbbbbbbbbb', name: 'Rowan', role: 'admin', kind: 'account' } as const)
+  return new Request('http://localhost/api/cascades/x/apply', { method: 'POST', body: JSON.stringify(body), headers })
 }
 
 describe('Cascades API — apply', () => {
@@ -157,11 +156,11 @@ describe('Cascades API — apply', () => {
       models: ['claude-sonnet-4-6', 'claude-haiku-4-5'],
     })
     expect(mockRestart).toHaveBeenCalledTimes(1)
-    expect(mockRestart).toHaveBeenCalledWith('h_test', 'quick')
+    expect(mockRestart).toHaveBeenCalledWith('h_test', 'quick', { who: 'Rowan' })
 
     const log = services.audit.query({ what: 'cascade:apply' })
     expect(log).toHaveLength(1)
-    expect(log[0].who).toBe('api')
+    expect(log[0].who).toBe('Rowan')
     expect(log[0].target).toBe('h_test')
     expect(log[0].meta).toMatchObject({ name: 'good', harness: 'h_test' })
   })

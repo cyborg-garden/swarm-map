@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
+import { actorName } from '@/lib/auth/identity'
 import { refuseUnknownHarnesses } from '@/lib/harness-ref'
 import { restartEach, type RestartOutcome } from '@/lib/restart-outcome'
 
@@ -13,7 +14,8 @@ export async function POST(request: Request) {
   // or any .env is written.
   const refusal = refuseUnknownHarnesses(body.assignedTo)
   if (refusal) return refusal
-  const key = services.keys.add(body)
+  const who = actorName(request)
+  const key = services.keys.add(body, { who })
 
   // Write key to assigned harnesses' .env files, then recreate so the new
   // value actually loads (env_file is read at container creation, not restart).
@@ -21,8 +23,8 @@ export async function POST(request: Request) {
   const restarts: RestartOutcome[] = []
   if (body.assignedTo?.length && body.value) {
     for (const harnessId of body.assignedTo) {
-      services.keys.writeKeyToEnv(harnessId, body.provider, body.value, { name: body.name, envVar: body.envVar, identifier: body.identifier })
-      restarts.push(...restartEach([harnessId], 'recreate', (h, mode) => services.harness.restart(h, mode)))
+      services.keys.writeKeyToEnv(harnessId, body.provider, body.value, { name: body.name, envVar: body.envVar, identifier: body.identifier }, { who })
+      restarts.push(...restartEach([harnessId], 'recreate', (h, mode) => services.harness.restart(h, mode, { who })))
     }
   }
 

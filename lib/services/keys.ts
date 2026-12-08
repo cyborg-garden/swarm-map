@@ -4,7 +4,7 @@ import os from 'os'
 import crypto from 'crypto'
 import type { Key, KeyInput } from '@/lib/types'
 import type { Storage } from './storage'
-import type { AuditService } from './audit'
+import { SYSTEM_ACTOR, type ActorOpts, type AuditService } from './audit'
 import { Encryption } from './encryption'
 import { assertNoNewline } from '@/lib/env-helpers'
 import { SURFACES } from '@/lib/surfaces/registry'
@@ -449,7 +449,7 @@ export class KeysService {
   }
 
   // Manual add (user-input key not from a .env file)
-  add(input: KeyInput & { assignedTo?: string[] }): Key {
+  add(input: KeyInput & { assignedTo?: string[] }, opts: ActorOpts = {}): Key {
     assertHarnessRefs(input.assignedTo)
     const stored = this.storage.read<StoredKey[]>(KEYS_FILE, [])
     const newKey: StoredKey = {
@@ -473,7 +473,7 @@ export class KeysService {
     if (existingIdx >= 0) stored[existingIdx] = newKey
     else stored.push(newKey)
     this.storage.write(KEYS_FILE, stored)
-    this.audit.append({ who: 'admin', what: 'key:add', target: input.provider })
+    this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'key:add', target: input.provider })
     const { encryptedValue: _, manuallyAdded: __, ...key } = newKey
     return key
   }
@@ -503,7 +503,7 @@ export class KeysService {
   }
 
   // Returns whether the .env changed. An already-correct .env is not rewritten.
-  writeKeyToEnv(harnessIdOrName: string, provider: string, value: string, hints?: EnvVarHints): boolean {
+  writeKeyToEnv(harnessIdOrName: string, provider: string, value: string, hints?: EnvVarHints, opts: ActorOpts = {}): boolean {
     assertHarnessRefs([harnessIdOrName])
     const name = harnessIdOrName.startsWith('h_') ? idToName(harnessIdOrName) : harnessIdOrName
     const dataDir = agentDataDir(name)
@@ -524,14 +524,14 @@ export class KeysService {
       (provider.trim().toLowerCase() === 'anthropic' || value.startsWith('sk-ant-') || /^(ANTHROPIC|CLAUDE)_/i.test(varName)) &&
       anthropicBlocked(dataDir)
     ) {
-      this.audit.append({ who: 'admin', what: 'key:refused-no-anthropic', target: name })
+      this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'key:refused-no-anthropic', target: name })
       return false
     }
     if (
       (provider.trim().toLowerCase() === 'github' || GITHUB_CREDENTIAL_VAR.test(varName) || GITHUB_CREDENTIAL_VALUE.test(value)) &&
       githubBrokered(dataDir)
     ) {
-      this.audit.append({ who: 'admin', what: 'key:refused-github-broker', target: name })
+      this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'key:refused-github-broker', target: name })
       return false
     }
     // A Signal key connects the surface without going through the connect route,
@@ -667,7 +667,7 @@ export class KeysService {
   // Returns the harness ids whose .env changed (added ∪ removed) so the caller
   // can recreate those containers (env_file is read at container creation, not on
   // a plain restart).
-  setAssignment(id: string, assignedTo: string[]): string[] {
+  setAssignment(id: string, assignedTo: string[], opts: ActorOpts = {}): string[] {
     assertHarnessRefs(assignedTo)
     const before = this.list().find((k) => k.id === id)
     if (!before) return []
@@ -682,7 +682,7 @@ export class KeysService {
     const value = this.getDecryptedValue(id)
     const hints: EnvVarHints = { name: before.name, envVar: before.envVar, identifier: before.identifier }
     if (value) {
-      for (const h of added) this.writeKeyToEnv(h, before.provider, value, hints)
+      for (const h of added) this.writeKeyToEnv(h, before.provider, value, hints, opts)
     }
     for (const h of removed) this.removeKeyFromEnv(h, before.provider, hints, value)
 
@@ -698,7 +698,7 @@ export class KeysService {
   // reported in `notAssigned` and never written. Legacy misnamed vars are left
   // in place. Returns undefined for an unknown key. `changed` lists the
   // harnesses whose .env changed, so the caller recreates only those.
-  resync(id: string, harnessIds?: string[]): { changed: string[]; notAssigned: string[]; noValue: boolean } | undefined {
+  resync(id: string, harnessIds?: string[], opts: ActorOpts = {}): { changed: string[]; notAssigned: string[]; noValue: boolean } | undefined {
     const key = this.list().find((k) => k.id === id)
     if (!key) return undefined
     const assigned = key.assignedTo ?? []
@@ -710,14 +710,14 @@ export class KeysService {
     if (value) {
       const hints: EnvVarHints = { name: key.name, envVar: key.envVar, identifier: key.identifier }
       for (const h of targets) {
-        if (this.writeKeyToEnv(h, key.provider, value, hints)) changed.push(h)
+        if (this.writeKeyToEnv(h, key.provider, value, hints, opts)) changed.push(h)
       }
     }
-    this.audit.append({ who: 'admin', what: 'key:resync', target: key.provider, meta: { changed } })
+    this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'key:resync', target: key.provider, meta: { changed } })
     return { changed, notAssigned, noValue: !value }
   }
 
-  rotateValue(id: string, newValue: string, updates?: Partial<Key>): Key | undefined {
+  rotateValue(id: string, newValue: string, updates?: Partial<Key>, opts: ActorOpts = {}): Key | undefined {
     assertHarnessRefs(updates?.assignedTo)
     // Read stored keys and deduplicate by ID (cleanup from prior bugs)
     const raw = this.storage.read<StoredKey[]>(KEYS_FILE, [])
@@ -782,7 +782,7 @@ export class KeysService {
       identifier: updates?.identifier ?? key.identifier,
     }
     for (const harnessId of finalAssignedTo) {
-      this.writeKeyToEnv(harnessId, key.provider, newValue, rotatedHints)
+      this.writeKeyToEnv(harnessId, key.provider, newValue, rotatedHints, opts)
     }
 
     // Remove from harnesses that were unassigned
@@ -793,11 +793,11 @@ export class KeysService {
       }
     }
 
-    this.audit.append({ who: 'admin', what: 'key:rotate', target: key.provider })
+    this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'key:rotate', target: key.provider })
     return this.list().find((k) => k.id === newFpId)
   }
 
-  remove(id: string): boolean {
+  remove(id: string, opts: ActorOpts = {}): boolean {
     const stored = this.storage.read<StoredKey[]>(KEYS_FILE, [])
     const key = stored.find((k) => k.id === id)
     if (!key) return false
@@ -812,7 +812,7 @@ export class KeysService {
     }
     const filtered = stored.filter((k) => k.id !== id)
     this.storage.write(KEYS_FILE, filtered)
-    this.audit.append({ who: 'admin', what: 'key:remove', target: key.provider })
+    this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'key:remove', target: key.provider })
     return true
   }
 }

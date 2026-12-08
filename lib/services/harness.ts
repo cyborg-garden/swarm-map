@@ -6,7 +6,7 @@ import type { Harness, HarnessStatus, HabitatTier, RestartMode, Settings } from 
 import { generateDefaultConfig } from '@/lib/templates/config-yaml'
 import type { Storage } from './storage'
 import type { DockerService } from './docker'
-import type { AuditService } from './audit'
+import { SYSTEM_ACTOR, type ActorOpts, type AuditService } from './audit'
 import { installPackToDir, type PackInstallResult } from './pack-install'
 import type { ConfigService } from './config'
 import { getCostToday, getInvocationsToday } from './usage'
@@ -1501,7 +1501,7 @@ export class HarnessService {
   }
 
   /** `forced` marks the audit entry of a restart that went ahead on a busy agent. */
-  restart(id: string, mode: RestartMode, opts: { forced?: boolean } = {}): void {
+  restart(id: string, mode: RestartMode, opts: { forced?: boolean } & ActorOpts = {}): void {
     const harness = this.get(id)
     const target = harness && this.resolveComposeTarget(harness)
     if (!target) {
@@ -1522,7 +1522,7 @@ export class HarnessService {
       // in the "restarting" state — clear it so the user can retry after fixing.
       clearRestarting(id)
       this.audit.append({
-        who: 'admin',
+        who: opts.who ?? SYSTEM_ACTOR,
         what: `restart:${mode}:failed`,
         target: harness!.name,
         meta: { error: err instanceof Error ? err.message : String(err) },
@@ -1530,7 +1530,7 @@ export class HarnessService {
       throw err
     }
     this.audit.append({
-      who: 'admin',
+      who: opts.who ?? SYSTEM_ACTOR,
       what: `restart:${mode}`,
       target: harness!.name,
       ...(opts.forced ? { meta: { forced: true } } : {}),
@@ -1569,7 +1569,7 @@ export class HarnessService {
    * .env token — keeping the runtime as the single source of truth instead of
    * re-introducing a host-side writer.
    */
-  refreshGitCredentials(id: string): { ok: boolean; serviceName: string } {
+  refreshGitCredentials(id: string, opts: ActorOpts = {}): { ok: boolean; serviceName: string } {
     const harness = this.get(id)
     if (!harness?.serviceName) {
       throw new Error(`Harness ${id} not found`)
@@ -1582,7 +1582,7 @@ export class HarnessService {
         // Best-effort: a missing file is fine — recreate re-provisions anyway.
       }
     }
-    this.restart(id, 'recreate')
+    this.restart(id, 'recreate', opts)
     return { ok: true, serviceName: harness.serviceName }
   }
 
@@ -1593,7 +1593,7 @@ export class HarnessService {
   async installPack(
     id: string,
     pack: string,
-    opts: { overwrite?: boolean; restart?: boolean } = {},
+    opts: { overwrite?: boolean; restart?: boolean } & ActorOpts = {},
   ): Promise<PackInstallResult & { restarted: boolean; restartError?: string }> {
     const harness = this.get(id)
     if (!harness?.serviceName) {
@@ -1608,18 +1608,18 @@ export class HarnessService {
       })
     } catch (err) {
       // A refusal (gate, surface, pin) is as much a part of the record as a success.
-      this.audit.append({ who: 'admin', what: `pack:install:${pack}:failed`, target: harness.name })
+      this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: `pack:install:${pack}:failed`, target: harness.name })
       throw err
     }
-    this.audit.append({ who: 'admin', what: `pack:install:${pack}${result.installed ? '' : ':failed'}`, target: harness.name })
+    this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: `pack:install:${pack}${result.installed ? '' : ':failed'}`, target: harness.name })
     const changed = result.installed && result.results.some((r) => r.installed && !r.skipped)
     if (!changed || opts.restart === false) return { ...result, restarted: false }
     try {
-      this.restart(id, 'recreate')
+      this.restart(id, 'recreate', { who: opts.who })
     } catch (err) {
       // The pack is on disk; the agent just has not loaded it yet. Say so
       // instead of reporting the whole install as failed.
-      this.audit.append({ who: 'admin', what: `pack:install:${pack}:restart-failed`, target: harness.name })
+      this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: `pack:install:${pack}:restart-failed`, target: harness.name })
       return { ...result, restarted: false, restartError: err instanceof Error ? err.message : 'restart failed' }
     }
     return { ...result, restarted: true }
@@ -1649,7 +1649,7 @@ export class HarnessService {
       packs?: unknown
       keys?: Parameters<typeof assignBasePackageKeys>[0]
       includeVision?: boolean
-    } = {},
+    } & ActorOpts = {},
   ): {
     ok: boolean
     serviceName: string
@@ -1671,7 +1671,7 @@ export class HarnessService {
     validateSelection(pkg, selection)
 
     const keys = opts.keys
-      ? assignBasePackageKeys(opts.keys, id, pkg, { dryRun: opts.dryRun, includeVision: opts.includeVision })
+      ? assignBasePackageKeys(opts.keys, id, pkg, { dryRun: opts.dryRun, includeVision: opts.includeVision, who: opts.who })
       : []
     const keysChanged = keys.some((k) => k.action === 'assigned')
 
@@ -1682,8 +1682,8 @@ export class HarnessService {
 
     // Only bounce the container if something the runtime reads actually changed.
     const needsRestart = !opts.dryRun && (keysChanged || report.envChanged || report.configChanged || report.artifacts.some((r) => r.applied) || report.steps.some((st) => st.kind === 'soul'))
-    if (needsRestart) this.restart(id, 'recreate')
-    if (!opts.dryRun) this.audit.append({ who: 'admin', what: `base-package:apply:v${pkg.version}:${selection.surface}`, target: harness.name })
+    if (needsRestart) this.restart(id, 'recreate', { who: opts.who })
+    if (!opts.dryRun) this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: `base-package:apply:v${pkg.version}:${selection.surface}`, target: harness.name })
     return {
       ok: true,
       serviceName: harness.serviceName,
@@ -1719,6 +1719,7 @@ export class HarnessService {
   async reapplyUseCaseTemplate(
     id: string,
     templateId: string,
+    opts: ActorOpts = {},
   ): Promise<{ ok: boolean; serviceName: string; results: InstallResult[]; pluginsEnabled: string[]; restarted: boolean }> {
     const harness = this.get(id)
     if (!harness?.serviceName) {
@@ -1733,8 +1734,8 @@ export class HarnessService {
     const { results, pluginsEnabled, changed } = await reapplyTemplateToDataDir(dataDir, template, configPath)
 
     // Only bounce the container if something actually changed on disk.
-    if (changed) this.restart(id, 'recreate')
-    this.audit.append({ who: 'admin', what: `usecase:reapply:${templateId}`, target: harness.name })
+    if (changed) this.restart(id, 'recreate', opts)
+    this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: `usecase:reapply:${templateId}`, target: harness.name })
     return {
       ok: true,
       serviceName: harness.serviceName,
@@ -1798,7 +1799,7 @@ export class HarnessService {
    * rollback/drift), and recreate the container (which pulls the ref if absent).
    * Does NOT touch the build for any other service (wireguard/camofox).
    */
-  async setAgentImage(id: string, ref: string, registry: RegistryService = new RegistryService()): Promise<{ ok: boolean; serviceName: string; ref: string; digest: string | null }> {
+  async setAgentImage(id: string, ref: string, registry: RegistryService = new RegistryService(), opts: ActorOpts = {}): Promise<{ ok: boolean; serviceName: string; ref: string; digest: string | null }> {
     const harness = this.get(id)
     const target = harness && this.resolveComposeTarget(harness)
     if (!harness || !target) throw new Error(`Harness ${id} not found`)
@@ -1811,8 +1812,8 @@ export class HarnessService {
     const parsed = parseImageRef(ref)
     const digest = parsed.digest ?? (parsed.tag ? await registry.getDigest(parsed.repo, parsed.tag) : null)
     this.updateConfig(id, { pinnedImageRef: ref, lastKnownDigest: digest ?? harness.lastKnownDigest })
-    this.restart(id, 'recreate')
-    this.audit.append({ who: 'admin', what: `image:set:${ref}`, target: harness.name })
+    this.restart(id, 'recreate', opts)
+    this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: `image:set:${ref}`, target: harness.name })
     return { ok: true, serviceName: target.serviceName, ref, digest }
   }
 
@@ -1842,27 +1843,27 @@ export class HarnessService {
     return Date.now()
   }
 
-  start(id: string): void {
+  start(id: string, opts: ActorOpts = {}): void {
     const harness = this.get(id)
     const target = harness && this.resolveComposeTarget(harness)
     if (!target) {
       throw new Error(`Harness ${id} has no compose file configured`)
     }
     this.docker.start(target.composeFile, target.serviceName)
-    this.audit.append({ who: 'admin', what: 'start', target: harness!.name })
+    this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'start', target: harness!.name })
   }
 
-  stop(id: string): void {
+  stop(id: string, opts: ActorOpts = {}): void {
     const harness = this.get(id)
     const target = harness && this.resolveComposeTarget(harness)
     if (!target) {
       throw new Error(`Harness ${id} has no compose file configured`)
     }
     this.docker.stop(target.composeFile, target.serviceName)
-    this.audit.append({ who: 'admin', what: 'stop', target: harness!.name })
+    this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'stop', target: harness!.name })
   }
 
-  async duplicateOverlay(sourceId: string, newName: string): Promise<Partial<Harness> | undefined> {
+  async duplicateOverlay(sourceId: string, newName: string, opts: ActorOpts = {}): Promise<Partial<Harness> | undefined> {
     // Force a lowercase slug (see toHarnessSlug) so the duplicate's compose,
     // data dir, and service name are all consistent and docker-valid. The
     // sourceId lookup below is untouched — existing harnesses keep their ids.
@@ -1948,7 +1949,7 @@ export class HarnessService {
       await provisionBasePackage(newDataDir, resolveSelection(newDataDir, {}))
       // Migrated source (#204 PR2): the copy above reproduced DB symlinks, not
       // DBs — replace them with real copies of the source's data (see helper).
-      await this.hydrateMigratedDbCopies(sourceName, sourceDataDir, newDataDir, source)
+      await this.hydrateMigratedDbCopies(sourceName, sourceDataDir, newDataDir, source, opts)
     } else if (!fs.existsSync(newDataDir)) {
       await dupAdapter.scaffold(newDataDir, newName, port)
     }
@@ -1997,7 +1998,7 @@ export class HarnessService {
     this.storage.write('harnesses.json', overlays)
 
     this.audit.append({
-      who: 'admin',
+      who: opts.who ?? SYSTEM_ACTOR,
       what: 'duplicate',
       target: `${source.name ?? sourceId} → ${newName}`,
     })
@@ -2027,6 +2028,7 @@ export class HarnessService {
     sourceDataDir: string,
     newDataDir: string,
     source: Partial<Harness>,
+    opts: ActorOpts,
   ): Promise<void> {
     if (!isStateDbMigrated(sourceDataDir)) return
 
@@ -2096,7 +2098,7 @@ export class HarnessService {
       const msg = err instanceof Error ? err.message : String(err)
       console.error(`[harness] duplicate ${sourceName}: could not copy migrated DBs — clone starts with EMPTY databases:`, msg.slice(0, 300))
       this.audit.append({
-        who: 'admin',
+        who: opts.who ?? SYSTEM_ACTOR,
         what: 'duplicate:db-copy-failed',
         target: sourceName,
         meta: { error: msg.slice(0, 300) },
@@ -2104,7 +2106,7 @@ export class HarnessService {
     }
   }
 
-  remove(id: string, deleteFiles: boolean): { removed: boolean; stopped: boolean; filesDeleted: boolean; volumeRemoved: boolean } {
+  remove(id: string, deleteFiles: boolean, opts: ActorOpts = {}): { removed: boolean; stopped: boolean; filesDeleted: boolean; volumeRemoved: boolean } {
     const overlays = this.storage.read<Partial<Harness>[]>(HARNESSES_FILE, [])
     const index = overlays.findIndex((h) => h.id === id)
     if (index === -1) return { removed: false, stopped: false, filesDeleted: false, volumeRemoved: false }
@@ -2120,7 +2122,7 @@ export class HarnessService {
       overlays.splice(index, 1)
       this.storage.write(HARNESSES_FILE, overlays)
       this.audit.append({
-        who: 'admin',
+        who: opts.who ?? SYSTEM_ACTOR,
         what: 'unregister',
         target: name,
         meta: { runtime: unsupported.runtime, reason: unsupported.reason },
@@ -2192,7 +2194,7 @@ export class HarnessService {
     }
 
     this.audit.append({
-      who: 'admin',
+      who: opts.who ?? SYSTEM_ACTOR,
       what: deleteFiles ? 'delete' : 'unregister',
       target: name,
     })
@@ -2200,7 +2202,7 @@ export class HarnessService {
     return { removed: true, stopped, filesDeleted, volumeRemoved }
   }
 
-  async createOverlay(input: { name: string; tier?: HabitatTier; platform?: string; channel?: string; models?: string[]; tools?: string[]; selection?: Selection; searchBackend?: string }): Promise<Partial<Harness>> {
+  async createOverlay(input: { name: string; tier?: HabitatTier; platform?: string; channel?: string; models?: string[]; tools?: string[]; selection?: Selection; searchBackend?: string } & ActorOpts): Promise<Partial<Harness>> {
     // Force a lowercase slug so all docker identifiers + data/compose dirs are
     // consistent (see toHarnessSlug — capital names break docker on case-
     // insensitive filesystems). Creation-time only: existing overlays keep
@@ -2270,11 +2272,11 @@ export class HarnessService {
 
     overlays.push(overlay)
     this.storage.write('harnesses.json', overlays)
-    this.audit.append({ who: 'admin', what: 'create', target: input.name })
+    this.audit.append({ who: input.who ?? SYSTEM_ACTOR, what: 'create', target: input.name })
     return overlay
   }
 
-  async importFromDir(sourceDir: string, name: string, selection?: Selection): Promise<{
+  async importFromDir(sourceDir: string, name: string, selection?: Selection, opts: ActorOpts = {}): Promise<{
     id?: string
     name: string
     sourceDir: string
@@ -2478,7 +2480,7 @@ If this is your very first startup ever, introduce yourself briefly in your home
     } catch {}
 
     // 9. Register overlay
-    const overlay = await this.createOverlay({ name: slug, platform, channel, models })
+    const overlay = await this.createOverlay({ name: slug, platform, channel, models, who: opts.who })
 
     const patches: Partial<Harness> = {}
     if (persona) patches.persona = persona
@@ -2525,7 +2527,7 @@ If this is your very first startup ever, introduce yourself briefly in your home
    * Quick-restart every running agent. A busy agent (see activity) is
    * skipped and listed in `skipped`, unless `force` is set.
    */
-  restartRunning(opts: { force?: boolean } = {}): { restarted: string[]; skipped: string[]; errors: Record<string, string> } {
+  restartRunning(opts: { force?: boolean } & ActorOpts = {}): { restarted: string[]; skipped: string[]; errors: Record<string, string> } {
     const running = this.list().filter((h) => h.status === 'running')
     const restarted: string[] = []
     const skipped: string[] = []
@@ -2541,7 +2543,7 @@ If this is your very first startup ever, introduce yourself briefly in your home
           this.docker.restart(harness.composeFile, harness.serviceName, 'quick')
           restarted.push(harness.id)
           this.audit.append({
-            who: 'admin',
+            who: opts.who ?? SYSTEM_ACTOR,
             what: 'restart:quick',
             target: harness.name,
             ...(busy ? { meta: { forced: true } } : {}),

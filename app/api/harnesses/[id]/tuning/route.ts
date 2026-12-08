@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { applyTuningToHarness, readHarnessTuning, TUNING_SPEC, type TuningEdits, type TuningValues } from '@/lib/services/tuning-writer'
 import { invalidHarnessId, refuseDoorAgent, requireHarness } from '@/lib/harness-ref'
+import { actorName } from '@/lib/auth/identity'
 
 /**
  * GET /api/harnesses/:id/tuning
@@ -47,7 +48,7 @@ export async function PUT(
   if (!body || typeof body.values !== 'object' || body.values === null) {
     return NextResponse.json({ error: 'Body must include values' }, { status: 400 })
   }
-  const r = applyTuningToHarness(id, body.values, { who: 'api', expected: body.expected })
+  const r = applyTuningToHarness(id, body.values, { who: actorName(request), expected: body.expected })
   if (!r.ok) return NextResponse.json({ error: r.error }, { status: r.status })
   return NextResponse.json({ success: true, unchanged: r.unchanged, values: r.values })
 }

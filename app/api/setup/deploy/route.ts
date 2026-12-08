@@ -24,6 +24,7 @@ import { defaultKeyPath } from '@/lib/services/github-credential-check'
 import { RETIRED_RUNTIMES } from '@/lib/services/runtime-adapter'
 import fs from 'fs'
 import path from 'path'
+import { actorName } from '@/lib/auth/identity'
 import os from 'os'
 import { execSync, execFileSync } from 'child_process'
 
@@ -37,6 +38,7 @@ function generateConfigYaml(provider: string, primaryModel: string, fallbackMode
 }
 
 export async function POST(request: Request) {
+  const who = actorName(request)
   // Tracks a freshly-created agent dir so a failed deploy can remove it along
   // with its .env (which holds the resolved API key). Only set after we create
   // the dir, so we never delete a pre-existing agent on failure.
@@ -513,6 +515,7 @@ If this is your very first startup ever, introduce yourself briefly in your home
     try {
       assignedKeys = assignBasePackageKeys(services.keys, predictedHarnessId, basePackage, {
         skipProviders: braveKey ? ['brave'] : [],
+        who,
       })
     } catch (e) {
       console.error('[deploy] base-package key assignment failed (continuing without):', e)
@@ -567,6 +570,7 @@ If this is your very first startup ever, introduce yourself briefly in your home
       platform: telegramEnabled ? 'telegram' : discordEnabled ? 'discord' : slackEnabled ? 'slack' : mattermostEnabled ? 'mattermost' : 'hermes',
       channel: `:${port}`,
       models: fallbackModel ? [primaryModel, fallbackModel] : [primaryModel],
+      who,
     })
 
     // Key registry bookkeeping (best-effort — never fail an already-running deploy).
@@ -579,10 +583,10 @@ If this is your very first startup ever, introduce yourself briefly in your home
         const assignedTo = Array.from(new Set<string>([...(key?.assignedTo ?? []), harnessId]))
         // setAssignment (not update) so the reused key's value is written into the
         // new agent's .env, not just recorded in the registry.
-        services.keys.setAssignment(existingKeyId, assignedTo)
+        services.keys.setAssignment(existingKeyId, assignedTo, { who })
       } else if (harnessId && saveKeyToRegistry && llmKey) {
         const value: string = llmKey
-        services.keys.add({ provider, value, assignedTo: [harnessId] })
+        services.keys.add({ provider, value, assignedTo: [harnessId] }, { who })
       }
     } catch (e) {
       console.error('key registry bookkeeping failed (agent is running):', e)

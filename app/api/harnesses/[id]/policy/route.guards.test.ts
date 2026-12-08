@@ -86,7 +86,7 @@ describe('POST /api/harnesses/:id/policy', () => {
     writeEnv('sentinel', 'A=1\nTELEGRAM_GROUP_ALLOWED_CHATS=-1\nB=2\n')
     expect((await post('h_sentinel', { action: 'group-register', platform: 'telegram', chatId: '-2' })).status).toBe(200)
     expect(fs.readFileSync(envOf('sentinel'), 'utf-8')).toBe('A=1\nTELEGRAM_GROUP_ALLOWED_CHATS=-1,-2\nB=2\n')
-    expect(h.restart).toHaveBeenCalledWith('h_sentinel', 'recreate')
+    expect(h.restart).toHaveBeenCalledWith('h_sentinel', 'recreate', { who: 'unknown' })
     expect((await post('h_sentinel', { action: 'group-deregister', platform: 'telegram', chatId: '-1' })).status).toBe(200)
     expect(fs.readFileSync(envOf('sentinel'), 'utf-8')).toBe('A=1\nTELEGRAM_GROUP_ALLOWED_CHATS=-2\nB=2\n')
   })

@@ -35,7 +35,7 @@ describe('PUT /api/harnesses/:id/image', () => {
     ;(services.harness.setAgentImage as any).mockResolvedValue({ ok: true, ref: 'ghcr.io/x:1', digest: 'sha256:a' })
     const res = await PUT(req({ imageRef: '  ghcr.io/x:1 ' }), params('h_a'))
     expect(res.status).toBe(200)
-    expect(services.harness.setAgentImage).toHaveBeenCalledWith('h_a', 'ghcr.io/x:1')
+    expect(services.harness.setAgentImage).toHaveBeenCalledWith('h_a', 'ghcr.io/x:1', undefined, { who: 'unknown' })
   })
   it('maps unknown harness to 404', async () => {
     ;(services.harness.setAgentImage as any).mockRejectedValue(new Error('Harness h_x not found'))

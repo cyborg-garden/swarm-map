@@ -26,6 +26,7 @@ import { GET, PUT } from './route'
 import { services } from '@/lib/services'
 import { SPEND_VAR, TURNS_VAR } from '@/lib/services/daily-limits'
 import { DATA_DIR } from '@/lib/services/data-dir'
+import { applyIdentityHeaders, OPERATOR_IDENTITY } from '@/lib/auth/identity'
 
 const params = (id: string) => ({ params: Promise.resolve({ id }) })
 const put = (body: unknown) =>
@@ -94,6 +95,20 @@ describe('PUT /api/harnesses/:id/daily-limits', () => {
     expect(fs.readFileSync(envPath(), 'utf-8')).toBe(`SECRET_KEY=placeholder-secret\n${SPEND_VAR}=25.5\n${TURNS_VAR}=120\n`)
     expect(services.harness.restart).not.toHaveBeenCalled()
     expect(lookups()).toBe(1)
+  })
+
+  it('audits the signed-in person, or operator for the shared token', async () => {
+    const asIdentity = (identity: Parameters<typeof applyIdentityHeaders>[1], spendUsd: number) => {
+      const headers = new Headers({ 'content-type': 'application/json' })
+      applyIdentityHeaders(headers, identity)
+      return new Request('http://x/api/harnesses/h_test/daily-limits', { method: 'PUT', headers, body: JSON.stringify({ values: { spendUsd } }) })
+    }
+    await PUT(asIdentity({ id: 'acct_bbbbbbbbbbbb', name: 'Rowan', role: 'admin', kind: 'account' }, 31), params('h_test'))
+    await PUT(asIdentity(OPERATOR_IDENTITY, 32), params('h_test'))
+    expect(vi.mocked(services.audit.append).mock.calls.map(([e]) => [e.who, e.what])).toEqual([
+      ['Rowan', 'harness.daily-limits.update'],
+      ['operator', 'harness.daily-limits.update'],
+    ])
   })
 
   it('clears a value with null, and a later GET still reports the restart it needs', async () => {

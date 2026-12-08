@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
 import { getSignalDaemonUrl } from '@/lib/env-helpers'
 import { invalidHarnessId } from '@/lib/harness-ref'
+import { actorName } from '@/lib/auth/identity'
 
 const SIGNAL_API = getSignalDaemonUrl()
 
@@ -52,7 +53,7 @@ export async function POST(request: Request) {
     )
   }
 
-  const result = await services.signalPin.setPin(phone, pin, harnessId)
+  const result = await services.signalPin.setPin(phone, pin, harnessId, { who: actorName(request) })
   if (!result.success) {
     return NextResponse.json(result, { status: 500 })
   }
@@ -70,7 +71,7 @@ export async function DELETE(request: Request) {
     )
   }
 
-  const result = await services.signalPin.removePin(phone)
+  const result = await services.signalPin.removePin(phone, { who: actorName(request) })
   if (!result.success) {
     return NextResponse.json(result, { status: 500 })
   }

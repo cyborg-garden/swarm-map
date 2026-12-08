@@ -3,7 +3,7 @@ import path from 'path'
 import os from 'os'
 import type { Harness } from '@/lib/types'
 import type { Storage } from './storage'
-import type { AuditService } from './audit'
+import { AGENT_ACTOR, SYSTEM_ACTOR, type ActorOpts, type AuditService } from './audit'
 import { SURFACE_SLUGS as REGISTRY_SLUGS, isSurfaceSlug, surfaceSpec } from '@/lib/surfaces/registry'
 import { DISCORD_DM_USERS_VAR, SIGNAL_DENY_ALL_USERS, discordDmAfterAdminSet, discordDmRefusedWarning, setEnvLine } from '@/lib/surfaces/dm-allowlist'
 import { hasDiscordSurface, readEnvValue } from './discord-thread-gate'
@@ -312,6 +312,7 @@ export class SurfaceAdminService {
     platform: string,
     admins: unknown,
     actor: string,
+    opts: ActorOpts = {},
   ):
     | { ok: true; harnessId: string; admins: string[]; dmEnvUpdated?: true; dmEnvWarning?: string }
     | { ok: false; status: 400 | 403 | 404; error: string } {
@@ -367,10 +368,12 @@ export class SurfaceAdminService {
     }
 
     this.audit?.append({
-      who: actor.trim(),
+      // The signed-in person. `actor` is the chat id the request claimed to
+      // act as: it gates the change above, and is kept here as a detail.
+      who: opts.who ?? SYSTEM_ACTOR,
       what: `surface-admins:set:${platform}`,
       target: target.id,
-      meta: { count: cleaned.length },
+      meta: { count: cleaned.length, actor: actor.trim() },
     })
 
     return {
@@ -440,7 +443,7 @@ export class SurfaceAdminService {
    * write the operator just made. Invalid entries (wildcards, unresolved
    * @handles) are dropped, never stored.
    */
-  syncFromAllowlist(harnessId: string, platform: string, allowlist: string[]): void {
+  syncFromAllowlist(harnessId: string, platform: string, allowlist: string[], opts: ActorOpts = {}): void {
     if (!isSupportedSurface(platform)) return
     const overlays = this.readOverlays()
     const target = this.resolve(harnessId, overlays)
@@ -466,7 +469,7 @@ export class SurfaceAdminService {
     this.storage.write(HARNESSES_FILE, overlays)
 
     this.audit?.append({
-      who: 'operator',
+      who: opts.who ?? SYSTEM_ACTOR,
       what: `surface-admins:sync:${platform}`,
       target: target.id,
       meta: { count: cleaned.length },
@@ -589,10 +592,12 @@ export class SurfaceAdminService {
     fs.writeFileSync(envPath, content, { mode: 0o600 })
 
     this.audit?.append({
-      who: actor,
+      // This path has no sign-in: an agent reports the invite. The id it
+      // gives is a claim, so it is a detail and never the name of who did it.
+      who: AGENT_ACTOR,
       what: `surface-groups:approve:${platform}`,
       target: target.id,
-      meta: { groupId: group },
+      meta: { groupId: group, addedBy: actor },
     })
 
     return { ok: true, approved: true, updated: true, harnessId: target.id }

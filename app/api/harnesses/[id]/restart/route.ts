@@ -4,6 +4,7 @@ import { isRestarting } from '@/lib/services/restart-tracker'
 import { busyRestartMessage, busyRestartNotice } from '@/lib/services/agent-activity'
 import type { RestartMode } from '@/lib/types'
 import { requireHarness } from '@/lib/harness-ref'
+import { actorName } from '@/lib/auth/identity'
 
 export async function POST(
   request: Request,
@@ -41,8 +42,8 @@ export async function POST(
   }
 
   try {
-    if (activity.busy) services.harness.restart(id, mode, { forced: true })
-    else services.harness.restart(id, mode)
+    if (activity.busy) services.harness.restart(id, mode, { forced: true, who: actorName(request) })
+    else services.harness.restart(id, mode, { who: actorName(request) })
     return NextResponse.json({ ok: true, mode })
   } catch (err) {
     return NextResponse.json(

@@ -6,6 +6,7 @@ import { services } from '@/lib/services'
 import { setPlatformEnabled } from '@/lib/config-yaml-helpers'
 import { PLATFORM_ENV_KEYS as DERIVED_PLATFORM_ENV_KEYS } from '@/lib/surfaces/derive'
 import { requireHarness } from '@/lib/harness-ref'
+import { actorName } from '@/lib/auth/identity'
 
 function agentDataDir(harnessId: string): string {
   const name = harnessId.replace(/^h_/, '').replace(/_/g, '-')
@@ -85,7 +86,7 @@ export async function POST(
   // .env without recreating leaves the live connection running on stale env.
   let restarted = false
   try {
-    services.harness.restart(id, 'recreate')
+    services.harness.restart(id, 'recreate', { who: actorName(request) })
     restarted = true
   } catch {
     // No compose file — env is stripped; nothing live to recreate.

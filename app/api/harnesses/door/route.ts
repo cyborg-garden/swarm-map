@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
+import { actorName } from '@/lib/auth/identity'
 import { doorErrorResponse } from '@/lib/harness-ref'
 
 /**
@@ -12,7 +13,7 @@ import { doorErrorResponse } from '@/lib/harness-ref'
 export async function POST(request: Request) {
   const body = await request.json().catch(() => ({}))
   try {
-    const record = services.doorAgents.create(body.name, body.runtime ?? 'pi', body.description ?? '')
+    const record = services.doorAgents.create(body.name, body.runtime ?? 'pi', body.description ?? '', { who: actorName(request) })
     return NextResponse.json({ id: record.id, name: record.name, runtime: record.runtime }, { status: 201 })
   } catch (err) {
     return doorErrorResponse(err)

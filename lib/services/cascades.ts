@@ -1,6 +1,6 @@
 import type { CascadeLibraryEntry, CascadeRecord } from '@/lib/types'
 import type { Storage } from './storage'
-import type { AuditService } from './audit'
+import { SYSTEM_ACTOR, type ActorOpts, type AuditService } from './audit'
 import { yamlPlainScalarError } from '@/lib/model-catalog'
 
 /**
@@ -141,7 +141,7 @@ export class CascadeLibraryService {
     return this.readAll().find((c) => sameName(c.name, name))
   }
 
-  save(input: CascadeSaveInput, opts: { overwrite?: boolean } = {}): CascadeRecord {
+  save(input: CascadeSaveInput, opts: { overwrite?: boolean } & ActorOpts = {}): CascadeRecord {
     const name = normalizeName(input.name)
     const chain = sanitizeCascadeEntries(input.chain)
     const sourceHarness =
@@ -171,7 +171,7 @@ export class CascadeLibraryService {
 
     this.writeAll(records)
     this.audit.append({
-      who: 'api',
+      who: opts.who ?? SYSTEM_ACTOR,
       what: 'cascade:save',
       target: record.name,
       meta: { name: record.name, harness: record.sourceHarness, overwrite: idx !== -1 },
@@ -179,12 +179,12 @@ export class CascadeLibraryService {
     return record
   }
 
-  update(name: string, chain: CascadeLibraryEntry[]): CascadeRecord {
-    return this.edit(name, { chain })
+  update(name: string, chain: CascadeLibraryEntry[], opts: ActorOpts = {}): CascadeRecord {
+    return this.edit(name, { chain }, opts)
   }
 
-  rename(oldName: string, newName: string): CascadeRecord {
-    return this.edit(oldName, { name: newName })
+  rename(oldName: string, newName: string, opts: ActorOpts = {}): CascadeRecord {
+    return this.edit(oldName, { name: newName }, opts)
   }
 
   /**
@@ -193,7 +193,7 @@ export class CascadeLibraryService {
    * name normalises, does not clash with another record, and the chain
    * sanitize. A 409 on the rename must never leave replaced chain behind.
    */
-  edit(name: string, patch: { name?: string; chain?: CascadeLibraryEntry[] }): CascadeRecord {
+  edit(name: string, patch: { name?: string; chain?: CascadeLibraryEntry[] }, opts: ActorOpts = {}): CascadeRecord {
     const wantsRename = patch.name !== undefined
     const wantsEntries = patch.chain !== undefined
     if (!wantsRename && !wantsEntries) {
@@ -229,18 +229,18 @@ export class CascadeLibraryService {
 
     const meta: Record<string, unknown> = { name: record.name, harness: record.sourceHarness }
     if (next !== undefined) meta.renamedFrom = previous
-    this.audit.append({ who: 'api', what: 'cascade:save', target: record.name, meta })
+    this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'cascade:save', target: record.name, meta })
     return record
   }
 
-  remove(name: string): boolean {
+  remove(name: string, opts: ActorOpts = {}): boolean {
     const records = this.readAll()
     const idx = records.findIndex((c) => sameName(c.name, name))
     if (idx === -1) return false
     const [removed] = records.splice(idx, 1)
     this.writeAll(records)
     this.audit.append({
-      who: 'api',
+      who: opts.who ?? SYSTEM_ACTOR,
       what: 'cascade:delete',
       target: removed.name,
       meta: { name: removed.name, harness: removed.sourceHarness },

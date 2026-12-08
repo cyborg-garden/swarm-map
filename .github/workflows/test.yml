@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          # No .nvmrc / engines field in the repo; Next 16 needs >=20.9.
+          # package.json engines asks for 22.14 or newer.
           node-version: '24'
           cache: npm
       - name: Install

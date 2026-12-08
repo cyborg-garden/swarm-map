@@ -93,7 +93,7 @@ describe('POST /api/keys', () => {
     const res = await POST(json('POST', { provider: 'openai', value: VALUE, assignedTo: ['h_real_agent'] }))
     expect(res.status).toBe(201)
     expect(envOf('.hermes-real-agent')).toContain(`OPENAI_API_KEY=${VALUE}`)
-    expect(restart).toHaveBeenCalledWith('h_real_agent', 'recreate')
+    expect(restart).toHaveBeenCalledWith('h_real_agent', 'recreate', { who: 'unknown' })
     expect(listing()).toEqual(['.hermes-dormant', '.hermes-real-agent'])
   })
 

@@ -1,0 +1,21 @@
+{
+  "name": "swarm-map-desktop",
+  "productName": "Swarm Map",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Desktop app for Swarm Map: the control plane for agent swarms.",
+  "author": "Swarm Map contributors",
+  "license": "AGPL-3.0-only",
+  "homepage": "https://github.com/cyborg-garden/swarm-map",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "stage": "node scripts/stage-server.mjs",
+    "pack": "npm run stage && electron-builder --dir",
+    "dist": "npm run stage && electron-builder"
+  },
+  "devDependencies": {
+    "electron": "45.5.0",
+    "electron-builder": "26.18.1"
+  }
+}

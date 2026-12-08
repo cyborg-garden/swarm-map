@@ -18,7 +18,9 @@ export default defineConfig({
     // It runs through `npm run conformance` (vitest.conformance.config.ts).
     // `*.docker.test.ts` needs a Docker daemon and the lab's images, which CI
     // does not have. It runs through `npm run conformance:docker`.
-    exclude: [...configDefaults.exclude, '**/.wt-*/**', 'conformance/suites/*.real.test.ts', 'conformance/suites/*.docker.test.ts'],
+    // A desktop build (`desktop/`) traces the whole checkout, tests included,
+    // into `.next/standalone`; those copies are build output, not this tree.
+    exclude: [...configDefaults.exclude, '**/.wt-*/**', '.next/**', 'desktop/build/**', 'desktop/dist/**', 'conformance/suites/*.real.test.ts', 'conformance/suites/*.docker.test.ts'],
   },
   resolve: {
     alias: {
