@@ -27,6 +27,13 @@ const start = async (opts: Parameters<typeof startConnector>[0] = {}): Promise<B
   return b
 }
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+/** Under a clock the test holds: let the time pass, a little at a time, until this is done. */
+const pass = async (work: Promise<unknown>, step = 5): Promise<void> => {
+  let done = false
+  void work.then(() => { done = true }, () => { done = true })
+  while (!done) { await new Promise((r) => setImmediate(r)); if (!done) await vi.advanceTimersByTimeAsync(step) }
+  await work
+}
 const inbound = (b: Bench): ConnectorInbound[] => b.events.filter((e): e is ConnectorInbound => e.kind === 'inbound')
 const texts = (b: Bench): string[] => inbound(b).map((e) => e.text)
 const notices = (b: Bench): NoticeEvent[] => b.events.filter((e): e is NoticeEvent => e.kind === 'notice')
@@ -790,12 +797,15 @@ describe('Colibri connector: stopping, limits and what is held', () => {
     b.fake.advance(b.fake.accessTokenSeconds * 1000)
     const release = b.fake.hold('oauth.token')
     const mark = b.fake.calls.length
-    await b.connector.pollNow()
-    await b.connector.pollNow()
+    // On a clock the test holds: two reads of the room wait one time limit each, well inside the four the sign-in has.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    await pass(b.connector.pollNow())
+    await pass(b.connector.pollNow())
     expect(b.fake.calls.slice(mark).filter((c) => c.nsid === 'oauth.token')).toHaveLength(1)
     expect([b.fatal, b.connector.status().state]).toEqual([[], 'live'])
     release()
-    await sleep(10)
+    await pass(sleep(10))
+    vi.useRealTimers()
     expect(b.grants).toHaveLength(kept + 1)
     b.fake.say(b.alice, b.room, 'after the slow sign-in')
     await b.connector.pollNow()
@@ -930,7 +940,41 @@ describe('Colibri connector: stopping, limits and what is held', () => {
       await b.connector.pollNow()
       heard.push(texts(b).slice(before))
     }
-    expect(heard).toEqual([0, 1, 2].map((i) => [0, 1, 2].map((k) => `alice ${i}.${k}`)))
+    // While root waits, the other is heard in full. Then root's wait is over and it goes first, for one read.
+    expect(heard.slice(0, 2)).toEqual([0, 1].map((i) => [0, 1, 2].map((k) => `alice ${i}.${k}`)))
+    expect(heard[2]).toEqual([0, 1, 2, 3, 4, 5].map((i) => `root ${i}`))
+    await b.connector.pollNow()
+    expect(texts(b).slice(-3)).toEqual([0, 1, 2].map((k) => `alice 2.${k}`))
+  })
+
+  it('[approvals] a waiting writer that others keep leaving no room for is handed on all the same once its wait is over', async () => {
+    const bench = colibriBench()
+    const inner = bench.fake.transport()
+    let down = false
+    const transport: ColibriTransport = { ...inner, xrpc: async (req) => {
+      if (down && req.nsid.endsWith('listRepoOps') && req.params?.repo === bench.agent) throw new Error('down')
+      return inner.xrpc(req)
+    } }
+    const b = await start({ bench, transport, pageSize: 4, maxOpsPerTick: 8 })
+    const req = await b.connector.send(home(b), { text: 'Approval needed.' })
+    b.fake.say(b.root, b.room, 'warm-up'); b.fake.say(b.alice, b.room, 'warm-up')
+    for (let i = 0; i < 4; i++) await b.connector.pollNow()
+    b.events.length = 0
+    down = true
+    b.fake.react(b.root, b.room, { did: b.agent, rkey: rkeyOf(req.id) }, '✅')
+    for (let i = 0; i < 6; i++) b.fake.say(b.root, b.room, `root ${i}`)
+    for (let i = 0; i < 2; i++) await b.connector.pollNow()
+    let heardAt = -1
+    for (let i = 0; i < 8; i++) {
+      for (let k = 0; k < 3; k++) b.fake.say(b.alice, b.room, `alice ${i}.${k}`)
+      await b.connector.pollNow()
+      if (heardAt < 0 && texts(b).some((t) => t.startsWith('root'))) heardAt = i
+    }
+    // Two reads brought root's records in; it waits the rest of its four, then goes first.
+    expect(heardAt).toBeGreaterThanOrEqual(0)
+    expect(heardAt).toBeLessThanOrEqual(3)
+    expect(texts(b).filter((t) => t.startsWith('root'))).toEqual([0, 1, 2, 3, 4, 5].map((i) => `root ${i}`))
+    expect(b.connector.status().dropped.unjudged).toBe(1)
   })
 
   it('[approvals] a reaction on the door\'s post waits a few reads for the agent\'s own repo to be read, and is then let go of and counted', async () => {

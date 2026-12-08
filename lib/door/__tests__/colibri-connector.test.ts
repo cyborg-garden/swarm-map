@@ -9,7 +9,7 @@ import { armTripwire, tripwireAttempts } from '../../../conformance/guards/tripw
 import { decide } from '../../core/decide.ts'
 import type { ConnectorInbound, NoticeEvent, ReactionEvent } from '../connector.ts'
 import {
-  createColibriConnector, isBotAccount, MEMBERS_SPACE_TYPE, MENTION, MESSAGE, parseRecordId, parseSpace, REACTION, recordId, scopeProblem, toInbound,
+  batchDigest, createColibriConnector, isBotAccount, MEMBERS_SPACE_TYPE, MENTION, MESSAGE, parseRecordId, parseSpace, REACTION, recordId, scopeProblem, toInbound,
   type ColibriCursor, type ColibriTransport,
 } from '../connectors/colibri.ts'
 import { colibriBench, colibriPolicy, startColibriRig, startConnector, STAFF_ROLE, type ColibriBench, type ColibriRig, type ConnectorBench } from '../testing/colibri-rig.ts'
@@ -908,6 +908,36 @@ describe('Colibri connector: reactions as answers', () => {
     for (let i = 0; i < 3; i++) await b.connector.pollNow()
     expect(reactions(b).map((r) => r.emoji)).toEqual(['❌'])
     expect(inbound(b).map((e) => [e.text, e.replyTo])).toEqual([['deny', req.id]])
+  })
+
+  it('[answers] one person\'s yes and no standing together on a request: the no is presented first, and nothing else changes place', async () => {
+    const run = async (write: (b: Bench, at: { did: string; rkey: string }) => void): Promise<string[]> => {
+      const b = await start()
+      const req = await b.connector.send(home(b), { text: 'Approval needed.' })
+      await b.connector.pollNow()
+      b.events.length = 0
+      write(b, { did: b.agent, rkey: req.id.slice(req.id.lastIndexOf('/') + 1) })
+      for (let i = 0; i < 2; i++) await b.connector.pollNow()
+      return b.events.map((e) => (e.kind === 'reaction' ? e.emoji : e.kind === 'inbound' ? e.text : e.kind))
+    }
+    expect(await run((b, at) => { b.fake.react(b.root, b.room, at, '✅'); b.fake.say(b.root, b.room, 'a word between'); b.fake.react(b.root, b.room, at, '❌') })).toEqual(['❌', '✅', 'a word between'])
+    expect(await run((b, at) => { b.fake.react(b.root, b.room, at, '✅'); b.fake.say(b.root, b.room, { text: 'deny', replyTo: at }) })).toEqual(['deny', '✅'])
+    expect(await run((b, at) => { b.fake.say(b.root, b.room, { text: 'approve', replyTo: at }); b.fake.react(b.root, b.room, at, '👀'); b.fake.react(b.root, b.room, at, '❌') })).toEqual(['❌', 'approve', '👀'])
+    // Two people are not one: each one's answers stay as written. And a no that came first stays first.
+    expect(await run((b, at) => { b.fake.react(b.root, b.room, at, '❌'); b.fake.react(b.root, b.room, at, '✅') })).toEqual(['❌', '✅'])
+    expect((await run((b, at) => { b.fake.react(b.root, b.room, at, '✅'); b.fake.react(b.alice, b.room, at, '❌') })).sort()).toEqual(['✅', '❌'].sort())
+    // A reply to someone else's message that reads like a no is an ordinary message, and keeps its place.
+    expect(await run((b) => { const m = b.fake.say(b.root, b.room, 'a question'); const at = { did: b.root, rkey: m.rkey }; b.fake.say(b.root, b.room, { text: 'yes', replyTo: at }); b.fake.say(b.root, b.room, { text: 'no', replyTo: at }) })).toEqual(['a question', 'yes', 'no'])
+  })
+
+  it('[answers] the digest of a waiting batch tells apart batches that differ in any field, however the fields are written', () => {
+    const op = (rev: string, collection: string, rkey: string, cid: string | null) => ({ rev, collection, rkey, cid })
+    expect(batchDigest([op('r', 'c', 'k', 'cid-a')])).not.toBe(batchDigest([op('r', 'c', 'k', 'cid-b')]))
+    expect(batchDigest([op('r', 'c', 'k', null)])).not.toBe(batchDigest([op('r', 'c', 'k', 'null')]))
+    // One op whose fields hold the signs that fields might be joined with is not two ops.
+    expect(batchDigest([op('r', 'c', 'k', 'x\nr c k y')])).not.toBe(batchDigest([op('r', 'c', 'k', 'x'), op('r', 'c', 'k', 'y')]))
+    expect(batchDigest([op('r', 'c d', 'k', 'x')])).not.toBe(batchDigest([op('r', 'c', 'd k', 'x')]))
+    expect(batchDigest([op('r', 'c', 'k', 'x')])).toBe(batchDigest([op('r', 'c', 'k', 'x')]))
   })
 
   it('[answers] a tick or a reply from the agent\'s own account is no answer', async () => {

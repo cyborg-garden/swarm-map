@@ -36,6 +36,7 @@
 import { createHash } from 'node:crypto'
 import type { Facts, RoomRef } from '../../core/events.ts'
 import type { ConnectorEvent, ConnectorInbound, OutboundMessage, SendReceipt, SurfaceConnector } from '../connector.ts'
+import { readAnswer, readReaction, type Answer } from '../approvals.ts'
 import { cidOf, SetHash } from './colibri-verify.ts'
 import { chunk } from './discord.ts'
 
@@ -407,6 +408,11 @@ const MAX_FIELD = 512
 const READS_AT_ONCE = 8
 /** How many writers whose servers were slow last time are read at once. They wait on each other and on nobody else. */
 const SLOW_AT_ONCE = 2
+
+/** A digest of what a batch of ops holds: every field of every op, written so that no two different batches read alike. */
+export function batchDigest(ops: { rev: string; collection: string; rkey: string; cid: string | null }[]): string {
+  return createHash('sha256').update(JSON.stringify(ops.map((o) => [o.rev, o.collection, o.rkey, o.cid]))).digest('hex')
+}
 
 /** Stands where a message is made out later. */
 const HOLE = {} as ConnectorEvent
@@ -1300,6 +1306,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
    * begun after `after`: a batch that holds none is applied with nothing to judge.
    */
   function apply(repo: string, ops: Op[], out: ConnectorEvent[], after = Infinity): void {
+    const base = out.length
     const fresh = new Map<string, Op>()
     // The request an op answers. Anything else is counted, where there was a request to answer, and is undefined.
     // A reaction is judged and presented as its record stands at the end of what is handed on: an op
@@ -1387,6 +1394,20 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       if (event) hear(event, op, slots.get(id))
     }
     for (let i = out.length - 1; i >= 0; i--) if (out[i] === HOLE) out.splice(i, 1)
+    // One writer's yes and no standing together on a request: the no goes first, so the door settles on it.
+    // The door's own reading of an answer decides which is which. Nothing else changes place.
+    const read = (e: ConnectorEvent): [string, Answer] | undefined => {
+      const on = e.kind === 'reaction' ? e.messageId : e.kind === 'inbound' ? e.replyTo : undefined
+      const says = e.kind === 'reaction' ? readReaction(e.emoji) : e.kind === 'inbound' ? readAnswer(e.text) : undefined
+      return on !== undefined && says !== undefined && sent.has(on) ? [on, says] : undefined
+    }
+    const first = new Map<string, number>()
+    for (let i = base; i < out.length; i++) {
+      const [on, says] = read(out[i]) ?? []
+      if (on === undefined) continue
+      const at = first.get(on)
+      if (at === undefined) { if (says === 'approve') first.set(on, i); else first.set(on, -1) } else if (at >= 0 && says === 'deny') { out.splice(at, 0, ...out.splice(i, 1)); first.set(on, -1) }
+    }
   }
 
   async function tick(): Promise<void> {
@@ -1527,12 +1548,14 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
         ready.set(repo, a.read.whole ? a.read.ops : [...a.read.next.held, ...a.read.ops.filter((o) => place === undefined || o.rev > place)])
       }
       let count = 0
-      // A writer whose batch waits for an answer to be judged comes last here, so it takes none of the others' room.
-      for (const repo of [...moved].sort((a, b) => Number(stalled.has(a)) - Number(stalled.has(b)))) {
+      // A writer whose batch waits for an answer to be judged comes last here, so it takes none of the others'
+      // room. A read it is put off in counts toward its wait, and once the wait is over it comes first.
+      const turn = (repo: string): number => { const st = stalled.get(repo); return st === undefined ? 0 : st.reads >= REACTION_READS ? -1 : 1 }
+      for (const repo of [...moved].sort((a, b) => turn(a) - turn(b))) {
         const ops = ready.get(repo)
         if (!ops) continue
         // Past the limit for one read, the rest waits its turn.
-        if (count > 0 && count + ops.length > maxOps) { ready.delete(repo); waiting.add(repo); continue }
+        if (count > 0 && count + ops.length > maxOps) { ready.delete(repo); waiting.add(repo); const st = stalled.get(repo); if (st) st.reads++; continue }
         count += ops.length
       }
       // The agent's own repo is set aside while a post of its own is being checked.
@@ -1560,7 +1583,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       for (const repo of aside) {
         // What is new in it was read now: an answer in it is judged against a read of the agent's repo begun after this.
         const was = stalled.get(repo)
-        const sum = createHash('sha256').update((ready.get(repo) as Op[]).map((o) => `${o.rev} ${o.collection} ${o.rkey} ${o.cid}`).join('\n')).digest('hex')
+        const sum = batchDigest(ready.get(repo) as Op[])
         stalled.set(repo, { reads: was?.reads ?? 0, after: was && was.sum === sum ? was.after : ownStarts, sum })
       }
       pass([...ready.keys()].filter((repo) => !aside.includes(repo)), Infinity)
