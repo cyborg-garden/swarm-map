@@ -36,7 +36,7 @@ Details: [Runtimes](docs/runtimes.md) and [the first door agent in the dashboard
 
 ## Quick start
 
-You need Node.js 22 or newer (22.18 or newer for door agents), pnpm, and Docker (Docker Desktop or OrbStack). Swarm Map uses whichever `docker` CLI is on your `PATH`.
+You need Node.js 22.14 or newer (22.18 or newer for door agents), pnpm, and Docker (Docker Desktop or OrbStack). Swarm Map uses whichever `docker` CLI is on your `PATH`.
 
 ```bash
 git clone https://github.com/cyborg-garden/swarm-map.git

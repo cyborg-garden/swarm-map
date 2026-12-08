@@ -43,11 +43,31 @@ for (const name of ['server.js', 'package.json', '.next', 'node_modules']) {
 
 // Standalone output leaves these for the deployer to place.
 copy(path.join(repoRoot, '.next', 'static'), path.join(out, '.next', 'static'))
-copy(path.join(repoRoot, 'public'), path.join(out, 'public'))
 
-// Read at runtime relative to the working directory: the artifact manifest,
-// base package, templates, and the signal-cli compose files.
-copy(path.join(repoRoot, 'infra'), path.join(out, 'infra'))
+// `public/` is served as-is, and `infra/` is read at runtime relative to the
+// working directory: the artifact manifest, base package, templates, and the
+// signal-cli compose files. Both are copied from git's list of tracked files,
+// not from disk, so a file a developer keeps there untracked (a local skill
+// config, a Python cache) never reaches an installer.
+const copyTracked = (dir) => {
+  let files
+  try {
+    files = execFileSync('git', ['ls-files', '-z', '--', dir], { cwd: repoRoot }).toString().split('\0').filter(Boolean)
+  } catch {
+    files = []
+  }
+  if (files.length === 0) {
+    console.error(`git lists no tracked files under ${dir}/. Stage from a git checkout.`)
+    process.exit(1)
+  }
+  for (const rel of files) {
+    const to = path.join(out, rel)
+    fs.mkdirSync(path.dirname(to), { recursive: true })
+    fs.copyFileSync(path.join(repoRoot, rel), to)
+  }
+}
+copyTracked('public')
+copyTracked('infra')
 
 // better-sqlite3 loads its binary by platform at runtime, which tracing cannot
 // follow. Ship the whole package, keeping only this platform's binaries.
@@ -106,9 +126,11 @@ const findLinks = (dir) => {
     else if (entry.isDirectory()) findLinks(full)
   }
 }
-if (fs.existsSync(aliasDir)) findLinks(aliasDir)
+// Nothing staged may be a link: besides the aliases, a root installed with pnpm
+// leaves `node_modules` as links into its store, which would ship dangling.
+findLinks(out)
 if (strayLinks.length > 0) {
-  console.error(`Links survived staging: ${strayLinks.join(', ')}`)
+  console.error(`Links survived staging (install the repo root with \`npm ci\`): ${strayLinks.slice(0, 10).join(', ')}`)
   process.exit(1)
 }
 

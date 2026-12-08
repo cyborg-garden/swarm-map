@@ -22,13 +22,14 @@ laptop or workstation where you want Swarm Map without a checkout or a terminal.
 - **Shares your data.** State lives in `~/.hermes-swarm-map`, the same place a
   server install uses, so the app lists existing agents.
 
-Run one Swarm Map per data directory. The app refuses to start on a port that
-already answers, but a server install on another port is invisible to it, and
-two servers over the same data both run the startup repairs and schedulers.
+Run one Swarm Map per data directory. The app refuses to start when another
+Swarm Map answers on its own port or, on a first run, anywhere from 3002 to
+3012. A server install on a port outside that range is invisible to it, and two
+servers over the same data both run the startup repairs and schedulers.
 
 Agents call back on the port that was in use when they were created. To take
-over agents from a server install, give the app that install's port with
-`SWARM_MAP_DESKTOP_PORT`.
+over agents from a server install, stop that install and give the app its port
+with `SWARM_MAP_DESKTOP_PORT`.
 
 ## Network exposure
 
@@ -43,7 +44,8 @@ bridge (`docker0`, usually `172.17.0.1`), which containers and the host reach
 and which no other machine is routed to by default. Linux answers for a local
 address on any interface, so a machine on the same network that adds its own
 route to the bridge address can still reach it: keep a host firewall on an
-untrusted network. Without that bridge the server listens on `127.0.0.1`.
+untrusted network. Without that bridge the server listens on `127.0.0.1`, where
+agents cannot reach their policy endpoint: start Docker before the app.
 
 Set `SWARM_MAP_DESKTOP_HOST` to choose the address yourself. On any address
 other machines can reach, the few routes agents call without a session (their
@@ -62,18 +64,26 @@ The app keeps its own files in the per-user application data directory:
 
 | File | Purpose |
 | --- | --- |
-| `operator-token` | The operator token (owner-only). Use it to sign in from a browser or to call the API. |
+| `operator-token` | The operator token (owner-only). Use it to sign in from a browser or to call the API. Absent when `HSM_OPERATOR_TOKEN` is set, which is then the token. |
 | `desktop.json` | The port the app uses. |
 | `swarm-map.env` | Optional. `KEY=value` lines passed to the server: the settings a checkout keeps in `.env`. |
-| `logs/server.log` | Server output. |
+| `logs/server.log` | Server output. `server.log.1` holds the previous 5 MB. |
 
-`swarm-map.env` accepts every variable in [`.env.example`](../.env.example),
+A browser on the same machine reaches the app at the address it listens on:
+`http://127.0.0.1:<port>`, or the Docker bridge address on Linux (see
+[Network exposure](#network-exposure)).
+
+`swarm-map.env` accepts the variables in [`.env.example`](../.env.example),
 plus two of its own:
 
 | Variable | Effect |
 | --- | --- |
-| `SWARM_MAP_DESKTOP_PORT` | Use this port instead of the saved one. |
+| `SWARM_MAP_DESKTOP_PORT` | Use this port instead of the saved one. The app remembers it. |
 | `SWARM_MAP_DESKTOP_HOST` | Listen on this address. |
+
+The app sets `NODE_ENV` and `HOSTNAME` itself and ignores them in the file.
+`PORT` in the file works like `SWARM_MAP_DESKTOP_PORT`, which wins when both
+are set.
 
 ## Limits
 
@@ -113,17 +123,21 @@ The build has three parts:
 
 1. `scripts/stage-server.mjs` runs `next build` with `SWARM_MAP_DESKTOP=1`,
    which switches on Next's standalone output, then copies the compiled server,
-   its dependencies, `public/` and `infra/` to `desktop/build/server`. It copies
-   by allowlist and removes every `.env*` file, so an installer never carries a
-   developer's secrets.
+   its dependencies, and the tracked files of `public/` and `infra/` to
+   `desktop/build/server`. It copies by allowlist, takes `public/` and `infra/`
+   from git and not from disk, and removes every `.env*` file, so an installer
+   never carries a developer's secrets or untracked files. Stage from a git
+   checkout whose root was installed with `npm ci`.
 2. `electron-builder` packages the shell (`main.cjs`, `lib/runtime.cjs`).
 3. `scripts/after-pack.cjs` places the staged server in the app's resources.
 
-Release installers come from CI. A build on your own machine embeds the
-absolute path of your checkout in the server's configuration.
+Build installers for other people in CI. A build on your own machine embeds
+the absolute path of your checkout in the server's configuration.
 
 Build each OS on that OS. The [`desktop` workflow](../.github/workflows/desktop.yml)
-does this on every tag and uploads the installers as workflow artifacts.
+does this on every push to `main` and every `v*` tag, and uploads the
+installers as workflow artifacts, which GitHub keeps for 14 days. A tag build
+takes its version from the tag. Nothing is published to a release page.
 
 ### Smoke test
 

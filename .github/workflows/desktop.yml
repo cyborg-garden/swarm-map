@@ -5,9 +5,14 @@ name: desktop
 #
 # Needs no secrets: the builds are unsigned (ad-hoc on macOS). Installers are
 # uploaded as workflow artifacts; nothing is published to a release.
+#
+# Pull requests run this only when they touch the packaging. Every push to main
+# runs it too, so a server change that breaks the packaged app shows up there
+# and not first on a release tag.
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     tags: ['v*']
   pull_request:
     paths:
@@ -70,7 +75,21 @@ jobs:
         run: npm run stage
       - name: Build installers
         working-directory: desktop
-        run: npx electron-builder ${{ matrix.build }} --publish never
+        shell: bash
+        env:
+          # electron-builder skips signing on a pull request unless told
+          # otherwise. The ad-hoc signature needs no secret, and a pull request
+          # must exercise the same signing path a tag build uses.
+          CSC_FOR_PULL_REQUEST: 'true'
+        run: |
+          set -euo pipefail
+          # A release tag names the version; every other build keeps the one in
+          # desktop/package.json.
+          version=()
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version=("-c.extraMetadata.version=${GITHUB_REF_NAME#v}")
+          fi
+          npx electron-builder ${{ matrix.build }} "${version[@]}" --publish never
       - name: Smoke-test the packaged app
         working-directory: desktop
         shell: bash

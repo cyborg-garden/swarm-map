@@ -8,7 +8,7 @@ Thanks for your interest in contributing. This guide covers setup, project struc
 
 ### Prerequisites
 
-- **Node.js 22 or newer** (the SQLite driver needs it). Door agent work needs 22.18 or newer.
+- **Node.js 22.14 or newer** (the SQLite driver crashes on anything older). Door agent work needs 22.18 or newer.
 - **pnpm**
 - **Docker**, if you want to run agents. The tests don't need it.
 - **Python 3**, to run the sanitization gate locally.

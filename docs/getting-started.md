@@ -6,7 +6,7 @@ The setup wizard does most of the work.
 ## Prerequisites
 
 - A **Docker-compatible engine**, running. [Docker Desktop](https://docker.com/products/docker-desktop) and [OrbStack](https://orbstack.dev) both work, because Swarm Map only calls the `docker` CLI.
-- **Node.js 22 or newer** ([download](https://nodejs.org)). The SQLite driver needs it.
+- **Node.js 22.14 or newer** ([download](https://nodejs.org)). The SQLite driver crashes on anything older.
 - **pnpm**, the package manager this repo uses.
 - An API key from one model provider (Anthropic, OpenRouter, Z.ai, Google or AWS Bedrock). With Ollama you need no key.
 
