@@ -42,11 +42,11 @@ function augmentPath(currentPath, platform, home) {
 }
 
 /**
- * Parse `KEY=value` lines the way a checkout's `.env` is read, so a copied file
- * means the same thing here. Blank lines and comments are skipped, a leading
- * `export` is allowed, a quoted value loses its quotes (and a comment after the
- * closing quote), `\n` inside double quotes is a newline, and an unquoted value
- * ends at ` #`. A line without a valid name is ignored.
+ * Parse `KEY=value` lines, one value per line. Blank lines and comments are
+ * skipped, a leading `export` is allowed, a quoted value loses its quotes (and
+ * a comment after the closing quote), `\n` inside double quotes is a newline,
+ * and an unquoted value ends at the first `#`. A line without a valid name is
+ * ignored. Values that span lines and `$VAR` references are not expanded.
  *
  * @param {string} text
  * @returns {Record<string, string>}
@@ -71,7 +71,7 @@ function parseEnvFile(text) {
         break
       }
     } else {
-      value = value.replace(/\s+#.*$/, '')
+      value = value.replace(/#.*$/, '').trim()
     }
     out[key] = value
   }
@@ -145,6 +145,8 @@ class BadPortError extends Error {
 }
 
 function validPort(value) {
+  // Digits only: `0x10` and `1e3` are numbers to JavaScript and typos to an operator.
+  if (typeof value === 'string' && !/^\d+$/.test(value.trim())) return null
   const n = Number(value)
   return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : null
 }

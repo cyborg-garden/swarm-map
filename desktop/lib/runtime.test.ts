@@ -55,7 +55,7 @@ describe('parseEnvFile', () => {
     expect(parseEnvFile('=novalue\n1BAD=x\nnot a line\nGOOD=y')).toEqual({ GOOD: 'y' })
   })
 
-  it('reads a file copied from a checkout the way the checkout does', () => {
+  it('reads export, comments, quotes and escapes', () => {
     const text = [
       '\uFEFFexport A=1',
       'B=2 # trailing comment',
@@ -64,6 +64,8 @@ describe('parseEnvFile', () => {
       "E='kept\\nliteral'",
       'F="has # hash"',
       'G=a#b',
+      'J= # only a comment',
+      'K=#c',
       'H="a # b" # c',
       'I="unterminated',
     ].join('\r\n')
@@ -74,7 +76,9 @@ describe('parseEnvFile', () => {
       D: 'line\nbreak',
       E: 'kept\\nliteral',
       F: 'has # hash',
-      G: 'a#b',
+      G: 'a',
+      J: '',
+      K: '',
       H: 'a # b',
       I: '"unterminated',
     })
@@ -146,7 +150,10 @@ describe('choosePort', () => {
 
   it('refuses a pinned value that is not a port instead of dropping it', async () => {
     await expect(choosePort({ pinned: 'nope', saved: 3005, isFree: freeExcept() })).rejects.toBeInstanceOf(BadPortError)
-    await expect(choosePort({ pinned: '70000', isFree: freeExcept() })).rejects.toBeInstanceOf(BadPortError)
+    for (const pinned of ['70000', '0', '0x10', '1e3', '+80', '30 02']) {
+      await expect(choosePort({ pinned, isFree: freeExcept() })).rejects.toBeInstanceOf(BadPortError)
+    }
+    expect(await choosePort({ pinned: ' 4001 ', isFree: freeExcept() })).toBe(4001)
   })
 
   it('treats an empty pin as no pin', async () => {

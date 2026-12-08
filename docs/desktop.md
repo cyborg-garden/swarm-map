@@ -64,7 +64,7 @@ The app keeps its own files in the per-user application data directory:
 
 | File | Purpose |
 | --- | --- |
-| `operator-token` | The operator token (owner-only). Use it to sign in from a browser or to call the API. Absent when `HSM_OPERATOR_TOKEN` is set, which is then the token. |
+| `operator-token` | The operator token (owner-only). Use it to sign in from a browser or to call the API. When `HSM_OPERATOR_TOKEN` is set, that value is the token and this file is not used. |
 | `desktop.json` | The port the app uses. |
 | `swarm-map.env` | Optional. `KEY=value` lines passed to the server: the settings a checkout keeps in `.env`. |
 | `logs/server.log` | Server output. `server.log.1` holds the previous 5 MB. |
@@ -74,16 +74,15 @@ A browser on the same machine reaches the app at the address it listens on:
 [Network exposure](#network-exposure)).
 
 `swarm-map.env` accepts the variables in [`.env.example`](../.env.example),
-plus two of its own:
+one value per line, plus two of its own:
 
 | Variable | Effect |
 | --- | --- |
 | `SWARM_MAP_DESKTOP_PORT` | Use this port instead of the saved one. The app remembers it. |
 | `SWARM_MAP_DESKTOP_HOST` | Listen on this address. |
 
-The app sets `NODE_ENV` and `HOSTNAME` itself and ignores them in the file.
-`PORT` in the file works like `SWARM_MAP_DESKTOP_PORT`, which wins when both
-are set.
+The app sets `PORT`, `HOSTNAME` and `NODE_ENV` itself and ignores them in the
+file. Choose the port with `SWARM_MAP_DESKTOP_PORT`.
 
 ## Limits
 

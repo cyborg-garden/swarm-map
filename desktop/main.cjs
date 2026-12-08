@@ -85,13 +85,14 @@ function isPortFree(host) {
 
 /**
  * Whether the thing holding a port is a Swarm Map server: its public health
- * route answers with the shape only that route has.
+ * route answers with the shape only that route has. The wait is bounded, since
+ * it runs before any window exists, once per busy port of a first run.
  */
 function isSwarmMapOn(host) {
   const base = `http://${connectHost(host)}`
   return async (port) => {
     try {
-      const res = await fetch(`${base}:${port}/api/health/docker`, { signal: AbortSignal.timeout(12_000) })
+      const res = await fetch(`${base}:${port}/api/health/docker`, { signal: AbortSignal.timeout(5000) })
       const body = await res.json()
       return typeof body?.available === 'boolean'
     } catch {
@@ -128,13 +129,14 @@ function openLog(userData) {
   const file = path.join(dir, 'server.log')
   let stream = null
   let size = 0
+  try {
+    size = fs.statSync(file).size
+  } catch {
+    // No log yet.
+  }
   const open = () => {
-    try {
-      size = fs.statSync(file).size
-    } catch {
-      size = 0 // No log yet.
-    }
     if (size > LOG_ROTATE_BYTES) {
+      stream?.end()
       try {
         fs.renameSync(file, `${file}.1`)
       } catch {
@@ -150,11 +152,8 @@ function openLog(userData) {
   return {
     file,
     write(chunk) {
-      if (size > LOG_ROTATE_BYTES) {
-        stream.end()
-        open()
-      }
-      size += chunk.length
+      if (size > LOG_ROTATE_BYTES) open()
+      size += Buffer.byteLength(chunk)
       stream.write(chunk)
     },
   }
@@ -314,8 +313,12 @@ function createWindow(base) {
  * stops using one.
  */
 async function reachDirectly(base) {
-  const route = await session.defaultSession.resolveProxy(base)
-  if (route.trim().toUpperCase() !== 'DIRECT') await session.defaultSession.setProxy({ mode: 'direct' })
+  try {
+    const route = await session.defaultSession.resolveProxy(base)
+    if (route.trim().toUpperCase() !== 'DIRECT') await session.defaultSession.setProxy({ mode: 'direct' })
+  } catch {
+    // Proxy lookup failed: the window loads with whatever the session has.
+  }
 }
 
 function fail(title, detail) {
@@ -359,9 +362,7 @@ async function start() {
   let port
   try {
     port = await choosePort({
-      // `PORT` counts only from the app's own env file, where it is a copied
-      // checkout setting; one inherited from the environment is somebody else's.
-      pinned: merged.SWARM_MAP_DESKTOP_PORT || fileEnv.PORT,
+      pinned: merged.SWARM_MAP_DESKTOP_PORT,
       saved: settings.port,
       isFree: isPortFree(host),
       isSwarmMap: isSwarmMapOn(host),
@@ -386,7 +387,7 @@ async function start() {
     if (err instanceof BadPortError) {
       return fail(
         'Swarm Map cannot start',
-        `The configured port "${err.value}" is not a port number. Check SWARM_MAP_DESKTOP_PORT, or PORT in swarm-map.env.`,
+        `SWARM_MAP_DESKTOP_PORT is set to "${err.value}", which is not a port number.`,
       )
     }
     return fail('Swarm Map cannot start', err.message)

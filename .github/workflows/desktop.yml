@@ -27,7 +27,9 @@ permissions:
 
 concurrency:
   group: desktop-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push replaces a pull request's run. Each commit on main and each
+  # tag keeps its own result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -83,13 +85,15 @@ jobs:
           CSC_FOR_PULL_REQUEST: 'true'
         run: |
           set -euo pipefail
-          # A release tag names the version; every other build keeps the one in
-          # desktop/package.json.
-          version=()
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            version=("-c.extraMetadata.version=${GITHUB_REF_NAME#v}")
+          # A release tag shaped like v1.2.3 names the version; every other
+          # build keeps the one in desktop/package.json. The version is a plain
+          # string and not an array: the macOS runner's bash 3.2 treats an
+          # empty array as unset under `set -u`.
+          version=""
+          if [[ "$GITHUB_REF" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            version="-c.extraMetadata.version=${BASH_REMATCH[1]}"
           fi
-          npx electron-builder ${{ matrix.build }} "${version[@]}" --publish never
+          npx electron-builder ${{ matrix.build }} $version --publish never
       - name: Smoke-test the packaged app
         working-directory: desktop
         shell: bash

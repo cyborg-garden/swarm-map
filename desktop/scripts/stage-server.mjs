@@ -53,17 +53,23 @@ const copyTracked = (dir) => {
   let files
   try {
     files = execFileSync('git', ['ls-files', '-z', '--', dir], { cwd: repoRoot }).toString().split('\0').filter(Boolean)
-  } catch {
-    files = []
+  } catch (err) {
+    console.error(`Could not list ${dir}/ with git (${err.code || err.message}). Stage from a git checkout, with git installed.`)
+    process.exit(1)
   }
   if (files.length === 0) {
     console.error(`git lists no tracked files under ${dir}/. Stage from a git checkout.`)
     process.exit(1)
   }
   for (const rel of files) {
+    const from = path.join(repoRoot, rel)
+    if (!fs.existsSync(from)) {
+      console.error(`${rel} is tracked but missing from the checkout. Restore it and stage again.`)
+      process.exit(1)
+    }
     const to = path.join(out, rel)
     fs.mkdirSync(path.dirname(to), { recursive: true })
-    fs.copyFileSync(path.join(repoRoot, rel), to)
+    fs.copyFileSync(from, to)
   }
 }
 copyTracked('public')
