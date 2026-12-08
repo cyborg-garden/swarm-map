@@ -939,6 +939,10 @@ describe('with a damaged harnesses.json', () => {
     expect(fs.readFileSync(envPath, 'utf-8')).toBe(before)
   })
 
+  it('an id with no agent .env behind it is still a 400, as on a readable store', () => {
+    expect(svc.approveGroupInvite('h_nobody', 'telegram', '-100888', '111')).toEqual({ ok: false, status: 400, error: 'Agent .env not found' })
+  })
+
   it('leaves the damaged file as it is', () => {
     svc.isGroupAllowed('h_sentinel', 'telegram', '-100777')
     svc.approveGroupInvite('h_sentinel', 'telegram', '-100888', '111')

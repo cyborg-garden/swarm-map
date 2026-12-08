@@ -101,7 +101,8 @@ function handleBudgetCheck(harnessId: string) {
   // Sum budgets from all keys assigned to this harness. Budgets are stored in
   // keys.json; when it cannot be read there is no budget to enforce, and the
   // agent keeps working. A damaged harnesses.json only shortens the list of
-  // agents whose keys are scanned, so the budget is still enforced.
+  // agents whose .env files are scanned for keys, so a budget on a key stored
+  // with its value is still enforced.
   let allKeys: ReturnType<typeof services.keys.list>
   try {
     allKeys = services.keys.list(undefined, { agentRows: { ifDamaged: 'default' } })
