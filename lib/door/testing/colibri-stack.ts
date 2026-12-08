@@ -8,6 +8,7 @@
 // is test set-up only. A real agent's grant comes from a person's consent.
 import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { dpopProof, httpSend, newP256, type HttpAnswer, type P256 } from '../connectors/colibri-http.ts'
 import { MEMBER, MEMBERS_SPACE_TYPE, MESSAGE, REACTION } from '../connectors/colibri.ts'
 
@@ -59,10 +60,16 @@ export async function mintAccount(net: StackNet, name: string, where: 'garden' |
   return { did: r.body.did, handle: r.body.handle, password, pds, accessJwt: r.body.accessJwt }
 }
 
-/** Publish the two space types the connector reads, so the server will grant a scope that names them. */
-export async function publishLexicons(net: StackNet, lexiconPassword: string): Promise<void> {
+/**
+ * Publish the space types the connector reads, so the server will grant a scope that names them.
+ * With `lexiconDir`, the folder of Colibri's own published lexicons (the `lexicons` folder of its
+ * lexicon package), the documents published are Colibri's, unchanged: the two space types, and the
+ * message and reaction records. Without it, two small stand-ins for the space types are published.
+ */
+export async function publishLexicons(net: StackNet, lexiconPassword: string, lexiconDir?: string): Promise<void> {
   const s = must(await stackCall(net.garden.url, 'POST', 'com.atproto.server.createSession', { identifier: net.lexiconAuthority, password: lexiconPassword }), 'lexicon sign-in')
-  const docs = [
+  const own = (name: string): { id: string } => JSON.parse(readFileSync(join(lexiconDir as string, 'social/colibri/beta', name), 'utf8'))
+  const docs: { id: string; [k: string]: unknown }[] = lexiconDir ? ['channel/text.json', 'community/members.json', 'message.json', 'reaction.json'].map(own) : [
     { lexicon: 1, id: CHANNEL_TYPE, defs: { main: { type: 'space', key: 'any', title: 'Text channel', description: 'A text channel, for a local test.', collections: [MESSAGE, REACTION] } } },
     { lexicon: 1, id: MEMBERS_SPACE_TYPE, defs: { main: { type: 'space', key: 'any', title: 'Community members', description: 'Member records, for a local test.', collections: [MEMBER] } } },
   ]
