@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 import { proxy } from './proxy'
 import fs from 'fs'
@@ -219,6 +219,47 @@ describe('proxy auth gate — named accounts', () => {
     const { account, cookie } = await sessionFor('admin')
     updateAccount(account.id, { role: 'owner' })
     expect((await proxy(req('/api/accounts', 'GET', cookie))).status).toBe(401)
+  })
+
+  it('a demotion made by another copy of the accounts module is seen at once', async () => {
+    // The gate and the route handlers are bundled apart, so each has its own
+    // copy of lib/auth/accounts. Write through a second copy, and leave the
+    // file with the same size and mtime it had: the gate must still refuse.
+    const { account, cookie } = await sessionFor('owner')
+    const file = path.join(dir, 'accounts.json')
+    const pinned = new Date('2026-01-01T00:00:00Z')
+    fs.utimesSync(file, pinned, pinned)
+    expect(passedThrough(await proxy(req('/api/accounts', 'GET', cookie)))).toBe(true)
+
+    vi.resetModules()
+    const other = await import('@/lib/auth/accounts')
+    other.updateAccount(account.id, { role: 'admin' })
+    fs.utimesSync(file, pinned, pinned)
+
+    expect((await proxy(req('/api/accounts', 'GET', cookie))).status).toBe(401)
+  })
+
+  it('an account whose name cannot go in a header is refused, not an error', async () => {
+    const { cookie } = await sessionFor('owner')
+    const file = path.join(dir, 'accounts.json')
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf-8').replace('"Rowan"', '"Ro\\ud800wan"'))
+    expect((await proxy(req('/api/harnesses', 'GET', cookie))).status).toBe(401)
+  })
+
+  it('no spelling of the account routes hands an admin an owner identity', async () => {
+    // The owner-only rule has two locks: this gate refuses the canonical path,
+    // and the handler refuses anyone the gate did not call an owner. A path
+    // the gate's pattern misses must still arrive marked admin.
+    const { cookie } = await sessionFor('admin')
+    for (const spelling of [
+      '/API/accounts', '/api/Accounts', '/api/%61ccounts', '/api//accounts',
+      '/api/accounts%2Facct_1', '/api/accounts;x', '/api/accounts/', '/api/accounts?x=1',
+    ]) {
+      const res = await proxy(req(spelling, 'GET', cookie))
+      if (res.status === 403) continue
+      expect(passedThrough(res), spelling).toBe(true)
+      expect(forwarded(res, 'x-sm-actor-role'), spelling).toBe('admin')
+    }
   })
 
   it('a session from before a code reset is refused', async () => {

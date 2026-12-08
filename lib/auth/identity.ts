@@ -40,6 +40,8 @@ export async function resolveIdentity(
   if (!claims) return null
   const account = findAccountForSession(claims.uid)
   if (!account || account.disabled || account.epoch !== claims.epoch) return null
+  // A name that cannot be put in a header (a hand-edited file) names nobody.
+  if (!account.name.isWellFormed()) return null
   return { id: account.id, name: account.name, role: account.role, kind: 'account' }
 }
 

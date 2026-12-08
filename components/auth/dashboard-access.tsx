@@ -49,6 +49,7 @@ export function DashboardAccess() {
   const [busy, setBusy] = useState(false)
   const [issued, setIssued] = useState<{ name: string; code: string } | null>(null)
   const [removing, setRemoving] = useState<Account | null>(null)
+  const [recoding, setRecoding] = useState<Account | null>(null)
 
   // Bumped to ask for the list again after a change.
   const [version, setVersion] = useState(0)
@@ -82,34 +83,44 @@ export function DashboardAccess() {
       setIssued({ name: body.account.name, code: body.code })
       setName('')
       reload()
+    } catch {
+      toast.error('The change did not go through. Check the connection and try again.')
     } finally {
       setBusy(false)
     }
   }
 
   async function patch(account: Account, change: Record<string, unknown>) {
-    const res = await fetch(`/api/accounts/${account.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(change),
-    })
-    if (!res.ok) {
-      toast.error(await errorOf(res))
-      return
+    try {
+      const res = await fetch(`/api/accounts/${account.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(change),
+      })
+      if (!res.ok) {
+        toast.error(await errorOf(res))
+        return
+      }
+      const body = await res.json()
+      if (body.code) setIssued({ name: account.name, code: body.code })
+      reload()
+    } catch {
+      toast.error('The change did not go through. Check the connection and try again.')
     }
-    const body = await res.json()
-    if (body.code) setIssued({ name: account.name, code: body.code })
-    reload()
   }
 
   async function remove(account: Account) {
     setRemoving(null)
-    const res = await fetch(`/api/accounts/${account.id}`, { method: 'DELETE' })
-    if (!res.ok) {
-      toast.error(await errorOf(res))
-      return
+    try {
+      const res = await fetch(`/api/accounts/${account.id}`, { method: 'DELETE' })
+      if (!res.ok) {
+        toast.error(await errorOf(res))
+        return
+      }
+      reload()
+    } catch {
+      toast.error('The change did not go through. Check the connection and try again.')
     }
-    reload()
   }
 
   if (!me) return null
@@ -153,15 +164,21 @@ export function DashboardAccess() {
 
             {accounts && accounts.length > 0 && (
               <ul className="divide-y divide-[var(--border)]">
-                {accounts.map((account) => (
+                {accounts.map((account) => {
+                  // Your own row: a slip here signs you out and hides this list,
+                  // so another owner (or the operator token) makes those changes.
+                  const self = account.id === me.id
+                  return (
                   <li key={account.id} className="flex flex-wrap items-center gap-3 py-2">
                     <span className={`flex-1 min-w-32 font-medium ${account.disabled ? 'text-muted-foreground line-through' : ''}`}>
                       {account.name}
+                      {self && <span className="ml-2 text-xs font-normal text-muted-foreground no-underline">you</span>}
                     </span>
                     <select
                       aria-label={`Role for ${account.name}`}
                       className={selectClass}
                       value={account.role}
+                      disabled={self}
                       onChange={(e) => patch(account, { role: e.target.value })}
                     >
                       <option value="admin">Admin</option>
@@ -171,18 +188,20 @@ export function DashboardAccess() {
                       <Switch
                         aria-label={`${account.name} can sign in`}
                         checked={!account.disabled}
+                        disabled={self}
                         onCheckedChange={(on) => patch(account, { disabled: !on })}
                       />
                       Can sign in
                     </label>
-                    <Button type="button" variant="outline" size="sm" onClick={() => patch(account, { resetCode: true })}>
+                    <Button type="button" variant="outline" size="sm" onClick={() => setRecoding(account)}>
                       New code
                     </Button>
-                    <Button type="button" variant="ghost" size="sm" onClick={() => setRemoving(account)}>
+                    <Button type="button" variant="ghost" size="sm" disabled={self} onClick={() => setRemoving(account)}>
                       Remove
                     </Button>
                   </li>
-                ))}
+                  )
+                })}
               </ul>
             )}
 
@@ -202,12 +221,20 @@ export function DashboardAccess() {
             </form>
 
             <p className="text-xs text-muted-foreground">
-              An admin can do everything except manage this list. Changing a role, switching sign-in off or making a new code signs that person out everywhere.
+              An admin can do everything except manage this list. Changing a role, switching sign-in off or making a new code signs that person out everywhere. Another owner changes your own role and access.
             </p>
           </>
         )}
       </div>
 
+      <ConfirmDialog
+        open={recoding !== null}
+        title={`Make a new code for ${recoding?.name ?? ''}?`}
+        description="Their old code stops working and they are signed out everywhere."
+        confirmLabel="Make new code"
+        onConfirm={() => { const account = recoding; setRecoding(null); if (account) patch(account, { resetCode: true }) }}
+        onCancel={() => setRecoding(null)}
+      />
       <ConfirmDialog
         open={removing !== null}
         title={`Remove ${removing?.name ?? ''}?`}

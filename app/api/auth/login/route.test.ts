@@ -46,6 +46,12 @@ describe('POST /api/auth/login', () => {
     expect(body.error).toBeDefined()
   })
 
+  it.each([[{}], [{ token: '' }], [{ token: 42 }], [{ token: null }]])('no usable token %j → 401, not an error', async (body) => {
+    const res = await POST(loginRequest(body))
+    expect(res.status).toBe(401)
+    expect(res.headers.get('set-cookie')).toBeNull()
+  })
+
   it('marks the cookie Secure when served over https (x-forwarded-proto)', async () => {
     const req = new Request('http://localhost:3000/api/auth/login', {
       method: 'POST',

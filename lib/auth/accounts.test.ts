@@ -6,6 +6,7 @@ import {
   AccountError,
   createAccount,
   findAccountByCode,
+  endSessions,
   findAccountForSession,
   listAccounts,
   removeAccount,
@@ -80,6 +81,7 @@ describe('accounts store', () => {
     ['   ', 400],
     ['x'.repeat(65), 400],
     ['bad\nname', 400],
+    ['lone\ud800surrogate', 400],
     ['admin', 400],
     ['Operator', 400],
     [42, 400],
@@ -174,6 +176,32 @@ describe('accounts store', () => {
       expect(statusOf(() => createAccount({ name: 'Rowan', role: 'owner', createdBy: 'operator' }))).toBe(500)
       expect(fs.readFileSync(file(), 'utf-8')).toBe(content)
     })
+  })
+
+  it('ending sessions moves the epoch on and leaves the code working', () => {
+    const { account, code } = createAccount({ name: 'Rowan', role: 'admin', createdBy: 'operator' })
+    expect(endSessions(account.id)).toBe(true)
+    expect(findAccountForSession(account.id)).toMatchObject({ epoch: 2, role: 'admin', disabled: false })
+    expect(findAccountByCode(code)?.id).toBe(account.id)
+    expect(endSessions('acct_nope')).toBe(false)
+  })
+
+  it('sees a change of the same size made within the same timestamp', () => {
+    // owner and admin are the same length, and so are epochs 1 and 2: the file
+    // keeps its size. Pin the mtime too, so nothing about the file's stat says
+    // it changed. A reader that trusts either would hand back the old role.
+    const { account } = createAccount({ name: 'Rowan', role: 'owner', createdBy: 'operator' })
+    const pinned = new Date('2026-01-01T00:00:00Z')
+    fs.utimesSync(file(), pinned, pinned)
+    const before = fs.statSync(file())
+    expect(findAccountForSession(account.id)).toMatchObject({ role: 'owner', epoch: 1 })
+
+    updateAccount(account.id, { role: 'admin' })
+    fs.utimesSync(file(), pinned, pinned)
+    const after = fs.statSync(file())
+    expect([after.size, after.mtimeMs]).toEqual([before.size, before.mtimeMs])
+
+    expect(findAccountForSession(account.id)).toMatchObject({ role: 'admin', epoch: 2 })
   })
 
   it('sees a change another writer made to the file', () => {

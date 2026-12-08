@@ -38,6 +38,11 @@ export async function POST(request: Request): Promise<NextResponse> {
     return NextResponse.json({ error: 'invalid body' }, { status: 400 })
   }
 
+  // Nothing to check. (An empty key is also one Web Crypto refuses to import.)
+  if (!provided) {
+    return NextResponse.json({ error: 'invalid token' }, { status: 401 })
+  }
+
   // HSM is http on the trusted plane; only mark Secure when actually served over
   // https, otherwise the browser drops the cookie and login silently fails.
   const isHttps =

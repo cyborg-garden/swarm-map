@@ -133,6 +133,11 @@ describe('account routes', () => {
     expect(listAccounts()).toEqual([body.account])
   })
 
+  it('POST refuses a name that is not valid text', async () => {
+    expect((await make('lone\ud800surrogate', 'admin')).res.status).toBe(400)
+    expect(listAccounts()).toEqual([])
+  })
+
   it('POST refuses a bad body, a bad role and a taken name', async () => {
     expect((await POST(request('POST', OWNER, 'text'))).status).toBe(400)
     expect((await make('Ash', 'viewer')).res.status).toBe(400)

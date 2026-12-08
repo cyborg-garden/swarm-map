@@ -89,28 +89,28 @@ function isAccount(value: unknown): value is Account {
   )
 }
 
-let cache: { file: string; mtimeMs: number; size: number; accounts: Account[] } | null = null
-
 /**
  * Every account on file. A missing file is no accounts. A file that is there
  * but cannot be read as accounts throws: the caller decides whether that means
  * "nobody may sign in" (the gate) or "do not overwrite it" (a write).
+ *
+ * Read from disk every time, with no cache. The gate and the route handlers
+ * are loaded as separate copies of this module, so a cache in one is not
+ * cleared by a write in the other, and any "has the file changed" test is a
+ * way for a revoked session to live on. The file is small.
  */
 function readAll(): Account[] {
   const file = accountsPath()
-  let stat: fs.Stats
+  let raw: string
   try {
-    stat = fs.statSync(file)
+    raw = fs.readFileSync(file, 'utf-8')
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
     throw new AccountError('accounts file cannot be read', 500)
   }
-  if (cache && cache.file === file && cache.mtimeMs === stat.mtimeMs && cache.size === stat.size) {
-    return cache.accounts
-  }
   let parsed: unknown
   try {
-    parsed = JSON.parse(fs.readFileSync(file, 'utf-8'))
+    parsed = JSON.parse(raw)
   } catch {
     throw new AccountError('accounts file is not valid JSON', 500)
   }
@@ -118,7 +118,6 @@ function readAll(): Account[] {
   if (!Array.isArray(list) || !list.every(isAccount)) {
     throw new AccountError('accounts file has an unexpected shape', 500)
   }
-  cache = { file, mtimeMs: stat.mtimeMs, size: stat.size, accounts: list }
   return list
 }
 
@@ -129,7 +128,6 @@ function writeAll(accounts: Account[]): void {
   const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
   fs.writeFileSync(tmp, JSON.stringify(body, null, 2), { encoding: 'utf-8', mode: 0o600 })
   fs.renameSync(tmp, file)
-  cache = null
 }
 
 function hashCode(code: string): string {
@@ -149,6 +147,8 @@ function cleanName(raw: unknown, others: Account[]): string {
   const name = raw.trim()
   if (!name) throw new AccountError('name is required', 400)
   if (name.length > MAX_NAME_LENGTH) throw new AccountError(`name is longer than ${MAX_NAME_LENGTH} characters`, 400)
+  // A lone surrogate cannot be written as a header value or as UTF-8.
+  if (!name.isWellFormed()) throw new AccountError('name is not valid text', 400)
   // Control characters would break the audit log's one-entry-per-line shape.
   if (/[\u0000-\u001f\u007f]/.test(name)) throw new AccountError('name has control characters', 400)
   const folded = name.toLowerCase()
@@ -268,6 +268,20 @@ export function updateAccount(id: string, patch: AccountPatch): { account: Publi
   next.epoch = current.epoch + 1
   writeAll(accounts.map((a) => (a.id === id ? next : a)))
   return { account: toPublic(next), code, changed }
+}
+
+/**
+ * End every open session of an account, on every device. Signing out calls
+ * this: the session is stateless, so the only way to make a copied cookie
+ * worthless is to move the account's epoch on. Returns false for no such
+ * account.
+ */
+export function endSessions(id: string): boolean {
+  const accounts = readAll()
+  const current = accounts.find((a) => a.id === id)
+  if (!current) return false
+  writeAll(accounts.map((a) => (a.id === id ? { ...a, epoch: a.epoch + 1 } : a)))
+  return true
 }
 
 /** Remove an account. Its sessions stop at once: there is no account to match. */
