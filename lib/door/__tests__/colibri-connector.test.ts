@@ -49,7 +49,7 @@ describe('Colibri rig: it has to prove it runs on the fake', () => {
     await expect(b.connector.connect({ token: `${fakeColibriToken('deadbeef')}-r1` })).rejects.toThrow('colibri: the room could not be reached')
     await expect(b.connector.connect({ token: 'a-grant-from-a-real-server' })).rejects.toThrow('colibri: the room could not be reached')
     expect(b.fake.calls).toEqual([])
-    expect(b.connector.status()).toEqual({ state: 'idle', holding: false })
+    expect(b.connector.status()).toMatchObject({ state: 'idle', holding: false })
   })
 })
 

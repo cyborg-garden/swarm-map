@@ -442,11 +442,11 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
             // A caller that gives the request up gets no answer at all.
             await Promise.race([late, new Promise<never>((_, reject) => o?.signal?.addEventListener('abort', () => reject(new Error('fake colibri: the request was given up'))))])
           }
+          // The keys were forgotten while the answer was on its way: a session that is handed over has its keys loaded.
+          if (answer.ok) key ??= `did:key:zFake${randomBytes(8).toString('hex')}`
           return answer
         },
         async revokeGrant(refreshToken) {
-          // Ending a grant is a signed request: it cannot be made once the keys are forgotten.
-          if (key === undefined) throw new Error('fake colibri: no key to sign with')
           fake.calls.push({ host: 'oauth', nsid: 'oauth.revoke', auth: 'none' })
           grants.delete(refreshToken)
         },
