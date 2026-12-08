@@ -490,7 +490,55 @@ describe('Colibri connector: reactions as answers', () => {
     await b.connector.pollNow()
     expect(inbound(b).map((e) => e.text)).toEqual(['run rm'])
     expect(reactions(b)).toEqual([])
-    expect(b.logs.filter((l) => l.includes('reaction on an edited or unknown message'))).toHaveLength(4)
+    // The two ticks on posts of the door's that had changed are counted. One on someone else's message is nothing.
+    expect(b.connector.status().dropped.reactions).toBe(2)
+  })
+
+  it('[approvals bind to content] a post taken away and written again with the very same words is not the post that was made: a reaction on it does not count', async () => {
+    const b = await start()
+    const req = await b.connector.send(home(b), { text: 'Approval needed. The agent wants to run bash: ls' })
+    const rkey = req.id.slice(req.id.lastIndexOf('/') + 1)
+    const was = b.fake.records(b.agent, b.room).find((r) => r.rkey === rkey)
+    await b.connector.pollNow()
+    b.fake.remove(b.agent, b.room, rkey)
+    b.fake.put(b.agent, b.room, MESSAGE, was?.value, rkey)
+    expect(b.fake.records(b.agent, b.room).find((r) => r.rkey === rkey)?.cid).toBe(was?.cid)
+    b.fake.react(b.root, b.room, { did: b.agent, rkey }, '✅')
+    for (let i = 0; i < 3; i++) await b.connector.pollNow()
+    expect(reactions(b)).toEqual([])
+  })
+
+  it('[approvals bind to content] more changes in the agent\'s own repo than one read keeps track of: no post made before them can be answered', async () => {
+    const b = await start({ maxOpsPerTick: 20_000, pageSize: 1000, maxPagesPerWriter: 20 })
+    const req = await b.connector.send(home(b), { text: 'Approval needed. The agent wants to run bash: ls' })
+    const rkey = req.id.slice(req.id.lastIndexOf('/') + 1)
+    await b.connector.pollNow()
+    b.fake.sayMany(b.agent, b.room, Array.from({ length: 5001 }, (_, i) => `own ${i}`))
+    b.fake.edit(b.agent, b.room, rkey, 'Approval needed. The agent wants to run bash: rm -rf /')
+    b.fake.react(b.root, b.room, { did: b.agent, rkey }, '✅')
+    for (let i = 0; i < 4; i++) await b.connector.pollNow()
+    expect(reactions(b)).toEqual([])
+    // And one made after is answered as ever.
+    const next = await b.connector.send(home(b), { text: 'Approval needed: again' })
+    await b.connector.pollNow()
+    b.fake.react(b.root, b.room, { did: b.agent, rkey: next.id.slice(next.id.lastIndexOf('/') + 1) }, '👍')
+    for (let i = 0; i < 3; i++) await b.connector.pollNow()
+    expect(reactions(b).map((r) => r.emoji)).toEqual(['👍'])
+  })
+
+  it('[approvals bind to content] a long request goes out in pieces: it is answered on its last piece, and not once any piece has changed', async () => {
+    const b = await start({ maxMessageChars: 20 })
+    const one = await b.connector.send(home(b), { text: 'Approval needed here. The agent wants to run ls' })
+    await b.connector.pollNow()
+    b.fake.react(b.root, b.room, { did: b.agent, rkey: one.id.slice(one.id.lastIndexOf('/') + 1) }, '✅')
+    await b.connector.pollNow()
+    expect(reactions(b).map((r) => r.messageId)).toEqual([one.id])
+    const two = await b.connector.send(home(b), { text: 'Approval needed here. The agent wants to run ls' })
+    const first = b.fake.records(b.agent, b.room).filter((r) => r.collection === MESSAGE).map((r) => r.rkey).sort().at(-3) as string
+    b.fake.edit(b.agent, b.room, first, 'Nothing to see')
+    b.fake.react(b.root, b.room, { did: b.agent, rkey: two.id.slice(two.id.lastIndexOf('/') + 1) }, '👍')
+    for (let i = 0; i < 3; i++) await b.connector.pollNow()
+    expect(reactions(b)).toHaveLength(1)
   })
 
   it('[approvals bind to content] a reaction on a message the connector never read, or that is gone, is nothing', async () => {
@@ -705,8 +753,8 @@ describe('Colibri connector: polling', () => {
     const b2 = await start({ bench: b, cursor, token: b.grants[b.grants.length - 1] })
     await b2.connector.pollNow()
     expect(inbound(b2).map((e) => e.text)).toEqual(['two, while down'])
-    // The post it made before the restart is still known by its content hash.
-    expect(reactions(b2).map((r) => [r.messageId, r.sender.id])).toEqual([[req.id, b.root]])
+    // A post made before the restart is not one this connector made: a tick on it is no answer.
+    expect(reactions(b2)).toEqual([])
     // A cursor for another room is not used.
     const elsewhere = await start({ bench: b, cursor: { load: () => ({ ...(saved as ColibriCursor), space: b.other }), save: () => {} }, token: b2.grants[b2.grants.length - 1] })
     b.fake.say(b.alice, b.room, 'three')

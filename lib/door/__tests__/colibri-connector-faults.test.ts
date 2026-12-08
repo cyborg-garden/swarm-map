@@ -93,24 +93,25 @@ describe('Colibri connector: one member server failing', () => {
     expect(texts(b)).toEqual(['warm-up', 'warm-up', 'not read yet'])
   })
 
-  it('[one bad host] a reaction on a message whose writer cannot be read waits, with its writer, until it can', async () => {
+  it('[one bad host] a reaction on someone else\'s message is nothing, and holds nobody up while that writer cannot be read', async () => {
     const b = await start()
     const m = b.fake.say(b.bob, b.room, 'run ls'); b.fake.say(b.root, b.room, 'warm-up')
     await b.connector.pollNow()
     b.events.length = 0
     b.fake.downHosts.add(b.bob)
-    // Bob changes his words; his server is down, so the connector cannot know. Root ticks the message meanwhile.
+    // Bob changes his words and his server is down. Root ticks the message and goes on talking.
     b.fake.edit(b.bob, b.room, m.rkey, 'run rm')
     b.fake.react(b.root, b.room, { did: b.bob, rkey: m.rkey }, '✅')
     b.fake.say(b.root, b.room, 'said with the tick')
     await b.connector.pollNow()
-    expect(b.events).toEqual([])
+    expect(texts(b)).toEqual(['said with the tick'])
+    for (let i = 0; i < 6; i++) { b.fake.say(b.root, b.room, `and on ${i}`); await b.connector.pollNow() }
+    expect(texts(b)).toHaveLength(7)
     b.fake.downHosts.clear()
-    await b.connector.pollNow()
-    // The edit is seen first, so the tick is on an edited message and is not passed on. Root's words arrive once.
+    for (let i = 0; i < 6; i++) await b.connector.pollNow()
     expect(reactions(b)).toEqual([])
     expect(notices(b).map((n) => n.what)).toEqual(['edit'])
-    expect(texts(b)).toEqual(['said with the tick'])
+    expect(b.connector.status().dropped.reactions).toBe(0)
   })
 })
 
@@ -357,9 +358,8 @@ describe('Colibri connector: time limits, pages and sizes', () => {
     expect(Date.now() - began).toBeLessThan(1000)
     expect(texts(b)).toEqual(['heard'])
     b.fake.silentHosts.clear()
-    // The read that got no answer has run into its time limit by now.
-    await sleep(80)
-    await b.connector.pollNow()
+    // Once the read that got no answer has run into its time limit, the writer is read again.
+    for (let i = 0; i < 40 && texts(b).length < 2; i++) { await sleep(50); await b.connector.pollNow() }
     expect(texts(b)).toEqual(['heard', 'into the void'])
   })
 
@@ -872,25 +872,36 @@ describe('Colibri connector: stopping, limits and what is held', () => {
     expect([await of(b.bob), await of(b.alice)]).toEqual([undefined, [STAFF_ROLE]])
   })
 
-  it('[approvals] a reaction read before the message it is on waits for the message, a few reads at most', async () => {
+  it('[approvals] a reaction on the door\'s post waits a few reads for the agent\'s own repo to be read, and is then let go of and counted', async () => {
     const bench = colibriBench()
     const inner = bench.fake.transport()
-    let inject: (() => void) | undefined
-    // Between the writer list and the read of root's repo, alice posts and root ticks it.
+    let down = false
+    // The agent's own repo cannot be read while `down` is set.
     const transport: ColibriTransport = { ...inner, xrpc: async (req) => {
-      if (req.nsid.endsWith('listRepoOps') && req.params?.repo === bench.root && inject) { const f = inject; inject = undefined; f() }
+      if (down && req.nsid.endsWith('listRepoOps') && req.params?.repo === bench.agent) throw new Error('down')
       return inner.xrpc(req)
     } }
     const b = await start({ bench, transport })
-    b.fake.say(b.root, b.room, 'root talks')
-    inject = () => { const m = b.fake.say(b.alice, b.room, 'please approve'); b.fake.react(b.root, b.room, { did: b.alice, rkey: m.rkey }, '✅') }
+    const first = await b.connector.send(home(b), { text: 'Approval needed: one' })
+    down = true
+    b.fake.react(b.root, b.room, { did: b.agent, rkey: rkeyOf(first.id) }, '✅')
+    b.fake.say(b.root, b.room, 'said with the tick')
     await b.connector.pollNow(); await b.connector.pollNow()
-    expect(b.events.map((e) => (e.kind === 'inbound' ? e.text : e.kind === 'reaction' ? e.emoji : e.kind))).toEqual(['root talks', 'please approve', '✅'])
-    // One on a message that never comes is let go of after a few reads, and said once.
-    b.fake.react(b.root, b.room, { did: b.alice, rkey: 'never-written' }, '✅')
+    // Nothing shows the post as it stands yet, so the tick is no answer. What root said is heard all the same.
+    expect([texts(b), reactions(b)]).toEqual([['said with the tick'], []])
+    down = false
+    await b.connector.pollNow()
+    expect(reactions(b).map((r) => [r.messageId, r.emoji])).toEqual([[first.id, '✅']])
+    // One that waits longer than a few reads is let go of, counted, and never passed on after.
+    const second = await b.connector.send(home(b), { text: 'Approval needed: two' })
+    down = true
+    b.fake.react(b.root, b.room, { did: b.agent, rkey: rkeyOf(second.id) }, '✅')
     for (let i = 0; i < 6; i++) await b.connector.pollNow()
+    down = false
+    for (let i = 0; i < 3; i++) await b.connector.pollNow()
     expect(reactions(b)).toHaveLength(1)
-    expect(b.logs.filter((l) => l === 'colibri: a reaction on an edited or unknown message was not passed on')).toHaveLength(1)
+    expect(b.connector.status().dropped.reactions).toBe(1)
+    expect(b.logs.filter((l) => l === 'colibri: a reaction that could not be shown to be on a post as it was made was not passed on')).toHaveLength(1)
   })
 
   it('[status] a connect that fails leaves the connector closed; one that stopped for good does not connect again', async () => {
@@ -1080,7 +1091,7 @@ describe('Colibri connector: grants, renewal and posts that may have gone out', 
     for (let s = 0; s <= 90; s += 10) { b.fake.say(late, b.room, `t+${s}s`); said.push(`t+${s}s`); await b.connector.pollNow(); b.fake.advance(10_000) }
     await b.connector.pollNow()
     expect(texts(b)).toEqual(said)
-    expect(b.connector.status().dropped).toEqual({ byFloor: 0, byCap: 0 })
+    expect(b.connector.status().dropped).toEqual({ byFloor: 0, byCap: 0, reactions: 0 })
   })
 
   it('[listed while written] whatever a server says of the time, a writer new to the list brings at most its newest few records, and what is left out is counted and logged', async () => {
@@ -1094,7 +1105,7 @@ describe('Colibri connector: grants, renewal and posts that may have gone out', 
     b.fake.setMember(b.room, late); b.fake.say(late, b.room, 'listed')
     for (let i = 0; i < 8; i++) await b.connector.pollNow()
     expect(texts(b)).toEqual(['staged 6', 'listed'])
-    expect(b.connector.status().dropped).toEqual({ byFloor: 0, byCap: 6 })
+    expect(b.connector.status().dropped).toEqual({ byFloor: 0, byCap: 6, reactions: 0 })
     expect(b.logs.filter((l) => l.includes('from a writer new to the list were not handed on')).length).toBeGreaterThan(0)
     // Once it has been read to its end it is a writer like any other.
     for (const t of ['a', 'b', 'c', 'd']) b.fake.say(late, b.room, t)
@@ -1111,7 +1122,7 @@ describe('Colibri connector: grants, renewal and posts that may have gone out', 
     b.fake.setMember(b.room, late); b.fake.say(late, b.room, 'listed')
     await b.connector.pollNow()
     expect(texts(b)).toEqual(['listed'])
-    expect(b.connector.status().dropped).toEqual({ byFloor: 3, byCap: 0 })
+    expect(b.connector.status().dropped).toEqual({ byFloor: 3, byCap: 0, reactions: 0 })
   })
 
   it('[limits] a commit that fills a page is read whole though others used up the cap, and never passed over for that', async () => {
@@ -1340,7 +1351,7 @@ describe('Colibri connector: checked reads and sign-ins', () => {
     for (let i = 0; i < 6; i++) await b.connector.pollNow()
     // The last full page is not known to be the last, so all eight were waiting when the cap was applied.
     expect(texts(b)).toEqual(['m6', 'm7', 'm8'])
-    expect(b.connector.status().dropped).toEqual({ byFloor: 0, byCap: 5 })
+    expect(b.connector.status().dropped).toEqual({ byFloor: 0, byCap: 5, reactions: 0 })
     expect(b.logs.some((l) => l.includes('more were waiting than are held'))).toBe(true)
   })
 
@@ -1440,7 +1451,7 @@ describe('Colibri connector: checked reads and sign-ins', () => {
     garbled = false
     await b.connector.pollNow()
     expect(texts(b)).toEqual(['said during the bad read'])
-    expect(b.connector.status().dropped).toEqual({ byFloor: 0, byCap: 0 })
+    expect(b.connector.status().dropped).toEqual({ byFloor: 0, byCap: 0, reactions: 0 })
   })
 
   it('[renewal] a pass or a credential answered with a yes that holds nothing is a failing server, not a refusal', async () => {
@@ -1862,7 +1873,7 @@ describe('Colibri connector: a repo read whole, and what can still be approved',
     b.fake.advance(6000)
     await b.connector.pollNow()
     // Part of the way: three pages are read, nothing is handed on, and the status names the writer.
-    expect(b.connector.status().resync).toEqual([{ writer: b.alice, pages: 3, tries: 0 }])
+    expect(b.connector.status().resync).toEqual([{ writer: b.alice, pages: 3, tries: 0, restarts: 0 }])
     expect(texts(b)).toHaveLength(before)
     await b.connector.pollNow()
     await b.connector.pollNow()
@@ -1961,6 +1972,69 @@ describe('Colibri connector: a repo read whole, and what can still be approved',
     b.fake.react(b.root, b.room, { did: b.alice, rkey: x.rkey }, '✅')
     for (let i = 0; i < 4; i++) await b.connector.pollNow()
     expect(reactions(b)).toEqual([])
+  })
+
+  it('[log started over] a repo that changes every time while it is read whole: status() counts the fresh starts, and after five it is said out loud, naming the writer', async () => {
+    const b = await start({ maxOpsPerTick: 300, pageSize: 100 })
+    for (let i = 0; i < 520; i++) b.fake.say(b.alice, b.room, `m${i}`)
+    for (let i = 0; i < 12; i++) await b.connector.pollNow()
+    b.fake.say(b.alice, b.room, 'after the move')
+    b.fake.clearLog(b.alice, b.room)
+    await b.connector.pollNow()
+    for (let i = 0; i < 7; i++) { b.fake.advance(6000); await b.connector.pollNow(); b.fake.say(b.alice, b.room, `still talking ${i}`) }
+    const mark = b.connector.status().resync?.[0]
+    expect(mark).toMatchObject({ writer: b.alice, tries: 0, why: 'its repo changed while it was being read, so the read started again' })
+    expect(mark?.restarts).toBeGreaterThanOrEqual(5)
+    const loud = `the repo of ${b.alice} keeps changing while it is read whole, so nothing new of it is heard`
+    expect(b.fatal).toEqual([loud])
+    expect(b.logs.filter((l) => l === `colibri: ${loud}`)).toHaveLength(1)
+    // It goes on all the same, and is heard once the repo stands still long enough.
+    expect(b.connector.status().state).toBe('live')
+    for (let i = 0; i < 4; i++) await b.connector.pollNow()
+    expect(texts(b).at(-1)).toBe('still talking 6')
+  })
+
+  it('[limits] what waits while long logs are read is held to a number of bytes, for one writer and for all together', async () => {
+    const big = 'x'.repeat(1000)
+    const one = await start({ pageSize: 2, maxOpsPerTick: 2, maxHeldBytes: 3500 })
+    one.fake.say(one.root, one.room, 'warm'); await one.connector.pollNow()
+    for (let i = 0; i < 8; i++) one.fake.say(one.alice, one.room, `${i} ${big}`)
+    for (let i = 0; i < 10; i++) await one.connector.pollNow()
+    // Three records of a thousand letters fit in 3500 bytes: the newest three are heard, five are counted.
+    expect(texts(one).slice(1).map((t) => t[0])).toEqual(['5', '6', '7'])
+    expect(one.connector.status().dropped.byCap).toBe(5)
+    const all = await start({ pageSize: 2, maxOpsPerTick: 4, maxHeldBytesTotal: 3500 })
+    all.fake.say(all.root, all.room, 'warm'); await all.connector.pollNow()
+    for (let i = 0; i < 8; i++) { all.fake.say(all.alice, all.room, `a${i} ${big}`); all.fake.say(all.bob, all.room, `b${i} ${big}`) }
+    for (let i = 0; i < 12; i++) await all.connector.pollNow()
+    expect(texts(all).length - 1).toBeLessThan(16)
+    expect(all.connector.status().dropped.byCap).toBe(16 - (texts(all).length - 1))
+    expect(all.connector.status().dropped.byCap).toBeGreaterThanOrEqual(8)
+  })
+
+  it('[limits] what waits while repos are read whole is held to the same number of bytes, for one writer and for all together', async () => {
+    const big = 'x'.repeat(1000)
+    const one = await start({ maxHeldBytes: 3500 })
+    one.fake.say(one.alice, one.room, 'warm'); await one.connector.pollNow()
+    for (let i = 0; i < 8; i++) one.fake.say(one.alice, one.room, `${i} ${big}`)
+    one.fake.clearLog(one.alice, one.room)
+    for (let i = 0; i < 4; i++) { await one.connector.pollNow(); one.fake.advance(6000) }
+    // The newest that fit in 3500 bytes are heard, and the rest are counted.
+    const kept = texts(one).slice(1).map((t) => t[0])
+    expect(kept).toEqual(['5', '6', '7'].slice(3 - kept.length))
+    expect([2, 3]).toContain(kept.length)
+    expect(one.connector.status().dropped.byCap).toBe(8 - kept.length)
+    // Two repos read whole a page at a time, side by side: together they hold no more than the total.
+    const all = await start({ pageSize: 2, maxOpsPerTick: 4, maxHeldBytesTotal: 3500 })
+    all.fake.say(all.alice, all.room, 'warm'); all.fake.say(all.bob, all.room, 'warm')
+    for (let i = 0; i < 3; i++) await all.connector.pollNow()
+    for (let i = 0; i < 8; i++) { all.fake.say(all.alice, all.room, `a${i} ${big}`); all.fake.say(all.bob, all.room, `b${i} ${big}`) }
+    all.fake.clearLog(all.alice, all.room); all.fake.clearLog(all.bob, all.room)
+    for (let i = 0; i < 14; i++) { await all.connector.pollNow(); all.fake.advance(6000) }
+    const heard = texts(all).filter((t) => t.length > 100).length
+    expect(heard).toBeGreaterThan(0)
+    expect(heard).toBeLessThanOrEqual(3)
+    expect(all.connector.status().dropped.byCap).toBe(16 - heard)
   })
 
   it('[approvals bind to content] a message first seen through a whole read cannot be approved: nothing shows what it said before', async () => {
