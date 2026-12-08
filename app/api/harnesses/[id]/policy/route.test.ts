@@ -35,6 +35,7 @@ vi.mock('@/lib/services', () => ({
 
 import { getCostMonth } from '@/lib/services/usage'
 import { services } from '@/lib/services'
+import { StoreCorruptError } from '@/lib/services/storage'
 
 function makeParams(id: string) {
   return { params: Promise.resolve({ id }) }
@@ -467,6 +468,28 @@ describe('Policy API — budget-check (GET)', () => {
     expect(res.status).toBe(200)
     expect(body.budget).toBeNull()
     expect(body.exceeded).toBe(false)
+  })
+
+  it('answers "no budget" when keys.json is damaged, so the agent keeps working', async () => {
+    mockedGetCostMonth.mockReturnValue(10)
+    mockedKeysList.mockImplementation(() => {
+      throw new StoreCorruptError('keys.json', '/data/keys.json', 'keys.json.corrupt-1')
+    })
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const req = new Request('http://localhost/api/harnesses/h_sentinel/policy?action=budget-check')
+    const res = await GET(req, makeParams('h_sentinel'))
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ budget: null, exceeded: false })
+  })
+
+  it('still fails when keys cannot be listed for another reason', async () => {
+    mockedKeysList.mockImplementation(() => {
+      throw new Error('boom')
+    })
+    const req = new Request('http://localhost/api/harnesses/h_sentinel/policy?action=budget-check')
+    await expect(GET(req, makeParams('h_sentinel'))).rejects.toThrow('boom')
   })
 
   it('returns budget:null when assigned keys have no budgetUsd', async () => {

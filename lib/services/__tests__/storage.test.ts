@@ -201,6 +201,21 @@ describe('Storage', () => {
       expect(storage.read('settings.json', {})).toEqual({ theme: 'dark' })
     })
 
+    it('follows a relative link from the real data directory when the directory is itself a link', () => {
+      // data -> vol/swarm, and vol/swarm/settings.json -> ../shared/settings.json (not made yet)
+      fs.mkdirSync(path.join(tmpDir, 'vol', 'swarm'), { recursive: true })
+      fs.mkdirSync(path.join(tmpDir, 'vol', 'shared'))
+      fs.symlinkSync(path.join('vol', 'swarm'), path.join(tmpDir, 'data'))
+      fs.symlinkSync(path.join('..', 'shared', 'settings.json'), path.join(tmpDir, 'vol', 'swarm', 'settings.json'))
+      const linked = new Storage(path.join(tmpDir, 'data'))
+
+      linked.write('settings.json', { theme: 'dark' })
+
+      expect(JSON.parse(fs.readFileSync(path.join(tmpDir, 'vol', 'shared', 'settings.json'), 'utf-8'))).toEqual({ theme: 'dark' })
+      expect(fs.existsSync(path.join(tmpDir, 'shared'))).toBe(false)
+      expect(linked.read('settings.json', {})).toEqual({ theme: 'dark' })
+    })
+
     // Root may write anything, so the two permission cases only mean something for another user.
     const asUser = process.getuid?.() === 0 ? it.skip : it
 

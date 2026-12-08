@@ -32,8 +32,10 @@ export class StoreCorruptError extends Error {
 export type ReadOptions = {
   /**
    * What a file that exists but does not parse yields. `throw` (the default)
-   * raises StoreCorruptError. `default` is for files that are rebuilt from
-   * elsewhere, such as a cache: the read warns and returns the default.
+   * raises StoreCorruptError. `default` warns once per file and returns the
+   * default. It is for a file that is rebuilt from elsewhere, such as a cache,
+   * and for a reader that only looks something up and never writes the file
+   * back, so it cannot replace the damaged content.
    */
   ifDamaged?: 'throw' | 'default'
 }
@@ -68,7 +70,10 @@ export class Storage {
       return JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text) as T
     } catch (err) {
       if (opts.ifDamaged === 'default') {
-        console.warn(`[storage] ${filename} is not valid JSON; using the default`)
+        if (!warnedDamaged.has(filePath)) {
+          warnedDamaged.add(filePath)
+          console.warn(`[storage] ${filename} is not valid JSON; using the default`)
+        }
         return defaultValue
       }
       throw new StoreCorruptError(filename, filePath, preserveDamaged(filePath, bytes), { cause: err })
@@ -94,8 +99,7 @@ export class Storage {
     // A rename needs only the directory, so it would replace a read-only file.
     if (exists) fs.accessSync(target, fs.constants.W_OK)
     try {
-      // A new file gets the mode a plain write gives it; an existing one keeps its own.
-      writeFileAtomic(target, json, { mode: 0o666 & ~process.umask() })
+      replaceAtomically(target, json)
     } catch (err) {
       if (!exists || !cannotReplaceByRename(err)) throw err
       if (!warnedInPlace.has(target)) {
@@ -129,6 +133,29 @@ export class Storage {
 /** Store files already reported as written in place, so each is reported once. */
 const warnedInPlace = new Set<string>()
 
+/** Damaged files already reported by a read that takes the default. */
+const warnedDamaged = new Set<string>()
+
+/**
+ * The atomic write. On Windows a rename fails for a moment while another
+ * program (a virus scanner, an indexer) holds the target open, so it is tried
+ * again after a short wait before the caller considers writing in place.
+ */
+function replaceAtomically(target: string, json: string): void {
+  // A new file gets the mode a plain write gives it; an existing one keeps its own.
+  const mode = 0o666 & ~process.umask()
+  const attempts = process.platform === 'win32' ? 4 : 1
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return writeFileAtomic(target, json, { mode })
+    } catch (err) {
+      const e = err as NodeJS.ErrnoException
+      if (attempt >= attempts || e?.syscall !== 'rename') throw err
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 * attempt)
+    }
+  }
+}
+
 /**
  * Whether an atomic write failed because the temporary file could not be made
  * beside the target or could not be renamed over it, as opposed to a failure
@@ -152,7 +179,12 @@ function realTarget(filePath: string, hops = 0): string {
   } catch {}
   try {
     const link = fs.readlinkSync(filePath)
-    if (hops < 16) return realTarget(path.resolve(path.dirname(filePath), link), hops + 1)
+    // A relative link is relative to the real directory, not to a symlinked path to it.
+    let dir = path.dirname(filePath)
+    try {
+      dir = fs.realpathSync(dir)
+    } catch {}
+    if (hops < 16) return realTarget(path.resolve(dir, link), hops + 1)
   } catch {}
   return filePath
 }

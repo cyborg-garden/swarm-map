@@ -134,7 +134,9 @@ export function requireHarnessToRemove(id: unknown): NextResponse | undefined {
  */
 export function doorAgentId(id: unknown): string | undefined {
   if (!isValidHarnessId(id)) return undefined
-  const rows = new Storage(DATA_DIR).read<Array<{ id?: string; runtime?: string | null }>>('harnesses.json', [])
+  // A lookup that writes nothing back: damaged rows read as none, so a route
+  // an agent calls still answers from the agent's own files.
+  const rows = new Storage(DATA_DIR).read<Array<{ id?: string; runtime?: string | null }>>('harnesses.json', [], { ifDamaged: 'default' })
   if (!Array.isArray(rows)) return undefined
   return isDoorRuntime(rows.find((r) => r?.id === id)?.runtime) ? id : undefined
 }
