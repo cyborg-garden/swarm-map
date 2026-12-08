@@ -244,6 +244,9 @@ export class ConfigService {
    */
   getSettings(): Settings {
     const stored = this.storage.read<Settings>(SETTINGS_FILE, DEFAULT_SETTINGS)
+    // A file holding anything but an object (a bare `null`) is returned as it
+    // is: readers already tolerate it and a save replaces it with an object.
+    if (!stored || typeof stored !== 'object') return stored
     if (!Object.keys(stored).some(key => RETIRED_SETTINGS_KEYS.has(key))) return stored
     return Object.fromEntries(
       Object.entries(stored).filter(([key]) => !RETIRED_SETTINGS_KEYS.has(key)),

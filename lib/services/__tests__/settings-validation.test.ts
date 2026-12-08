@@ -194,6 +194,20 @@ describe('ConfigService: a settings.json that still carries the retired local AP
     })
   })
 
+  it('a settings.json holding a bare null still reads, and a save replaces it', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-null-'))
+    try {
+      fs.writeFileSync(path.join(dir, 'settings.json'), 'null')
+      const storage = new Storage(dir)
+      const config = new ConfigService(storage)
+      expect(config.getSettings()).toBeNull()
+      config.updateSettings({ theme: 'light' })
+      expect(onDisk(storage)).toEqual({ theme: 'light' })
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('an unrelated save also writes the file without the retired keys', () => {
     withStored((config, storage) => {
       config.updateSettings({ theme: 'light' })
