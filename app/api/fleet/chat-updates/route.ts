@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
 import { applyChatUpdatesToHarness, isChatUpdateLevel, readHarnessChatUpdates, CHAT_UPDATE_LEVELS } from '@/lib/services/chat-updates'
+import { actorName } from '@/lib/auth/identity'
 
 // /api/fleet/chat-updates — the chat-updates level across every Hermes agent.
 //
@@ -40,7 +41,7 @@ export async function POST(request: Request) {
   // One agent failing never stops the rest; every agent lands in exactly one list.
   for (const id of hermesHarnessIds()) {
     try {
-      const r = applyChatUpdatesToHarness(id, body.level, { who: 'api:fleet' })
+      const r = applyChatUpdatesToHarness(id, body.level, { who: actorName(request) })
       if (!r.ok) failed.push({ id, error: r.error })
       else {
         ;(r.unchanged ? unchanged : updated).push(id)

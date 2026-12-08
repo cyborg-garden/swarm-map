@@ -89,7 +89,7 @@ describe('Settings API — PUT', () => {
     const res = await PUT(makeRequest(body), makeParams('h_test'))
     expect(res.status).toBe(200)
     expect(fs.writeFileSync).toHaveBeenCalled()
-    expect(services.harness.restart).toHaveBeenCalledWith('h_test', 'recreate')
+    expect(services.harness.restart).toHaveBeenCalledWith('h_test', 'recreate', { who: 'unknown' })
   })
 
   it('includes restarted:true in the response so the UI does not fire a second restart POST', async () => {
@@ -113,7 +113,7 @@ describe('Settings API — PUT', () => {
     // Restart must be called exactly once — the recreate in the PUT handler.
     // A second restart call from the UI would hit the lock and 409.
     expect(services.harness.restart).toHaveBeenCalledTimes(1)
-    expect(services.harness.restart).toHaveBeenCalledWith('h_test', 'recreate')
+    expect(services.harness.restart).toHaveBeenCalledWith('h_test', 'recreate', { who: 'unknown' })
   })
 
   // Capture the content written to the agent .env (the first writeFileSync arg is
@@ -207,7 +207,7 @@ describe('Settings API — PUT', () => {
 
     expect(expandTelegramAllowlist).toHaveBeenCalledWith('h_test', ['@operator'])
     expect(services.surfaceAdmins.syncFromAllowlist).toHaveBeenCalledWith(
-      'h_test', 'telegram', ['@operator', '424242'],
+      'h_test', 'telegram', ['@operator', '424242'], { who: 'unknown' },
     )
   })
 
@@ -930,7 +930,7 @@ describe('Settings API — optimistic concurrency (409) + no-op detection', () =
     const data = await res.json()
     expect(data.unchanged).toBe(false)
     expect(data.restarted).toBe(true)
-    expect(services.harness.restart).toHaveBeenCalledWith('h_test', 'recreate')
+    expect(services.harness.restart).toHaveBeenCalledWith('h_test', 'recreate', { who: 'unknown' })
   })
 
   it('observe-unmentioned is orthogonal to mention-gating (decoupled)', async () => {
@@ -1042,7 +1042,7 @@ describe('Settings API — restart arms beyond .env changes', () => {
     const envWrites = (fs.writeFileSync as unknown as { mock: { calls: unknown[][] } }).mock.calls
       .filter(c => typeof c[0] === 'string' && (c[0] as string).endsWith('.env'))
     expect(envWrites).toHaveLength(0)
-    expect(services.harness.restart).toHaveBeenCalledWith('h_test', 'recreate')
+    expect(services.harness.restart).toHaveBeenCalledWith('h_test', 'recreate', { who: 'unknown' })
   })
 
   it('REFUSES (409, nothing written) a resources change on a deploy-born compose (#204 PR2)', async () => {

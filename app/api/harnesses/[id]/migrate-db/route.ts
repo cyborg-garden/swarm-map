@@ -29,6 +29,7 @@ import { agentDataDirForName } from '@/lib/services/harness'
 import { addStateMigrationToCompose, stateVolumeName } from '@/lib/services/harness-compose'
 import { isStateDbMigrated } from '@/lib/services/db-path'
 import { requireHarness } from '@/lib/harness-ref'
+import { actorName } from '@/lib/auth/identity'
 
 type Step = { step: string; ok: boolean; detail?: string }
 
@@ -59,7 +60,7 @@ function inspectInit(container: string): { status: string; exitCode: number } | 
 }
 
 export async function POST(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params
@@ -123,7 +124,7 @@ export async function POST(
 
   // --- 3. stop the writer ----------------------------------------------------
   try {
-    services.harness.stop(id)
+    services.harness.stop(id, { who: actorName(request) })
     steps.push({ step: 'stop-agent', ok: true })
   } catch (err) {
     steps.push({ step: 'stop-agent', ok: false, detail: err instanceof Error ? err.message : String(err) })
@@ -136,7 +137,7 @@ export async function POST(
     steps.push({ step: 'write-compose', ok: true })
   }
   try {
-    services.harness.restart(id, 'recreate')
+    services.harness.restart(id, 'recreate', { who: actorName(request) })
     steps.push({ step: 'recreate', ok: true })
   } catch (err) {
     steps.push({ step: 'recreate', ok: false, detail: err instanceof Error ? err.message : String(err) })

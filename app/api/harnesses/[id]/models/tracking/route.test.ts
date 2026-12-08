@@ -32,11 +32,15 @@ vi.mock('@/lib/services/harness', async (importOriginal) => {
 })
 
 import { PUT } from './route'
+import { applyIdentityHeaders } from '@/lib/auth/identity'
 
-const put = (id: string, body: unknown) =>
-  PUT(new Request(`http://localhost/api/harnesses/${id}/models/tracking`, { method: 'PUT', body: JSON.stringify(body) }), {
+const put = (id: string, body: unknown) => {
+  const headers = new Headers()
+  applyIdentityHeaders(headers, { id: 'acct_bbbbbbbbbbbb', name: 'Rowan', role: 'admin', kind: 'account' } as const)
+  return PUT(new Request(`http://localhost/api/harnesses/${id}/models/tracking`, { method: 'PUT', headers, body: JSON.stringify(body) }), {
     params: Promise.resolve({ id }),
   })
+}
 
 describe('PUT /api/harnesses/[id]/models/tracking', () => {
   beforeEach(() => {
@@ -61,7 +65,7 @@ describe('PUT /api/harnesses/[id]/models/tracking', () => {
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ modelTracking: { 'openrouter/z-ai/glm-5.2': true } })
     expect(updateConfig).toHaveBeenCalledWith('h_test', { modelTracking: { 'openrouter/z-ai/glm-5.2': true } })
-    expect(auditAppend).toHaveBeenCalledWith(expect.objectContaining({ who: 'api', what: 'models:tracking', target: 'test' }))
+    expect(auditAppend).toHaveBeenCalledWith(expect.objectContaining({ who: 'Rowan', what: 'models:tracking', target: 'test' }))
   })
 
   it('refuses tracking an ollama entry', async () => {

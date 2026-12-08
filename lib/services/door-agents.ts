@@ -31,7 +31,7 @@ import { SEARCH_KEY_FILE_ENV } from '@/lib/lab/pi-discord/secrets'
 import { harnessFacts, isLauncherHarness, LAUNCHER_HARNESSES } from '@/lib/lab/pi-discord/harnesses'
 import { doorAgentName, doorNameClash, doorNameTaken } from '@/lib/door-agent-name'
 import type { Harness } from '@/lib/types'
-import type { AuditService } from './audit'
+import { SYSTEM_ACTOR, type ActorOpts, type AuditService } from './audit'
 import type { DoorLauncher, SupervisedApp } from './door-launcher'
 import { tailLogFile } from './harness'
 import {
@@ -199,7 +199,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
   // --- create and remove ----------------------------------------------------
 
   /** Make a draft door agent from a name. Nothing is started. */
-  create(rawName: unknown, runtime: unknown = 'pi', rawDescription: unknown = ''): DoorRulesRecord {
+  create(rawName: unknown, runtime: unknown = 'pi', rawDescription: unknown = '', opts: ActorOpts = {}): DoorRulesRecord {
     // Only a harness the launcher has a cell for.
     if (!isDoorRuntime(runtime) || !isLauncherHarness(runtime)) {
       throw new DoorError(400, `Swarm Map cannot start a "${String(runtime)}" agent behind a door. Only: ${LAUNCHER_HARNESSES.join(', ')}`)
@@ -218,19 +218,19 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     const record = draftRecord(id, name, runtime, this.now(), description)
     this.writeRecord(record)
     this.storage.write(HARNESSES_FILE, [...stored, { id, name, runtime }])
-    this.audit.append({ who: 'admin', what: 'door:create', target: name, meta: { runtime } })
+    this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'door:create', target: name, meta: { runtime } })
     return record
   }
 
   /** Stop the door, then forget the record, its folder and the fleet row. The secret files are not touched. */
-  async remove(id: string): Promise<{ removed: true }> {
+  async remove(id: string, opts: ActorOpts = {}): Promise<{ removed: true }> {
     const row = this.doorRow(id)
     return this.exclusive(id, async () => {
       const record = this.readRecord(id)
       if (record && rulesProblems(record).length === 0) await this.stopDoor(record)
       fs.rmSync(doorAgentPaths(this.dataDir, id).dir, { recursive: true, force: true })
       this.storage.write(HARNESSES_FILE, this.storage.read<Row[]>(HARNESSES_FILE, []).filter((r) => r?.id !== id))
-      this.audit.append({ who: 'admin', what: 'door:remove', target: record?.name ?? row.name ?? id })
+      this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'door:remove', target: record?.name ?? row.name ?? id })
       return { removed: true as const }
     })
   }
@@ -389,7 +389,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
   }
 
   /** Replace one room's notes with what was written on the page. Checked as the door checks a note: size, and no secret. */
-  saveMemory(id: string, input: { room: unknown; files: unknown }): DoorMemoryView {
+  saveMemory(id: string, input: { room: unknown; files: unknown }, opts: ActorOpts = {}): DoorMemoryView {
     const record = this.record(id)
     const store = this.notesStore(id)
     const known = store.rooms().map((r) => r.key)
@@ -398,12 +398,12 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     if (files === null || typeof files !== 'object' || Array.isArray(files)) throw new DoorError(422, 'Not saved. The notes were refused', ['files: must be an object'])
     const problems = store.replace(input.room, files as Partial<Record<MemoryFile, string>>)
     if (problems.length > 0) throw new DoorError(422, 'Not saved. The notes were refused', problems)
-    this.audit.append({ who: 'admin', what: 'door:memory-edit', target: record.name })
+    this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'door:memory-edit', target: record.name })
     return this.memory(id)
   }
 
   /** Remove one room's notes, or all of them. A running door reads its notes for every turn, so this counts at once. */
-  wipeMemory(id: string, room?: unknown): DoorMemoryView {
+  wipeMemory(id: string, room?: unknown, opts: ActorOpts = {}): DoorMemoryView {
     const record = this.record(id)
     const store = this.notesStore(id)
     if (room !== undefined) {
@@ -412,7 +412,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     } else {
       store.wipe()
     }
-    this.audit.append({ who: 'admin', what: 'door:memory-wipe', target: record.name, meta: { scope: room === undefined ? 'all' : 'room' } })
+    this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'door:memory-wipe', target: record.name, meta: { scope: room === undefined ? 'all' : 'room' } })
     return this.memory(id)
   }
 
@@ -420,20 +420,20 @@ export class DoorAgentService implements DoorRuntimeAdapter {
    * Remove a kept scratch folder. Only while the agent is stopped: a running agent's folder is kept
    * again when it stops, so a wipe then would not be a wipe.
    */
-  wipeScratch(id: string): DoorMemoryView {
+  wipeScratch(id: string, opts: ActorOpts = {}): DoorMemoryView {
     const record = this.record(id)
     if (this.statusOf(id, record).state === 'running') throw new DoorError(409, 'Stop the agent first. Its scratch folder is kept again when it stops, so wiping it now would not empty it')
     fs.rmSync(doorAgentPaths(this.dataDir, id).keptScratch, { force: true })
     fs.rmSync(doorAgentPaths(this.dataDir, id).keptScratchRules, { force: true })
-    this.audit.append({ who: 'admin', what: 'door:scratch-wipe', target: record.name })
+    this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'door:scratch-wipe', target: record.name })
     return this.memory(id)
   }
 
   /** What the Memory tab's wipe buttons ask for: one room's notes, every room's, or the kept scratch folder. */
-  wipe(id: string, what: { room: string | null; all: string | null }): DoorMemoryView {
-    if (what.room !== null) return this.wipeMemory(id, what.room)
-    if (what.all === 'notes') return this.wipeMemory(id)
-    if (what.all === 'scratch') return this.wipeScratch(id)
+  wipe(id: string, what: { room: string | null; all: string | null }, opts: ActorOpts = {}): DoorMemoryView {
+    if (what.room !== null) return this.wipeMemory(id, what.room, opts)
+    if (what.all === 'notes') return this.wipeMemory(id, undefined, opts)
+    if (what.all === 'scratch') return this.wipeScratch(id, opts)
     this.record(id)
     throw new DoorError(400, 'Say what to wipe: ?room=<key>, ?all=notes or ?all=scratch')
   }
@@ -466,7 +466,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
    * has an app for this agent, running or stopped, it is asked to start it: a door the page started
    * beside it would be a second door, and one the supervisor does not watch.
    */
-  async start(id: string): Promise<DoorStarted> {
+  async start(id: string, opts: ActorOpts = {}): Promise<DoorStarted> {
     const record = this.record(id)
     return this.exclusive(id, async () => {
       const problems = rulesProblems(record)
@@ -479,18 +479,18 @@ export class DoorAgentService implements DoorRuntimeAdapter {
       const app = this.supervisedApp(record, undefined, 'Not started')
       await this.dryRunOrRefuse(record, p.config, 'Not started')
       const started = await this.bringUp(record, app)
-      this.audit.append({ who: 'admin', what: 'door:start', target: record.name, meta: { by: started.by } })
+      this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'door:start', target: record.name, meta: { by: started.by } })
       return started
     })
   }
 
-  async stop(id: string): Promise<void> {
+  async stop(id: string, opts: ActorOpts = {}): Promise<void> {
     const record = this.record(id)
     return this.exclusive(id, async () => {
       // A draft has never been started: its rules are not ones the launcher will read.
       if (rulesProblems(record).length > 0) return
       await this.stopDoor(record)
-      this.audit.append({ who: 'admin', what: 'door:stop', target: record.name })
+      this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'door:stop', target: record.name })
     })
   }
 
@@ -502,7 +502,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
    * stopped keeps its old rules, so nothing is stored: the record never says
    * something else than the door that is running.
    */
-  async saveRules(id: string, input: { rules: unknown; secrets: unknown; version: unknown }): Promise<{ record: DoorRulesRecord; applied: 'stored' } | ({ record: DoorRulesRecord; applied: 'restarted' } & DoorStarted)> {
+  async saveRules(id: string, input: { rules: unknown; secrets: unknown; version: unknown }, opts: ActorOpts = {}): Promise<{ record: DoorRulesRecord; applied: 'stored' } | ({ record: DoorRulesRecord; applied: 'restarted' } & DoorStarted)> {
     const current = this.record(id)
     return this.exclusive(id, async () => {
       const checked = checkRecordInput(current, input)
@@ -535,7 +535,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
       }
       this.writeRecord(next)
       this.render(next)
-      this.audit.append({ who: 'admin', what: 'door:rules', target: next.name, meta: { version: next.version, policy: policyFor(next.rules).hash.slice(0, 12) } })
+      this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'door:rules', target: next.name, meta: { version: next.version, policy: policyFor(next.rules).hash.slice(0, 12) } })
       if (!running) return { record: next, applied: 'stored' as const }
       let started: DoorStarted
       try {

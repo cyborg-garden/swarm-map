@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
 import { requireHarness } from '@/lib/harness-ref'
+import { actorName } from '@/lib/auth/identity'
 
 // POST /api/harnesses/:id/usecase/reapply
 // Body: { templateId: string }
@@ -21,7 +22,7 @@ export async function POST(
     return NextResponse.json({ error: 'templateId is required' }, { status: 400 })
   }
   try {
-    const result = await services.harness.reapplyUseCaseTemplate(id, templateId)
+    const result = await services.harness.reapplyUseCaseTemplate(id, templateId, { who: actorName(request) })
     return NextResponse.json(result)
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'usecase reapply failed'

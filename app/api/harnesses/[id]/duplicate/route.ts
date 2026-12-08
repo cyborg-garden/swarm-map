@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
 import { toHarnessSlug } from '@/lib/services/harness'
 import { requireHarness } from '@/lib/harness-ref'
+import { actorName } from '@/lib/auth/identity'
 
 export async function POST(
   request: Request,
@@ -42,7 +43,7 @@ export async function POST(
     )
   }
 
-  const result = await services.harness.duplicateOverlay(id, newName.trim())
+  const result = await services.harness.duplicateOverlay(id, newName.trim(), { who: actorName(request) })
   if (!result) {
     return NextResponse.json({ error: 'Source harness not found' }, { status: 404 })
   }

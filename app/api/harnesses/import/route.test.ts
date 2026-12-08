@@ -46,6 +46,6 @@ describe('POST /api/harnesses/import', () => {
   it('imports under a free name', async () => {
     const res = await post({ dataDir: '/some/dir', name: 'new' })
     expect(res.status).toBe(201)
-    expect(h.importFromDir).toHaveBeenCalledWith('/some/dir', 'new', expect.anything())
+    expect(h.importFromDir).toHaveBeenCalledWith('/some/dir', 'new', expect.anything(), { who: 'unknown' })
   })
 })

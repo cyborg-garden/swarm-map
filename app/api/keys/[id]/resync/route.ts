@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
+import { actorName } from '@/lib/auth/identity'
 import { invalidHarnessId } from '@/lib/harness-ref'
 
 // Rewrite an assigned key into its agents' .env, then recreate only the agents
@@ -12,6 +13,7 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params
+  const who = actorName(request)
   let body: unknown = {}
   try { body = await request.json() } catch { /* empty body = all assigned */ }
 
@@ -28,13 +30,13 @@ export async function POST(
     harnesses = h
   }
 
-  const result = services.keys.resync(id, harnesses)
+  const result = services.keys.resync(id, harnesses, { who })
   if (!result) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
   const recreated: string[] = []
   const recreateFailed: string[] = []
   for (const h of result.changed) {
-    try { services.harness.restart(h, 'recreate'); recreated.push(h) } catch { recreateFailed.push(h) }
+    try { services.harness.restart(h, 'recreate', { who }); recreated.push(h) } catch { recreateFailed.push(h) }
   }
   return NextResponse.json({ ...result, recreated, recreateFailed })
 }

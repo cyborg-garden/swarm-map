@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
 import { requireHarness } from '@/lib/harness-ref'
+import { actorName } from '@/lib/auth/identity'
 
 // POST /api/harnesses/:id/artifacts/sync — adopt / update the base package.
 // Body (optional):
@@ -29,6 +30,7 @@ export async function POST(
       packs: body?.packs,
       keys: body?.assignKeys === false ? undefined : services.keys,
       includeVision: body?.includeVision === true,
+      who: actorName(request),
     })
     return NextResponse.json(result)
   } catch (err) {

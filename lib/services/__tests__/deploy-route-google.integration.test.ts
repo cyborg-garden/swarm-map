@@ -373,7 +373,7 @@ describe('POST /api/setup/deploy — Google MCP wiring', () => {
     await deploy({ ...BASE, name: 'gstore' })
     const cfg = fs.readFileSync(path.join(agentDir('gstore'), 'config.yaml'), 'utf-8')
     expect(cfg).toMatch(/^  search_backend: brave-free$/m)
-    expect(h.setAssignment).toHaveBeenCalledWith('k_brave', ['h_other', 'h_gstore'])
+    expect(h.setAssignment).toHaveBeenCalledWith('k_brave', ['h_other', 'h_gstore'], { who: 'unknown' })
     h.list.mockReturnValue([])
   })
 })

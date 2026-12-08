@@ -51,6 +51,7 @@ import type { Harness, ModelAutoUpdateSettings, RestartMode } from '@/lib/types'
 import { findSuccessor, normalizeModelId, priceRatio, type SuccessorKind, type LiveModelPricing } from '@/lib/model-versions'
 import { readCascade, cascadeChain, guessDataDir, type CascadePrimary } from './harness'
 import { applyCascadeToHarness, type CascadeWriteInput, type CascadeWriteResult } from './cascade-writer'
+import { SYSTEM_ACTOR } from './audit'
 import { isRestarting as trackerIsRestarting } from './restart-tracker'
 import { isLiveProvider, type LiveModelList, type LiveProvider } from './model-freshness'
 
@@ -113,7 +114,7 @@ export type SchedulerDeps = {
     list(): Harness[]
     get(id: string): Harness | undefined
     updateConfig(id: string, partial: Partial<Harness>): unknown
-    restart(id: string, mode: RestartMode): void
+    restart(id: string, mode: RestartMode, opts?: { who?: string }): void
   }
   freshness: { fetchLiveModels(provider: LiveProvider): Promise<LiveModelList | null>; isRetired(id: string, live: LiveModelList | null, today?: string): boolean }
   config: { getModelAutoUpdate(): ModelAutoUpdateSettings }
@@ -299,7 +300,7 @@ const NO_PRIMARY = 'no-primary-in-file'
 function performSubstitutions(
   h: Harness,
   subs: Substitution[],
-  who: 'api' | 'scheduler',
+  who: string,
   deps: SchedulerDeps,
 ): { ok: true } | { ok: false; status: number; error: string } {
   const dataDir = deps.dataDirFor(h)
@@ -369,7 +370,7 @@ function performSubstitutions(
 
   let restartError: string | undefined
   try {
-    deps.harness.restart(h.id, 'quick')
+    deps.harness.restart(h.id, 'quick', { who })
   } catch (err) {
     restartError = err instanceof Error ? err.message : String(err)
   }
@@ -394,7 +395,7 @@ function eligibleHarnesses(deps: SchedulerDeps): Harness[] {
  */
 export async function checkModelUpdates(
   depsIn?: SchedulerDeps,
-  opts: { apply?: boolean } = {},
+  opts: { apply?: boolean; who?: string } = {},
 ): Promise<ModelUpdateReport> {
   const deps = depsIn ?? (await defaultDeps())
   const settings = deps.config.getModelAutoUpdate()
@@ -476,7 +477,7 @@ export async function checkModelUpdates(
         subCandidates.push(c)
       }
       if (subs.length > 0) {
-        const done = performSubstitutions(h, subs, 'scheduler', deps)
+        const done = performSubstitutions(h, subs, opts.who ?? 'scheduler', deps)
         for (const c of subCandidates) {
           if (done.ok) c.entry.applied = true
           else c.entry.blocked = blockedReason(done.error)
@@ -531,7 +532,7 @@ export type ApplyResult = { ok: true; harnessId: string; from: string; to: strin
  * the provider no longer serves.
  */
 export async function applyModelUpdate(
-  input: { harnessId: string; from: string; to: string; provider?: string },
+  input: { harnessId: string; from: string; to: string; provider?: string; who?: string },
   depsIn?: SchedulerDeps,
 ): Promise<ApplyResult> {
   const deps = depsIn ?? (await defaultDeps())
@@ -559,7 +560,7 @@ export async function applyModelUpdate(
     successorInCascade: successorInCascade(chain, c.entry),
   })
   if (reason) return { ok: false, status: reason === 'restart-in-flight' ? 409 : 400, error: `Blocked: ${reason}` }
-  const done = performSubstitutions(h, [{ from: fp.model, to: input.to, provider: fp.provider, priceRatio: c.entry.priceRatio }], 'api', deps)
+  const done = performSubstitutions(h, [{ from: fp.model, to: input.to, provider: fp.provider, priceRatio: c.entry.priceRatio }], input.who ?? SYSTEM_ACTOR, deps)
   if (!done.ok) return { ok: false, status: done.status, error: done.status === 409 ? `Blocked: ${done.error}` : done.error }
   markReportApplied(deps.storage, h.id, fp.provider, fp.model)
   return { ok: true, harnessId: h.id, from: fp.model, to: input.to, priceRatio: c.entry.priceRatio }

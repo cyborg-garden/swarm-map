@@ -22,6 +22,7 @@ import {
 import { adapterForRuntime } from '@/lib/services/harness'
 import { resolveUseStateVolume } from '@/lib/services/state-volume'
 import { isDeployBornCompose, validateExtraMounts, validateExtraEnv, validateExtraAptPackages } from '@/lib/services/harness-compose'
+import { actorName } from '@/lib/auth/identity'
 import {
   applySharedVpnToCompose,
   assertVpnGroup,
@@ -1145,7 +1146,7 @@ export async function PUT(
   // (raw @handles) are dropped by the sync's validation, never stored.
   if (telegramAllowlist !== undefined) {
     try {
-      services.surfaceAdmins.syncFromAllowlist(id, 'telegram', telegramAllowlist)
+      services.surfaceAdmins.syncFromAllowlist(id, 'telegram', telegramAllowlist, { who: actorName(request) })
     } catch {}
   }
 
@@ -1272,7 +1273,7 @@ export async function PUT(
   // runs.)
   let restarted = false
   if (!envUnchanged || vpnChanged || resourcesChanged || sharedVpnChanged) {
-    try { services.harness.restart(id, 'recreate'); restarted = true } catch {}
+    try { services.harness.restart(id, 'recreate', { who: actorName(request) }); restarted = true } catch {}
   }
   // A group change that was written but not applied leaves the RUNNING agent
   // in its old namespace (a trust-boundary mismatch) while the file and GET

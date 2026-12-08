@@ -358,7 +358,7 @@ describe('Policy API — group-deregister (POST)', () => {
     })
     const res = await POST(req, makeParams('h_sentinel'))
     expect(res.status).toBe(200)
-    expect(services.harness.restart).toHaveBeenCalledWith('h_sentinel', 'recreate')
+    expect(services.harness.restart).toHaveBeenCalledWith('h_sentinel', 'recreate', { who: 'unknown' })
   })
 
   it('does NOT recreate when registering an already-present group (loop-safe)', async () => {
@@ -384,7 +384,7 @@ describe('Policy API — group-deregister (POST)', () => {
     })
     const res = await POST(req, makeParams('h_sentinel'))
     expect(res.status).toBe(200)
-    expect(services.harness.restart).toHaveBeenCalledWith('h_sentinel', 'recreate')
+    expect(services.harness.restart).toHaveBeenCalledWith('h_sentinel', 'recreate', { who: 'unknown' })
   })
 
   it('returns 404 when agent .env not found', async () => {

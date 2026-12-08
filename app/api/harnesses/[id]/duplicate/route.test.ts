@@ -81,7 +81,7 @@ describe('Duplicate API — POST /api/harnesses/:id/duplicate', () => {
   it('duplicates and returns 201 when there is no collision', async () => {
     const res = await POST(makeRequest('fresh-name'), makeParams('h_src'))
     expect(res.status).toBe(201)
-    expect(h.duplicateOverlay).toHaveBeenCalledWith('h_src', 'fresh-name')
+    expect(h.duplicateOverlay).toHaveBeenCalledWith('h_src', 'fresh-name', { who: 'unknown' })
   })
 
   it('returns 404 when the source harness is missing, without calling the service', async () => {

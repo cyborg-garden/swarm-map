@@ -80,7 +80,7 @@ describe('surface connect — applies env by recreating the container', () => {
     // The env was written...
     expect(writeSpy).toHaveBeenCalled()
     // ...and the container recreated so the env takes effect (no rebuild needed).
-    expect(restartMock).toHaveBeenCalledWith('h_sentinel', 'recreate')
+    expect(restartMock).toHaveBeenCalledWith('h_sentinel', 'recreate', { who: 'unknown' })
   })
 
   it('writes both the phone and its resolved UUID into SIGNAL_ALLOWED_USERS', async () => {
@@ -141,7 +141,7 @@ describe('surface connect — applies env by recreating the container', () => {
     ])
 
     // Policy-plane overlay kept converged with the allowlist just written.
-    expect(syncFromAllowlistMock).toHaveBeenCalledWith('h_sentinel', 'telegram', ['123456789', '424242'])
+    expect(syncFromAllowlistMock).toHaveBeenCalledWith('h_sentinel', 'telegram', ['123456789', '424242'], { who: 'unknown' })
   })
 
   it('returns 400 (and writes nothing) when a telegram @handle fails to resolve', async () => {

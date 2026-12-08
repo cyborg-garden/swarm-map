@@ -55,7 +55,7 @@ const CODE_PREFIX = 'smc_'
 const MAX_NAME_LENGTH = 64
 
 /** Names the audit log already uses for someone who is not an account. */
-const RESERVED_NAMES = new Set(['admin', 'operator', 'system', 'agent', 'api', 'scheduler', 'test'])
+const RESERVED_NAMES = new Set(['admin', 'operator', 'system', 'agent', 'api', 'scheduler', 'unknown', 'test'])
 
 export class AccountError extends Error {
   constructor(message: string, readonly status: 400 | 404 | 409 | 500) {

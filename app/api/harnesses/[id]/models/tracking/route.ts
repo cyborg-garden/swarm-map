@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
 import { readCascade, cascadeChain, guessDataDir } from '@/lib/services/harness'
 import { requireHarness } from '@/lib/harness-ref'
+import { actorName } from '@/lib/auth/identity'
 
 // PUT /api/harnesses/[id]/models/tracking
 //   { "provider/model": true | false, ... }
@@ -72,6 +73,6 @@ export async function PUT(
     else delete next[key]
   }
   services.harness.updateConfig(id, { modelTracking: next })
-  services.audit.append({ who: 'api', what: 'models:tracking', target: harness.name, meta: { harness: id, patch } })
+  services.audit.append({ who: actorName(request), what: 'models:tracking', target: harness.name, meta: { harness: id, patch } })
   return NextResponse.json({ modelTracking: next })
 }

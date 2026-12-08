@@ -5,6 +5,7 @@ import { readModelConfig, readModelProvider, readFallbackProviders, readCascade,
 // through it — validate → render → splice → write → overlay.
 import { applyCascadeToHarness, type CascadeWriteInput } from '@/lib/services/cascade-writer'
 import { requireHarness } from '@/lib/harness-ref'
+import { actorName } from '@/lib/auth/identity'
 
 function dataDirFor(harness: { name: string; serviceName?: string }): string {
   const containerName = harness.serviceName
@@ -148,7 +149,7 @@ export async function PUT(
       )
     }
     const expected = Array.isArray(body.expected_chain) ? whitelist(body.expected_chain) : undefined
-    const result = applyCascadeToHarness(id, whitelist(body.chain), { who: 'api', expected })
+    const result = applyCascadeToHarness(id, whitelist(body.chain), { who: actorName(request), expected })
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: result.status })
     }
@@ -174,7 +175,7 @@ export async function PUT(
     const primary = onDisk.primary
     const rows = whitelist(body.fallback_providers)
     const fallbacks = rows.filter((r) => !sameCascadeRow(r, primary))
-    const result = applyCascadeToHarness(id, [{ provider: primary.provider, model: primary.model, ...(primary.base_url ? { base_url: primary.base_url } : {}) }, ...fallbacks], { who: 'api' })
+    const result = applyCascadeToHarness(id, [{ provider: primary.provider, model: primary.model, ...(primary.base_url ? { base_url: primary.base_url } : {}) }, ...fallbacks], { who: actorName(request) })
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: result.status })
     }
@@ -220,7 +221,7 @@ export async function PUT(
     mode = 'keep'
   }
 
-  const result = applyCascadeToHarness(id, entries, { who: 'api', fallbackProviders: mode })
+  const result = applyCascadeToHarness(id, entries, { who: actorName(request), fallbackProviders: mode })
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: result.status })
   }

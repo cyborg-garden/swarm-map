@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
 import { doorErrorResponse, requireDoorAgent } from '@/lib/harness-ref'
+import { actorName } from '@/lib/auth/identity'
 
 /**
  * The door's notes for a door agent, room by room, and its kept scratch
@@ -36,7 +37,7 @@ export async function PUT(
   if (refusal) return refusal
   const body = await request.json().catch(() => ({}))
   try {
-    return NextResponse.json(services.doorAgents.saveMemory(id, { room: body.room, files: body.files }))
+    return NextResponse.json(services.doorAgents.saveMemory(id, { room: body.room, files: body.files }, { who: actorName(request) }))
   } catch (err) {
     return doorErrorResponse(err)
   }
@@ -52,7 +53,7 @@ export async function DELETE(
   const room = new URL(request.url).searchParams.get('room')
   const all = new URL(request.url).searchParams.get('all')
   try {
-    return NextResponse.json(services.doorAgents.wipe(id, { room, all }))
+    return NextResponse.json(services.doorAgents.wipe(id, { room, all }, { who: actorName(request) }))
   } catch (err) {
     return doorErrorResponse(err)
   }
