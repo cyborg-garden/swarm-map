@@ -2,10 +2,9 @@ import fs from 'fs'
 import path from 'path'
 import os from 'os'
 import net from 'net'
-import type { Settings, Model, Person, Surface, ModelAutoUpdateSettings } from '@/lib/types'
+import type { Settings, Surface, ModelAutoUpdateSettings } from '@/lib/types'
 import type { Storage } from './storage'
 import { assertNoNewline } from '@/lib/env-helpers'
-import { isCatalogRetired } from '@/lib/model-catalog'
 import { defaultHarnessNames } from './default-harness-names'
 
 /**
@@ -20,6 +19,13 @@ export function isIpAddress(value: unknown): value is string {
 }
 
 /**
+ * Keys a settings.json or an API client may still carry that no setting reads.
+ * A patch naming one is accepted and the key is dropped, so a client that
+ * sends back a whole stored settings object is not refused.
+ */
+const RETIRED_SETTINGS_KEYS: ReadonlySet<string> = new Set(['localApiEnabled', 'localApiPort'])
+
+/**
  * Validate a settings patch against an explicit allowlist before it is merged
  * into stored settings (P3/F6). Rejects unknown keys, wrong types, out-of-range
  * ports, and newline-bearing strings (path/image/host values that flow into
@@ -32,6 +38,7 @@ export function validateSettingsPatch(input: unknown): Partial<Settings> {
   }
   const out: Partial<Settings> = {}
   for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    if (RETIRED_SETTINGS_KEYS.has(key)) continue
     switch (key) {
       case 'hermesDir':
       case 'dataDir':
@@ -67,7 +74,6 @@ export function validateSettingsPatch(input: unknown): Partial<Settings> {
         break
       case 'onboarded':
       case 'useLocalBuild':
-      case 'localApiEnabled':
         if (typeof value !== 'boolean') throw new Error(`${key} must be a boolean`)
         out[key] = value
         break
@@ -78,12 +84,6 @@ export function validateSettingsPatch(input: unknown): Partial<Settings> {
         // over the stored settings and JSON drops an undefined value.
         if (value !== null && typeof value !== 'boolean') throw new Error('useStateVolume must be true, false, or null for automatic')
         out.useStateVolume = value === null ? undefined : value
-        break
-      case 'localApiPort':
-        if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 65535) {
-          throw new Error('localApiPort must be an integer between 1 and 65535')
-        }
-        out.localApiPort = value
         break
       case 'modelAutoUpdate':
         out.modelAutoUpdate = validateModelAutoUpdate(value)
@@ -185,8 +185,6 @@ export function validateModelAutoUpdate(input: unknown): ModelAutoUpdateSettings
 }
 
 const SETTINGS_FILE = 'settings.json'
-const MODELS_FILE = 'models.json'
-const PEOPLE_FILE = 'people.json'
 
 const DEFAULT_SETTINGS: Settings = {
   hermesDir: '~/Documents/GitHub/hermes-agent-mt',
@@ -263,26 +261,6 @@ export class ConfigService {
     }
     const merged = validateModelAutoUpdate({ ...this.getModelAutoUpdate(), ...(partial as Record<string, unknown>) })
     return this.updateSettings({ modelAutoUpdate: merged }).modelAutoUpdate ?? merged
-  }
-
-  // models.json is seeded once, so an older install can still hold a row for
-  // a model that has since been retired. Hide those from the list (nobody
-  // should pick them) but leave the file alone.
-  listModels(): Model[] {
-    return this.storage.read<Model[]>(MODELS_FILE, []).filter((m) => !isCatalogRetired(m.vendor, m.id))
-  }
-
-  updateModel(id: string, partial: Partial<Model>): Model | undefined {
-    const models = this.storage.read<Model[]>(MODELS_FILE, [])
-    const index = models.findIndex((m) => m.id === id && !isCatalogRetired(m.vendor, m.id))
-    if (index === -1) return undefined
-    models[index] = { ...models[index], ...partial }
-    this.storage.write(MODELS_FILE, models)
-    return models[index]
-  }
-
-  listPeople(): Person[] {
-    return this.storage.read<Person[]>(PEOPLE_FILE, [])
   }
 
   listSurfaces(harnessNames?: string[]): Surface[] {

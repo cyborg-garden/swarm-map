@@ -1245,8 +1245,6 @@ export class HarnessService {
         invocations: getInvocationsToday(id),
         tools: overlay.tools?.length ? overlay.tools : (this.autoDiscoverTools(name) ?? []),
         ...(overlay.health ? { health: overlay.health } : {}),
-        ...(overlay.cacheState ? { cacheState: overlay.cacheState } : {}),
-        ...(overlay.cacheAge !== undefined ? { cacheAge: overlay.cacheAge } : {}),
         ...(overlay.parentId ? { parentId: overlay.parentId } : {}),
         ...(overlay.resources ? { resources: overlay.resources } : {}),
         // Overlay-only fields that MUST survive the discovered projection.
@@ -1363,8 +1361,6 @@ export class HarnessService {
       serviceName: o.serviceName,
       ...(o.parentId ? { parentId: o.parentId } : {}),
       ...(o.apiPort !== undefined ? { apiPort: o.apiPort } : {}),
-      ...(o.cacheState ? { cacheState: o.cacheState } : {}),
-      ...(o.cacheAge !== undefined ? { cacheAge: o.cacheAge } : {}),
       ...(o.pinnedImageRef ? { pinnedImageRef: o.pinnedImageRef } : {}),
       ...(o.lastKnownDigest ? { lastKnownDigest: o.lastKnownDigest } : {}),
       ...(o.resources ? { resources: o.resources } : {}),
