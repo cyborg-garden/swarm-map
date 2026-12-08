@@ -6,7 +6,6 @@ import { useApi } from '@/lib/hooks/use-api'
 import { StatusDot } from '@/components/shared/status-dot'
 import { TierBadge } from '@/components/shared/tier-badge'
 import { TierSelect } from '@/components/shared/tier-select'
-import { CacheStatePill } from '@/components/shared/cache-state-pill'
 import { DbHealthBadge, type DbIntegritySummary, type DbWriteFailureSummary } from '@/components/shared/db-health-badge'
 import { Button } from '@/components/ui/button'
 import { SplitButton } from '@/components/shared/split-button'
@@ -644,9 +643,6 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
                 onTierChanged={(newTier) => setTierOverride(newTier)}
               />
               <span className="text-sm text-muted-foreground">{harness.persona}</span>
-              {harness.cacheState && (
-                <CacheStatePill state={harness.cacheState} age={harness.cacheAge} />
-              )}
               <DbHealthBadge
                 integrity={healthData?.db?.integrity}
                 writeFailures={healthData?.db?.writeFailures}

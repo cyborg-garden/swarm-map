@@ -2,8 +2,6 @@ export type HabitatTier = 'individual' | 'team' | 'org' | 'orgpublic' | 'public'
 
 export type HarnessStatus = 'running' | 'idle' | 'stopped' | 'error' | 'restarting'
 
-export type CacheState = 'warm' | 'cold' | 'stale'
-
 // quick:    docker compose restart — restarts the process, does NOT reload env_file
 // recreate: up -d --force-recreate — recreates the container, reloads env_file (no image build)
 // rebuild:  up -d --build --force-recreate — rebuilds image + recreates
@@ -39,8 +37,6 @@ export type Harness = {
   // port allocation has an authoritative source — `channel` is only a display
   // string (":8642") and live Docker state is absent for not-yet-started agents.
   apiPort?: number
-  cacheState?: CacheState
-  cacheAge?: number
   composeFile?: string
   serviceName?: string
   // CD: the image ref this agent is intentionally pinned to (digest or tag), and
@@ -166,22 +162,6 @@ export type MemoryScope = {
   tier: HabitatTier
 }
 
-export type Model = {
-  id: string
-  name: string
-  vendor: string
-  costClass: 'free' | 'low' | 'medium' | 'high' | 'local'
-  accessTier: 'open' | 'admin'
-  notes?: string
-}
-
-export type Person = {
-  id: string
-  handle: string
-  role: 'admin' | 'community'
-  surfaces: string[]
-}
-
 export type AuditEntry = {
   ts: number
   who: string
@@ -214,8 +194,6 @@ export type Settings = {
   onboarded?: boolean
   defaultImage?: string  // Default Docker image for new agents (default: nousresearch/hermes-agent:latest)
   useLocalBuild?: boolean  // Build from hermesDir instead of pulling upstream image
-  localApiEnabled?: boolean  // Expose harnesses at a local API endpoint
-  localApiPort?: number  // Port for the local API (default 8600)
   useStateVolume?: boolean  // Override for the state-volume layout (agent state DBs on a Docker named volume via a state-init service, #204 PR2). Unset = automatic: on when the Docker engine runs in a VM (macOS, Docker Desktop) or cannot be identified, off on native Linux where it is unnecessary. true/false forces it for newly generated compose files. An agent whose DBs are already on the volume keeps the layout either way. See lib/services/state-volume.ts.
   vncBindHost?: string  // Host interface for the VPN-mode VNC port (default '127.0.0.1'); set to a Tailscale address for remote human CAPTCHA escalation
   apiBindHost?: string  // Host interface for the agent API port (default '127.0.0.1', host-local callers only); set to another address of the host, e.g. a Tailscale address, to reach agent APIs from other machines

@@ -129,9 +129,9 @@ The build has three parts:
 
 1. `scripts/stage-server.mjs` runs `next build` with `SWARM_MAP_DESKTOP=1`,
    which switches on Next's standalone output, then copies the compiled server,
-   its dependencies, and the tracked files of `public/` and `infra/` to
-   `desktop/build/server`. It copies by allowlist, takes `public/` and `infra/`
-   from git and not from disk, and removes every `.env*` file, so an installer
+   its dependencies, and the tracked files of `infra/` (and of `public/`, when
+   the repo has one) to `desktop/build/server`. It copies by allowlist, takes
+   those files from git and not from disk, and removes every `.env*` file, so an installer
    never carries a developer's secrets or untracked files. Stage from a git
    checkout whose root was installed with `npm ci`.
 2. `electron-builder` packages the shell (`main.cjs`, `lib/runtime.cjs`).

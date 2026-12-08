@@ -260,8 +260,6 @@ const NO_AGENT_ID = new Set([
   './integrity/route.ts',
   './memory-scopes/route.ts',
   './models/live/route.ts',
-  './models/route.ts',
-  './people/route.ts',
   './settings/model-auto-update/route.ts',
   './settings/route.ts',
   './setup/complete/route.ts',
