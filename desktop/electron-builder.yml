@@ -1,0 +1,45 @@
+appId: garden.cyborg.swarm-map
+productName: Swarm Map
+
+directories:
+  output: dist
+
+# The shell itself is three small files. The server is staged separately by
+# scripts/stage-server.mjs and placed in the app's resources by the afterPack
+# hook: it runs as its own process with that directory as its working directory.
+files:
+  - main.cjs
+  - lib/runtime.cjs
+  - package.json
+afterPack: scripts/after-pack.cjs
+
+# The shell has no native dependencies; the server's SQLite binary is a
+# prebuilt N-API module that needs no rebuild.
+npmRebuild: false
+artifactName: "swarm-map-${version}-${os}-${arch}.${ext}"
+
+mac:
+  category: public.app-category.developer-tools
+  target:
+    - dmg
+  # Ad-hoc signature: unsigned code does not launch at all on Apple Silicon.
+  # A Developer ID signature and notarization are not configured.
+  identity: "-"
+  # Library validation under the hardened runtime needs a real team identity.
+  hardenedRuntime: false
+
+win:
+  target:
+    - nsis
+
+nsis:
+  oneClick: false
+  perMachine: false
+
+linux:
+  category: Development
+  executableName: swarm-map
+  target:
+    - AppImage
+    - deb
+  maintainer: Cyborg Garden

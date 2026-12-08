@@ -164,6 +164,7 @@ Next.js 16 (App Router) and TypeScript, Tailwind CSS v4 with shadcn/ui, the Dock
 ## Documentation
 
 - [Getting Started](docs/getting-started.md): deploy a first agent
+- [Desktop app](docs/desktop.md): the macOS, Windows and Linux installers
 - [Runtimes](docs/runtimes.md): Hermes, door agents, and what was removed
 - [Migrating Existing Agents](docs/migrating.md): bring existing Hermes agents under Swarm Map
 - [Platform Setup](docs/platforms.md): Signal, Telegram, Mattermost, Discord, Slack, Google Workspace
