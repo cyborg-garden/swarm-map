@@ -93,7 +93,9 @@ plus two of its own:
 - **Prefer the deb on Ubuntu 24.04 and newer.** Ubuntu restricts the sandbox an
   AppImage's browser engine needs, and an AppImage mounts at a new path on each
   launch, which the Signal deploy records as its build location.
-- **Door agents are not included.** The lab door launcher runs from a checkout.
+- **Hermes agents only.** The second agent runtime Swarm Map supports, the
+  [door runtime](runtimes.md), starts from source files the app does not ship.
+  Use a checkout for it.
 
 ## Building
 
