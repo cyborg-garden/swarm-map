@@ -53,6 +53,9 @@ export async function POST(request: Request) {
     // Restart daemon so it picks up the newly registered account
     // (docker exec registers outside the running daemon process)
     await execFileAsync('docker', ['restart', CONTAINER], { timeout: 30000 }).catch(() => {})
+    // A container changed outside DockerService: drop its read snapshot.
+    const { services } = await import('@/lib/services')
+    services.docker.invalidateReads()
 
     // Wait for daemon to come back up
     for (let i = 0; i < 10; i++) {

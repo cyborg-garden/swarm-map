@@ -51,7 +51,7 @@ vi.mock('@/lib/services/usecase-templates', () => ({
 
 vi.mock('@/lib/services', () => ({
   services: {
-    docker: { isAvailable: () => true, pullImage: () => ({ ok: true }), healthCheck: h.healthCheck, start: h.dockerStart, hostInfo: h.hostInfo },
+    docker: { isAvailable: () => true, pullImage: () => ({ ok: true }), healthCheck: h.healthCheck, start: h.dockerStart, hostInfo: h.hostInfo, invalidateReads: () => {} },
     config: { getSettings: () => ({ ...h.settings, dataDir: h.tmpData }) },
     keys: { getDecryptedValue: h.getDecryptedValue, list: h.list, update: h.update, setAssignment: h.setAssignment, add: h.add },
     harness: { createOverlay: h.createOverlay, list: () => [], nameTaken: h.nameTaken },

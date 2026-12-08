@@ -552,6 +552,7 @@ If this is your very first startup ever, introduce yourself briefly in your home
       }
       execFileSync('docker', ['compose', '-f', composePath, 'up', '-d'], { stdio: 'pipe', timeout: 120000 })
     } catch (err) {
+      services.docker.invalidateReads()
       if (createdAgentDir) fs.rmSync(createdAgentDir, { recursive: true, force: true })
       rollbackKeys()
       return NextResponse.json({
@@ -559,6 +560,10 @@ If this is your very first startup ever, introduce yourself briefly in your home
         error: `Failed to start container: ${err instanceof Error ? err.message : String(err)}`,
       }, { status: 500 })
     }
+
+    // The container was started outside DockerService: the next discovery
+    // must ask Docker rather than reuse an answer from before it existed.
+    services.docker.invalidateReads()
 
     // Health check
     const healthy = services.docker.healthCheck(`http://localhost:${port}/health`, 30000)

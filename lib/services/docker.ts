@@ -45,14 +45,68 @@ export type ContainerStats = {
 /** Limit on each engine probe in hostInfo(); past it the engine is "unknown". */
 export const HOST_INFO_TIMEOUT_MS = 5000
 
+/**
+ * How long one answer to a discovery read (isAvailable, listComposeProjects,
+ * inspectContainers, listContainers) is shared before Docker is asked again.
+ */
+export const READ_SNAPSHOT_TTL_MS = 2000
+
 export class DockerService {
-  isAvailable(): boolean {
-    try {
-      execFileSync('docker', ['version'], { stdio: 'pipe', timeout: 5000 })
-      return true
-    } catch {
-      return false
+  // Short-lived snapshot of the reads harness discovery makes. One discovery
+  // is several blocking `docker` calls, and a single page load or settings
+  // save runs discovery many times over; inside the TTL they all share one
+  // answer per call. Failures are kept too, so a dead daemon is not re-probed
+  // by a blocking exec on every call.
+  //
+  // Freshness: every method of this class that changes container state calls
+  // invalidateReads() on entry and again on the way out, thrown or not, and
+  // each detached restart step calls it when it exits. Code that runs a
+  // state-changing `docker` command itself must call invalidateReads() too.
+  // A change made by another process is seen at most READ_SNAPSHOT_TTL_MS
+  // late.
+  //
+  // Held per instance, so two DockerService objects never share an answer.
+  private readSnapshot = new Map<string, { ts: number; data: unknown }>()
+
+  private snapshotRead<T>(key: string, read: () => T): T {
+    const hit = this.readSnapshot.get(key)
+    if (hit && Date.now() - hit.ts < READ_SNAPSHOT_TTL_MS) {
+      return structuredClone(hit.data) as T
     }
+    const data = read()
+    this.readSnapshot.set(key, { ts: Date.now(), data })
+    // Callers get their own copy: changing a returned row never changes what
+    // the next caller is given.
+    return structuredClone(data)
+  }
+
+  /**
+   * Drop the snapshot of discovery reads, so the next one asks Docker.
+   * Call it after anything that changes container state outside this class.
+   */
+  invalidateReads(): void {
+    this.readSnapshot.clear()
+  }
+
+  /** Run a state-changing step with the read snapshot dropped before and after it, thrown or not. */
+  private mutating<T>(step: () => T): T {
+    this.invalidateReads()
+    try {
+      return step()
+    } finally {
+      this.invalidateReads()
+    }
+  }
+
+  isAvailable(): boolean {
+    return this.snapshotRead('isAvailable', () => {
+      try {
+        execFileSync('docker', ['version'], { stdio: 'pipe', timeout: 5000 })
+        return true
+      } catch {
+        return false
+      }
+    })
   }
 
   /**
@@ -117,6 +171,10 @@ export class DockerService {
   }
 
   listContainers(composeFile: string): ContainerInfo[] {
+    return this.snapshotRead(`listContainers\0${composeFile}`, () => this.readContainers(composeFile))
+  }
+
+  private readContainers(composeFile: string): ContainerInfo[] {
     try {
       const output = execFileSync(
         'docker',
@@ -138,6 +196,10 @@ export class DockerService {
   }
 
   listComposeProjects(): ComposeProject[] {
+    return this.snapshotRead('listComposeProjects', () => this.readComposeProjects())
+  }
+
+  private readComposeProjects(): ComposeProject[] {
     try {
       const output = execFileSync('docker', ['compose', 'ls', '--format', 'json'], {
         stdio: 'pipe',
@@ -156,6 +218,10 @@ export class DockerService {
   }
 
   inspectContainers(projectName: string): ContainerDetails[] {
+    return this.snapshotRead(`inspectContainers\0${projectName}`, () => this.readProjectContainers(projectName))
+  }
+
+  private readProjectContainers(projectName: string): ContainerDetails[] {
     try {
       const output = execFileSync(
         'docker',
@@ -342,6 +408,10 @@ export class DockerService {
   }
 
   restart(composeFile: string, service: string, mode: RestartMode, projectName?: string, buildSource?: string | null): void {
+    this.mutating(() => this.runRestart(composeFile, service, mode, projectName, buildSource))
+  }
+
+  private runRestart(composeFile: string, service: string, mode: RestartMode, projectName?: string, buildSource?: string | null): void {
     const projArgs = projectName ? ['-p', projectName] : []
 
     // For modes that run `--build`, sync the local source to the code it's
@@ -366,8 +436,11 @@ export class DockerService {
       )
     }
 
+    // A detached step changes container state after restart() has returned,
+    // so each one drops the read snapshot when it exits.
     const detach = (args: string[]) => {
       const child = spawn('docker', args, { stdio: 'ignore', detached: true })
+      child.on('exit', () => this.invalidateReads())
       child.unref()
       return child
     }
@@ -378,11 +451,10 @@ export class DockerService {
     const chainDetached = (steps: string[][]) => {
       const runFrom = (i: number) => {
         const child = spawn('docker', steps[i], { stdio: 'ignore', detached: true })
-        if (i + 1 < steps.length) {
-          child.on('exit', (code) => {
-            if (code === 0) runFrom(i + 1)
-          })
-        }
+        child.on('exit', (code) => {
+          this.invalidateReads()
+          if (code === 0 && i + 1 < steps.length) runFrom(i + 1)
+        })
         child.unref()
       }
       runFrom(0)
@@ -440,10 +512,10 @@ export class DockerService {
   }
 
   start(composeFile: string, service: string): void {
-    execFileSync('docker', ['compose', '-f', composeFile, 'up', '-d', service], {
+    this.mutating(() => execFileSync('docker', ['compose', '-f', composeFile, 'up', '-d', service], {
       stdio: 'pipe',
       timeout: 60000,
-    })
+    }))
   }
 
   /**
@@ -453,10 +525,10 @@ export class DockerService {
    * namespace without networking until each agent is recreated too.
    */
   upNoRecreate(composeFile: string, projectName: string): void {
-    execFileSync('docker', ['compose', '-p', projectName, '-f', composeFile, 'up', '-d', '--no-recreate'], {
+    this.mutating(() => execFileSync('docker', ['compose', '-p', projectName, '-f', composeFile, 'up', '-d', '--no-recreate'], {
       stdio: 'pipe',
       timeout: 120000,
-    })
+    }))
   }
 
   /**
@@ -516,10 +588,10 @@ export class DockerService {
 
   stop(composeFile: string, service: string, projectName?: string): void {
     const projArgs = projectName ? ['-p', projectName] : []
-    execFileSync('docker', ['compose', ...projArgs, '-f', composeFile, 'stop', service], {
+    this.mutating(() => execFileSync('docker', ['compose', ...projArgs, '-f', composeFile, 'stop', service], {
       stdio: 'pipe',
       timeout: 30000,
-    })
+    }))
   }
 
   /**
@@ -530,15 +602,15 @@ export class DockerService {
    */
   down(composeFile: string, projectName?: string): void {
     const projArgs = projectName ? ['-p', projectName] : []
-    execFileSync('docker', ['compose', ...projArgs, '-f', composeFile, 'down'], {
+    this.mutating(() => execFileSync('docker', ['compose', ...projArgs, '-f', composeFile, 'down'], {
       stdio: 'pipe',
       timeout: 60000,
-    })
+    }))
   }
 
   /** Remove a named volume. Throws on failure (incl. "no such volume"). */
   removeVolume(name: string): void {
-    execFileSync('docker', ['volume', 'rm', name], { stdio: 'pipe', timeout: 30000 })
+    this.mutating(() => execFileSync('docker', ['volume', 'rm', name], { stdio: 'pipe', timeout: 30000 }))
   }
 
   /**
@@ -549,20 +621,22 @@ export class DockerService {
    */
   runOneShot(image: string, mounts: string[], shellScript: string, timeoutMs = 120000): void {
     const volArgs = mounts.flatMap((m) => ['-v', m])
-    execFileSync(
+    this.mutating(() => execFileSync(
       'docker',
       ['run', '--rm', ...volArgs, '--entrypoint', '/bin/sh', image, '-c', shellScript],
       { stdio: 'pipe', timeout: timeoutMs },
-    )
+    ))
   }
 
   pullImage(image: string): { ok: boolean; error?: string } {
-    try {
-      execFileSync('docker', ['pull', image], { stdio: 'pipe', timeout: 300000 })
-      return { ok: true }
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'Pull failed' }
-    }
+    return this.mutating(() => {
+      try {
+        execFileSync('docker', ['pull', image], { stdio: 'pipe', timeout: 300000 })
+        return { ok: true }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Pull failed' }
+      }
+    })
   }
 
   healthCheck(url: string, timeoutMs: number = 30000): boolean {
