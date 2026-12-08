@@ -20,7 +20,9 @@ export default defineConfig({
     // does not have. It runs through `npm run conformance:docker`.
     // A desktop build (`desktop/`) traces the whole checkout, tests included,
     // into `.next/standalone`; those copies are build output, not this tree.
-    exclude: [...configDefaults.exclude, '**/.wt-*/**', '.next/**', 'desktop/build/**', 'desktop/dist/**', 'conformance/suites/*.real.test.ts', 'conformance/suites/*.docker.test.ts'],
+    // `*.stack.test.ts` needs a local AT Protocol stack running. It runs through
+    // `npm run colibri:stack` (vitest.colibri-stack.config.ts).
+    exclude: [...configDefaults.exclude, '**/.wt-*/**', '.next/**', 'desktop/build/**', 'desktop/dist/**', 'conformance/suites/*.real.test.ts', 'conformance/suites/*.docker.test.ts', 'lib/door/__tests__/*.stack.test.ts'],
   },
   resolve: {
     alias: {
