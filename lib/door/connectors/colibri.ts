@@ -218,6 +218,8 @@ export interface ColibriStatus {
   holding: boolean
   /** Records that were not handed on: of a writer new to the list, older than the last look (`byFloor`) or beyond its newest few; of any writer, beyond what is held while its repo is read (`byCap`). */
   dropped: { byFloor: number; byCap: number }
+  /** Writers whose repo is being read whole because its log stopped adding up: how many pages are read, how often it failed, and why last. Absent when there are none. */
+  resync?: { writer: string; pages: number; tries: number; why?: string }[]
 }
 
 export interface ColibriConnector extends SurfaceConnector {
@@ -385,7 +387,7 @@ const TID = /^[234567a-z]{13}$/
 /** How many times in a row a writer may fail to be read to its end before it has to wait its turn out. */
 const STRIKES_FREE = 3
 /** The longest a writer that keeps failing waits, in reads of the room. */
-const BENCH_MAX = 8
+const BENCH_MAX = 4
 /** Answers that mean the credential in hand is no longer good. */
 const CREDENTIAL_GONE = new Set(['JwtExpired', 'CredentialRevoked', 'InvalidCredential'])
 /** Answers that are not a no: the server is busy, or failing. Worth asking again. */
@@ -413,7 +415,11 @@ function tidOf(micros: number): string {
  */
 interface Known { cid: string; edited: boolean; unread?: boolean }
 interface Reacted { id: string; target: string; event: ReactionEvent; reads: number }
-interface Op { rev: string; collection: string; rkey: string; cid: string | null; prev: string | null; value: unknown }
+/** `whole` marks an op made up from a read of a whole repo: nothing shows how the record came to be. */
+interface Op { rev: string; collection: string; rkey: string; cid: string | null; prev: string | null; value: unknown; whole?: boolean }
+const byRev = (a: Op, b: Op): number => (a.rev < b.rev ? -1 : a.rev > b.rev ? 1 : 0)
+/** A whole repo part-way read: its commit's revision, the hash so far, where the next page starts, and what is to be handed on. */
+interface Whole { rev: string; hash: SetHash; cursor: string | undefined; ops: Op[]; seen: Set<string>; pages: number }
 /** Where a read of one repo got to. `since` and `cursor` say where the next page starts; `rev` is the last revision read. */
 interface Partial { since: string | undefined; cursor: string | undefined; hash: SetHash; rev: string | undefined; held: Op[] }
 /** What one read of a repo brought: the ops to hand on, and the state to keep if they are used. */
@@ -472,13 +478,12 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   /** Writers whose server did not answer within one read of the room last time. */
   const slow = new Set<string>()
   /** Repos whose log stopped adding up: the whole repo is read again, at these times. */
-  const resync = new Map<string, { tries: number; at: number }>()
+  const resync = new Map<string, { tries: number; at: number; why?: string }>()
+  const wholes = new Map<string, Whole>()
   /** Fair turns: the read of the room each writer was last started in, how often in a row it was not read to its end, and until which read it waits. */
   const turns = new Map<string, number>()
   const strikes = new Map<string, number>()
   const benched = new Map<string, number>()
-  /** Writers whose last strike was a server that failed, was slow, or answered falsely, and not just a log longer than one share. */
-  const failed = new Set<string>()
   let pollNo = 0
   const MEMBERS_KEY = '\nmembers'
   const dropped = { byFloor: 0, byCap: 0 }
@@ -553,9 +558,22 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
     credential = undefined
     membersCredential = undefined
   }
+  /**
+   * Let go of everything. A sign-in under way may already have been acted on by the account's
+   * server: it is left to settle, for one time limit at most, so that the grant it brings is handed
+   * on, and the transport's keys are forgotten then. Nothing else uses them meanwhile.
+   */
   function drop(): void {
     letGo()
-    transport.forget()
+    const at = gen
+    const under = [...signing.values()]
+    if (under.length === 0) { transport.forget(); return }
+    let done = false
+    // A connector that was connected again, or revoked, in the meantime looks after the keys itself.
+    const forget = (): void => { if (!done) { done = true; clearTimeout(t); if (gen === at && !revoked) transport.forget() } }
+    const t = setTimeout(forget, requestTimeoutMs)
+    t.unref?.()
+    void Promise.all(under.map((p) => p.catch(() => {}))).then(forget)
   }
 
   function fatal(why: string): void {
@@ -909,29 +927,33 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   }
 
   /**
-   * Read a whole repo again, for one whose log no longer adds up to its commit: a server starts a
-   * log over when an account moves hosts or its records are cleared, and says so in no other way.
-   * The repo's commit is asked for, then every record it holds, a page at a time. Each body must
-   * encode to the hash it is listed under, and all of them together must add up to the commit.
-   * What comes back is the difference from what was handed on before: a message that is known and
-   * changed, a known one that is gone, and of the rest only those whose key, a time, is later than
-   * the writer's place. Nothing older is handed on again. One go reads at most as many pages as
-   * one read of the room may hold, within the writer's time.
+   * Read a whole repo, for one whose log no longer adds up to its commit: a server starts a log
+   * over when an account moves hosts or its records are cleared, and says so in no other way.
+   * The repo's commit is asked for, then every record it holds, a page at a time, as many pages
+   * in one go as the writer's share allows; the rest follows in later reads of the room, from
+   * where this one stopped, for as long as the commit stays the same. Each body must encode to
+   * the hash it is listed under, and all of them together must add up to the commit. What comes
+   * back at the end is the difference from what was handed on before: a known message that
+   * changed, a known one that is gone, and of the rest only those whose key, a time, is later
+   * than the writer's place. Those are marked: nothing shows how they came to be.
    */
-  async function readWhole(my: number, which: 'room' | 'members', target: string, repo: string, atLeast?: string): Promise<RepoRead | undefined> {
+  async function readWhole(my: number, which: 'room' | 'members', target: string, repo: string, budget?: { left: number }, atLeast?: string): Promise<RepoRead | undefined> {
+    const key = which === 'room' ? repo : MEMBERS_KEY
     const head = await read(my, which, repo, 'com.atproto.space.getLatestCommit', { space: target, repo })
     if (!head.ok) { log(`colibri: one repo could not be read (status ${head.status})`); return undefined }
     const commit = head.body.commit as Raw | undefined
     const data = typeof commit?.data?.$bytes === 'string' ? Buffer.from(commit.data.$bytes, 'base64') : undefined
     if (!commit || !short(commit.rev) || !data) throw new Unverified()
     if (atLeast !== undefined && commit.rev < atLeast) throw new Misbehaved()
-    const hash = new SetHash()
-    const records: { collection: string; rkey: string; cid: string; value: unknown }[] = []
+    // A repo that moved on while it was being read is read from its start again.
+    let w = wholes.get(key)
+    if (!w || w.rev !== commit.rev) w = { rev: commit.rev, hash: new SetHash(), cursor: undefined, ops: [], seen: new Set(), pages: 0 }
+    wholes.set(key, w)
+    const place = revs.get(repo)
     const until = now() + writerBudgetMs
-    let cursor: string | undefined
     for (let page = 0; ; page++) {
-      if (page >= Math.max(1, Math.ceil(maxOps / pageSize)) || (page > 0 && now() >= until)) throw new Unverified()
-      const res = await read(my, which, repo, 'com.atproto.space.listRecords', { space: target, repo, limit: String(pageSize), cursor })
+      if (page > 0 && (now() >= until || (budget ? budget.left < pageSize : page >= maxPages))) return { ops: [], done: false, whole: true, next: { since: undefined, cursor: undefined, hash: w.hash, rev: w.rev, held: [] } }
+      const res = await read(my, which, repo, 'com.atproto.space.listRecords', { space: target, repo, limit: String(pageSize), cursor: w.cursor })
       if (!res.ok) { log(`colibri: one repo could not be read (status ${res.status})`); return undefined }
       const rows: Raw[] = res.body.records
       if (!Array.isArray(rows) || rows.length > pageSize) throw new Unverified()
@@ -940,47 +962,42 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
         let listed: string
         try { listed = cidOf(r.value) } catch { throw new Unverified() }
         if (listed !== r.cid) throw new Unverified()
-        hash.add(r.collection, r.rkey, r.cid)
-        records.push({ collection: r.collection, rkey: r.rkey, cid: r.cid, value: r.value })
-      }
-      const next = short(res.body.cursor) ? res.body.cursor : undefined
-      if (next === undefined) break
-      if (next === cursor) throw new Unverified()
-      cursor = next
-    }
-    if (!data.equals(hash.digest())) throw new Unverified()
-    const rev: string = commit.rev
-    const ops: Op[] = []
-    const here = new Set<string>()
-    if (which === 'members') {
-      for (const r of records) { here.add(r.rkey); if (r.collection === MEMBER) ops.push({ rev, collection: MEMBER, rkey: r.rkey, cid: r.cid, prev: null, value: r.value }) }
-      for (const rkey of memberOf.keys()) if (!here.has(rkey)) ops.push({ rev, collection: MEMBER, rkey, cid: null, prev: null, value: null })
-    } else {
-      const place = revs.get(repo)
-      for (const r of records) {
-        if (r.collection !== MESSAGE && r.collection !== REACTION) continue
-        const id = recordId(space, repo, r.collection, r.rkey)
-        here.add(id)
-        const had = r.collection === MESSAGE ? known.get(id) : undefined
-        if (had) {
-          if (had.cid !== r.cid) ops.push({ rev, collection: r.collection, rkey: r.rkey, cid: r.cid, prev: had.cid === '' ? r.cid : had.cid, value: r.value })
-        } else if (place !== undefined && TID.test(r.rkey) && r.rkey > place) {
-          ops.push({ rev: r.rkey, collection: r.collection, rkey: r.rkey, cid: r.cid, prev: null, value: r.value })
+        w.hash.add(r.collection, r.rkey, r.cid)
+        const op: Op = { rev: w.rev, collection: r.collection, rkey: r.rkey, cid: r.cid, prev: null, value: r.value, whole: true }
+        if (which === 'members') { w.seen.add(r.rkey); if (r.collection === MEMBER) w.ops.push(op) } else if (r.collection === MESSAGE || r.collection === REACTION) {
+          const id = recordId(space, repo, r.collection, r.rkey)
+          const had = r.collection === MESSAGE ? known.get(id) : undefined
+          if (had) { w.seen.add(id); if (had.cid !== r.cid) w.ops.push({ ...op, prev: r.cid }) } else if (place !== undefined && TID.test(r.rkey) && r.rkey > place) w.ops.push({ ...op, rev: r.rkey })
         }
       }
+      // More waiting than is held: the oldest of them are left out, and counted.
+      if (which === 'room' && w.ops.length > maxHeld) { w.ops.sort(byRev); dropped.byCap += w.ops.length - maxHeld; w.ops.splice(0, w.ops.length - maxHeld) }
+      if (budget) budget.left -= Math.max(1, rows.length)
+      w.pages++
+      const next = short(res.body.cursor) ? res.body.cursor : undefined
+      if (next === undefined) break
+      if (next === w.cursor) throw new Unverified()
+      w.cursor = next
+    }
+    if (!data.equals(w.hash.digest())) throw new Unverified()
+    const ops = w.ops
+    if (which === 'members') {
+      for (const rkey of memberOf.keys()) if (!w.seen.has(rkey)) ops.push({ rev: w.rev, collection: MEMBER, rkey, cid: null, prev: null, value: null })
+    } else {
       const mine = `${space}/${repo}/${MESSAGE}/`
       for (const [id, had] of known) {
-        if (id.startsWith(mine) && had.cid !== '' && !here.has(id)) ops.push({ rev, collection: MESSAGE, rkey: id.slice(mine.length), cid: null, prev: had.cid, value: null })
+        if (id.startsWith(mine) && had.cid !== '' && !w.seen.has(id)) ops.push({ rev: w.rev, collection: MESSAGE, rkey: id.slice(mine.length), cid: null, prev: had.cid, value: null })
       }
-      ops.sort((a, b) => (a.rev < b.rev ? -1 : a.rev > b.rev ? 1 : 0))
+      ops.sort(byRev)
     }
-    return { ops, done: true, whole: true, next: { since: undefined, cursor: undefined, hash, rev, held: [] } }
+    return { ops, done: true, whole: true, next: { since: undefined, cursor: undefined, hash: w.hash, rev: w.rev, held: [] } }
   }
 
   /**
    * One checked read of a repo: on from where it stood, or, for a repo whose log stopped adding up,
-   * the whole of it again when its turn for that has come. A log that does not add up marks the repo
-   * for a whole read. A whole read that fails waits twice as long for the next, up to `resyncMaxMs`.
+   * more of the whole of it. A log that does not add up marks the repo for a whole read. A whole
+   * read that fails starts over after a wait that doubles each time, up to `resyncMaxMs`, and
+   * `status()` says why.
    */
   async function readChecked(my: number, which: 'room' | 'members', target: string, repo: string, budget?: { left: number }, atLeast?: string): Promise<RepoRead | undefined> {
     const key = which === 'room' ? repo : MEMBERS_KEY
@@ -994,16 +1011,16 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       }
     }
     if (now() < again.at) return undefined
+    const failed = (why: string): void => { wholes.delete(key); again.why = why; again.at = now() + Math.min(resyncMaxMs, resyncMs * 2 ** again.tries++) }
     try {
-      const got = await readWhole(my, which, target, repo, atLeast)
-      if (got) log('colibri: one repo whose log no longer added up was read whole again, and it adds up')
-      else again.at = now() + Math.min(resyncMaxMs, resyncMs * 2 ** again.tries++)
+      const got = await readWhole(my, which, target, repo, budget, atLeast)
+      if (!got) failed('its server did not hand over its records')
+      else if (got.done) log('colibri: one repo whose log no longer added up was read whole again, and it adds up')
       return got
     } catch (err) {
-      if (!(err instanceof Stopped) && !(err instanceof Refused)) {
-        again.at = now() + Math.min(resyncMaxMs, resyncMs * 2 ** again.tries++)
-        if (err instanceof Unverified) log('colibri: one repo could not be read whole and checked, and is tried again later')
-      }
+      if (err instanceof Stopped || err instanceof Refused) throw err
+      failed(err instanceof Unverified ? 'its records do not add up to its commit' : err instanceof Misbehaved ? 'its server answered with less than the room has seen of it' : 'its server could not be reached')
+      if (err instanceof Unverified) log('colibri: one repo could not be read whole and checked, and is tried again later')
       throw err
     }
   }
@@ -1018,7 +1035,8 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
     if (!got.done) {
       const over = Math.max(0, all.length - maxHeld)
       if (over > 0) {
-        all.splice(0, over)
+        // A known message whose change may be among those left out can no longer be approved.
+        for (const o of all.splice(0, over)) { const had = o.collection === MESSAGE ? known.get(recordId(space, key, o.collection, o.rkey)) : undefined; if (had) had.edited = true }
         dropped.byCap += over
         log(`colibri: ${over} records of one writer were not handed on: more were waiting than are held while a repo is read`)
       }
@@ -1104,14 +1122,17 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   function settle(repo: string, ops: Op[]): Op[] {
     const floor = floors.get(repo)
     if (floor === undefined) return ops
-    const kept = ops.filter((o) => o.rev > floor)
-    const over = Math.max(0, kept.length - newWriterBacklog)
-    kept.splice(0, over)
-    dropped.byFloor += ops.length - kept.length - over
+    // A change to a message that was handed on, or its removal, is passed whatever its age or number.
+    const always = new Set(ops.filter((o) => o.collection === MESSAGE && known.has(recordId(space, repo, o.collection, o.rkey))))
+    const rest = ops.filter((o) => !always.has(o))
+    const kept = new Set(rest.filter((o) => o.rev > floor))
+    const over = Math.max(0, kept.size - newWriterBacklog)
+    for (const o of [...kept].slice(0, over)) kept.delete(o)
+    dropped.byFloor += rest.length - kept.size - over
     dropped.byCap += over
-    const left = ops.length - kept.length
+    const left = rest.length - kept.size
     if (left > 0) log(`colibri: ${left} records from a writer new to the list were not handed on: older than the last look, or beyond its newest ${newWriterBacklog}`)
-    return kept
+    return ops.filter((o) => always.has(o) || kept.has(o))
   }
 
   function sawReaction(id: string): void {
@@ -1173,7 +1194,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       if (f.op.value === null) { remember(id, { cid: f.op.cid as string, edited: true, unread: true }); continue }
       const event = toInbound(repo, f.op.rkey, f.op.value, ctx)
       // Read in a later version than the first: a reaction may have been on the earlier one.
-      remember(id, { cid: f.op.cid as string, edited: f.versions > 1 || churned.has(id) })
+      remember(id, { cid: f.op.cid as string, edited: f.versions > 1 || churned.has(id) || f.op.whole === true })
       if (event) out.push(event)
     }
   }
@@ -1221,18 +1242,22 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       const most = Math.max(1, Math.floor(maxOps / pageSize))
       const share = Math.max(pageSize, Math.floor(maxOps / Math.min(most, Math.max(1, moved.length))))
       const failing = (repo: string): boolean => (strikes.get(repo) ?? 0) >= STRIKES_FREE
-      // A writer read to its end starts afresh. One that was not, for whatever reason, has a strike: after
-      // a few in a row it waits out a number of reads of the room, twice as many each time, up to a limit.
-      const settled = (repo: string, whole: boolean, progress = false): void => {
-        if (whole) { strikes.delete(repo); benched.delete(repo); failed.delete(repo); return }
-        if (progress) failed.delete(repo); else failed.add(repo)
+      // A writer whose read failed has a strike: after a few in a row it waits out a number of reads of
+      // the room, twice as many each time, `BENCH_MAX` at most. It keeps its place in the order all the
+      // while, so with W writers that have something to read, each is started at least once in every
+      // ceil(W / most) + BENCH_MAX reads of the room.
+      const settled = (repo: string, got: RepoRead | undefined): void => {
+        // Only a log read to its end clears the strikes. A read that got part of the way, or a whole
+        // read that adds up, leaves them as they are.
+        if (got) { if (got.done && !got.whole) { strikes.delete(repo); benched.delete(repo) } return }
         const n = (strikes.get(repo) ?? 0) + 1
         strikes.set(repo, n)
         if (n >= STRIKES_FREE) benched.set(repo, pollNo + Math.min(BENCH_MAX, 2 ** (n - STRIKES_FREE)))
       }
-      for (const repo of [...strikes.keys()]) if (!writers.has(repo)) { strikes.delete(repo); benched.delete(repo); failed.delete(repo); turns.delete(repo) }
-      // Whoever was started longest ago goes first, and a writer that keeps failing goes after the others.
-      const order = [...moved].sort((a, b) => (Number(failing(a)) - Number(failing(b))) || ((turns.get(a) ?? -1) - (turns.get(b) ?? -1)))
+      // Nothing is kept about an account the room no longer lists.
+      for (const kept of [strikes, benched, turns, resync, wholes, slow]) for (const repo of [...kept.keys()]) if (repo !== MEMBERS_KEY && !writers.has(repo)) kept.delete(repo)
+      // Whoever was started longest ago goes first. Nothing else decides the order.
+      const order = [...moved].sort((a, b) => (turns.get(a) ?? -1) - (turns.get(b) ?? -1))
       let started = 0
       const start = (repo: string): void => {
         const began = Date.now()
@@ -1244,13 +1269,13 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
         entry.done = (async () => {
           try {
             const got = await readChecked(my, 'room', space, repo, budget, writers.get(repo))
-            if (my === gen) { arrived.set(repo, { my, read: got }); settled(repo, got?.done === true, got !== undefined) }
+            if (my === gen) { arrived.set(repo, { my, read: got }); settled(repo, got) }
           } catch (err) {
             if (my !== gen || err instanceof Stopped) return
             if (err instanceof Refused) { arrived.set(repo, { my, refused: err }); return }
             if (err instanceof Misbehaved) log('colibri: one writer was answered for with less than the room has seen of it, or with more than was asked, and none of it was used')
             else if (!(err instanceof Unverified)) log('colibri: one writer could not be reached, and is read again next time')
-            settled(repo, false)
+            settled(repo, undefined)
             arrived.set(repo, { my })
           } finally {
             // A server that answered within one read of the room is not a slow one.
@@ -1265,10 +1290,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       const stopAt = Date.now() + readWaitMs
       for (;;) {
         for (const repo of order) {
-          if (inflight.has(repo) || arrived.has(repo) || started >= most) continue
-          // A writer waiting out its strikes is passed by. One whose only fault is a long log is read all the
-          // same when nobody in good standing is left waiting for a turn.
-          if ((benched.get(repo) ?? 0) > pollNo && (failed.has(repo) || order.some((r) => !failing(r) && !inflight.has(r) && !arrived.has(r)))) continue
+          if (inflight.has(repo) || arrived.has(repo) || started >= most || (benched.get(repo) ?? 0) > pollNo) continue
           const lane = slow.has(repo)
           const slots = lane ? SLOW_AT_ONCE : READS_AT_ONCE
           const busy = [...inflight.keys()].filter((r) => slow.has(r) === lane)
@@ -1297,6 +1319,8 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
         arrived.delete(repo)
         if (a.refused) throw a.refused
         if (!a.read) { waiting.add(repo); continue }
+        // A whole repo part-way read keeps its own state, and hands on nothing yet.
+        if (!a.read.done && a.read.whole) { waiting.add(repo); continue }
         if (!a.read.done) {
           // Not at the end of its log yet: what was read is held, and nothing of it is handed on.
           keep(repo, a.read, revs.get(repo))
@@ -1576,7 +1600,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       return id !== undefined && held ? { rolesOf: { [id]: held } } : {}
     },
     pollNow,
-    status: () => ({ ...state, dropped: { ...dropped }, holding: refreshToken !== undefined || session !== undefined || credential !== undefined || membersCredential !== undefined }),
+    status: () => ({ ...state, dropped: { ...dropped }, ...(resync.size > 0 ? { resync: [...resync].map(([key, r]) => ({ writer: key === MEMBERS_KEY ? authority : key, pages: wholes.get(key)?.pages ?? 0, tries: r.tries, ...(r.why ? { why: r.why } : {}) })) } : {}), holding: refreshToken !== undefined || session !== undefined || credential !== undefined || membersCredential !== undefined }),
     async close() {
       drop()
       if (state.state !== 'stopped' && state.state !== 'revoked') state = { state: 'closed' }
@@ -1599,6 +1623,8 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       bound.unref?.()
       // With no grant in hand and none given there is nothing to end, and that is said.
       if (!grant && !hadSignIn) notEnded(NO_GRANT)
+      // A sign-in whose answer was lost may have left a newer grant at the server, and that one is not in hand to end.
+      if (lost) notEnded('revoked here, but a sign-in was sent whose answer was lost, so a newer grant may be live and could not be ended')
       const before = ended
       // The grant in hand is ended within the wait, or said not to be.
       const ending = Promise.all([grant ? endGrant(grant, Math.min(revokeWaitMs, requestTimeoutMs)) : undefined, underWay])

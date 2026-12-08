@@ -6,17 +6,18 @@
 // the one minted for this run, an account that is not a fake one, and a shell
 // that carries a real-looking credential.
 //
-// What it keeps to, as the reference servers were seen to behave:
+// What it does:
 //   - A record lives in its writer's own repo, on its writer's own server.
-//   - A write under a password session is stored wherever it is aimed. Under a
-//     scoped session a write outside the scope is refused.
-//   - Only a member with write access is listed as a writer. A stored write by
-//     anyone else is answered with success and stays off the list.
-//   - A credential is for one space, lasts ten minutes, and goes on working
-//     until it runs out, also after its holder is removed. A new one is
-//     refused at once.
+//   - A scoped session writes where its scope reaches and is refused elsewhere.
+//     A password session writes wherever it is aimed.
+//   - The room lists as writers the members it gave write access. A write by
+//     anyone else is stored in that account's own repo and is not listed.
+//   - A credential is for one space and lasts ten minutes. A member that was
+//     removed gets no new one.
 //   - An edit keeps the record's address and changes its content hash. The op
 //     that was replaced loses its body. A delete is an op with no hash.
+//   - A repo vouches for its records with a commit: a revision and a hash over
+//     everything it holds. Its log can be started over; the records stay.
 import { randomBytes } from 'node:crypto'
 import { cidOf, cidOfBytes, SetHash } from '../connectors/colibri-verify.ts'
 import type { ColibriTransport, Grant, XrpcRequest, XrpcResponse } from '../connectors/colibri.ts'
@@ -483,6 +484,8 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
     },
     transport() {
       let key: string | undefined = `did:key:zFake${randomBytes(8).toString('hex')}`
+      // forget() gives up a sign-in that is under way, as the HTTP transport does.
+      let life = new AbortController()
       return {
         async refresh(refreshToken, o): Promise<Grant> {
           if (!refreshToken.startsWith(`${prefix}-`)) throw new RefusingFakeColibri('the grant is not the fake one minted for this run (value not shown)')
@@ -517,7 +520,8 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
           if (late) {
             held.delete('oauth.token ')
             // A caller that gives the request up gets no answer at all.
-            await Promise.race([late, new Promise<never>((_, reject) => o?.signal?.addEventListener('abort', () => reject(new Error('fake colibri: the request was given up'))))])
+            const mine = life
+            await Promise.race([late, new Promise<never>((_, reject) => { for (const signal of [o?.signal, mine.signal]) signal?.addEventListener('abort', () => reject(new Error('fake colibri: the request was given up'))) })])
           }
           // The keys were forgotten while the answer was on its way: a session that is handed over has its keys loaded.
           if (answer.ok) key ??= `did:key:zFake${randomBytes(8).toString('hex')}`
@@ -560,7 +564,7 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
           if (req.maxBytes !== undefined && JSON.stringify(res.body).length > req.maxBytes) throw new Error('fake colibri: the answer is longer than the caller takes')
           return res
         },
-        forget() { key = undefined; fake.forgotten++ },
+        forget() { key = undefined; fake.forgotten++; life.abort(); life = new AbortController() },
       }
     },
   }

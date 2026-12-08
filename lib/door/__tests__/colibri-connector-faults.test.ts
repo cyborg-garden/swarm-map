@@ -1759,16 +1759,31 @@ describe('Colibri connector: fifth review', () => {
     most = 0
     for (let i = 0; i < 20; i++) await round()
     expect(most).toBe(1)
-    // And with one read slot a time for the room, a writer in good standing is never kept waiting by them.
-    const tight = colibriBench()
-    const bad = people(tight, ['e0', 'e1'])
-    const good = people(tight, ['g0'])
-    const c = await start({ bench: tight, transport: endless(tight, new Set(bad), () => 4), pageSize: 4, maxOpsPerTick: 4 })
-    for (const w of bad) c.fake.say(w, c.room, 'moves once')
-    for (let i = 0; i < 8; i++) await c.connector.pollNow()
-    const heard: number[] = []
-    for (let i = 0; i < 20; i++) { c.fake.say(good[0], c.room, `good ${i}`); const before = texts(c).length; await c.connector.pollNow(); heard.push(texts(c).length - before) }
-    expect(heard).toEqual(Array.from({ length: 20 }, () => 1))
+  })
+
+  it('[fair turns] with writers that never run out filling every slot, each listed writer is still started once in every ceil(W / slots) + 4 reads of the room', async () => {
+    const bench = colibriBench()
+    const bad = people(bench, ['e0', 'e1', 'e2', 'e3'])
+    const [good, down] = people(bench, ['g0', 'd0'])
+    // Two slots a read, four writers whose log never ends, one honest writer and one whose server fails every time.
+    const inner = endless(bench, new Set(bad), () => 4)
+    const asked: string[] = []
+    const transport: ColibriTransport = { ...inner, xrpc: (req) => { if (req.nsid === OPS) asked.push(String(req.params?.repo)); return inner.xrpc(req) } }
+    const b = await start({ bench, transport, pageSize: 4, maxOpsPerTick: 8 })
+    for (const w of [...bad, down]) b.fake.say(w, b.room, 'moves once')
+    b.fake.downHosts.add(down)
+    const bound = Math.ceil(6 / 2) + 4
+    const last = new Map<string, number>()
+    let worst = 0
+    for (let i = 0; i < 120; i++) {
+      b.fake.say(good, b.room, `good ${i}`)
+      asked.length = 0
+      await b.connector.pollNow()
+      for (const repo of asked) { worst = Math.max(worst, i - (last.get(repo) ?? 0)); last.set(repo, i) }
+    }
+    for (const w of [...bad, good, down]) expect(119 - (last.get(w) ?? -bound)).toBeLessThanOrEqual(bound)
+    expect(worst).toBeLessThanOrEqual(bound)
+    expect(texts(b).filter((t) => t.startsWith('good')).length).toBeGreaterThanOrEqual(119 - 3)
   })
 
   it('[fair turns] a writer whose server keeps failing is asked less and less often, and is heard again once it answers [r5 item 2]', async () => {
@@ -1778,11 +1793,11 @@ describe('Colibri connector: fifth review', () => {
     const asked = (): number => b.fake.calls.filter((c) => c.nsid === OPS && c.repo === b.alice).length
     const from = asked()
     for (let i = 0; i < 24; i++) await b.connector.pollNow()
-    // Three free tries, then waits of one, two, four and eight reads of the room.
-    expect(asked() - from).toBeLessThanOrEqual(8)
-    expect(asked() - from).toBeGreaterThanOrEqual(5)
+    // Three free tries, then waits of one, two and from then on four reads of the room.
+    expect(asked() - from).toBeLessThanOrEqual(10)
+    expect(asked() - from).toBeGreaterThanOrEqual(7)
     b.fake.downHosts.delete(b.alice)
-    for (let i = 0; i < 9; i++) await b.connector.pollNow()
+    for (let i = 0; i < 5; i++) await b.connector.pollNow()
     expect(texts(b)).toEqual(['while down'])
   })
 
@@ -1828,3 +1843,112 @@ describe('Colibri connector: fifth review', () => {
   })
 })
 
+
+describe('Colibri connector: a repo read whole, and what can still be approved', () => {
+  const wholePages = (b: ColibriBench, repo: string): number => b.fake.calls.filter((c) => c.nsid.endsWith('listRecords') && c.repo === repo).length
+
+  it('[log started over] a repo larger than one read of the room is read whole over several reads, and status() shows how far it is', async () => {
+    const b = await start({ maxOpsPerTick: 300, pageSize: 100 })
+    for (let i = 0; i < 520; i++) b.fake.say(b.alice, b.room, `m${i}`)
+    for (let i = 0; i < 12; i++) await b.connector.pollNow()
+    const before = texts(b).length
+    b.fake.say(b.alice, b.room, 'after the move')
+    b.fake.clearLog(b.alice, b.room)
+    await b.connector.pollNow()
+    b.fake.advance(6000)
+    await b.connector.pollNow()
+    // Part of the way: three pages are read, nothing is handed on, and the status names the writer.
+    expect(b.connector.status().resync).toEqual([{ writer: b.alice, pages: 3, tries: 0 }])
+    expect(texts(b)).toHaveLength(before)
+    await b.connector.pollNow()
+    await b.connector.pollNow()
+    // Six pages in all: no page was asked for twice.
+    expect(wholePages(b, b.alice)).toBe(6)
+    expect(texts(b).slice(before)).toEqual(['after the move'])
+    expect(b.connector.status().resync).toBeUndefined()
+  })
+
+  it('[log started over] a whole read that does not add up says so in status(), and one of a writer no longer listed is forgotten', async () => {
+    const bench = colibriBench()
+    const inner = bench.fake.transport()
+    // The server leaves one record out of every whole read.
+    const transport: ColibriTransport = { ...inner, xrpc: async (req) => {
+      const res = await inner.xrpc(req)
+      if (req.nsid.endsWith('listRecords') && res.ok && req.params?.repo === bench.alice) (res.body.records as unknown[]).pop()
+      return res
+    } }
+    const b = await start({ bench, transport })
+    b.fake.say(b.alice, b.room, 'one'); await b.connector.pollNow()
+    b.fake.say(b.alice, b.room, 'two'); b.fake.clearLog(b.alice, b.room)
+    for (let i = 0; i < 3; i++) { await b.connector.pollNow(); b.fake.advance(6000) }
+    expect(b.connector.status().resync).toMatchObject([{ writer: b.alice, why: 'its records do not add up to its commit' }])
+    expect(b.connector.status().resync?.[0].tries).toBeGreaterThanOrEqual(1)
+    expect(texts(b)).toEqual(['one'])
+    b.fake.removeMember(b.room, b.alice)
+    await b.connector.pollNow()
+    expect(b.connector.status().resync).toBeUndefined()
+  })
+
+  it('[approvals bind to content] a message first seen through a whole read cannot be approved: nothing shows what it said before', async () => {
+    const b = await start()
+    b.fake.say(b.alice, b.room, 'warm'); b.fake.say(b.root, b.room, 'warm'); await b.connector.pollNow(); await b.connector.pollNow()
+    b.events.length = 0
+    const x = b.fake.say(b.alice, b.room, 'v1 harmless')
+    b.fake.react(b.root, b.room, { did: b.alice, rkey: x.rkey }, '✅')
+    b.fake.edit(b.alice, b.room, x.rkey, 'v2 different')
+    b.fake.clearLog(b.alice, b.room)
+    for (let i = 0; i < 6; i++) { await b.connector.pollNow(); b.fake.advance(6000) }
+    expect(texts(b)).toEqual(['v2 different'])
+    expect(reactions(b)).toEqual([])
+    // A reaction that comes later does not count either.
+    b.fake.react(b.root, b.room, { did: b.alice, rkey: x.rkey }, '👍')
+    await b.connector.pollNow()
+    expect(reactions(b)).toEqual([])
+  })
+
+  it('[approvals bind to content] a writer listed again: the edit of a message that was handed on is passed whatever the cap, and a reaction to it afterwards does not count', async () => {
+    const b = await start()
+    b.fake.say(b.root, b.room, 'warm'); await b.connector.pollNow()
+    const x = b.fake.say(b.alice, b.room, 'please do the harmless thing'); await b.connector.pollNow(); await b.connector.pollNow()
+    const gone = b.fake.say(b.alice, b.room, 'soon gone'); await b.connector.pollNow()
+    b.fake.removeMember(b.room, b.alice); await b.connector.pollNow()
+    b.fake.setMember(b.room, b.alice)
+    b.fake.edit(b.alice, b.room, x.rkey, 'something else entirely')
+    b.fake.remove(b.alice, b.room, gone.rkey)
+    for (let i = 0; i < 25; i++) b.fake.say(b.alice, b.room, `filler ${i}`)
+    for (let i = 0; i < 4; i++) await b.connector.pollNow()
+    expect(notices(b).map((n) => [n.what, rkeyOf(n.messageId)]).sort()).toEqual([['delete', gone.rkey], ['edit', x.rkey]])
+    expect(b.connector.status().dropped.byCap).toBeGreaterThan(0)
+    b.fake.react(b.root, b.room, { did: b.alice, rkey: x.rkey }, '✅')
+    for (let i = 0; i < 4; i++) await b.connector.pollNow()
+    expect(reactions(b)).toEqual([])
+  })
+})
+
+describe('Colibri connector: letting go while a sign-in is under way', () => {
+  it('[cut-off] close() with a sign-in that never comes back forgets the keys after one time limit, and not before', async () => {
+    const b = await start({ requestTimeoutMs: 60 })
+    b.fake.advance(b.fake.accessTokenSeconds * 1000)
+    b.fake.hold('oauth.token')
+    const reading = b.connector.pollNow()
+    await sleep(5)
+    await b.connector.close()
+    expect(b.connector.status()).toMatchObject({ state: 'closed', holding: false })
+    expect(b.fake.forgotten).toBe(0)
+    await reading.catch(() => {})
+    await sleep(90)
+    expect(b.fake.forgotten).toBe(1)
+  })
+
+  it('[cut-off] revoke() after a sign-in whose answer was lost says the grant could not be confirmed ended', async () => {
+    const b = await start()
+    b.fake.say(b.alice, b.room, 'x'); await b.connector.pollNow()
+    b.fake.loseSignIn = { times: 1, seen: true }
+    b.fake.advance(4_000_000)
+    await b.connector.pollNow(); await b.connector.pollNow()
+    await b.connector.revoke()
+    const why = 'revoked here, but a sign-in was sent whose answer was lost, so a newer grant may be live and could not be ended'
+    expect(b.connector.status()).toMatchObject({ state: 'revoked', why, holding: false })
+    expect(b.fatal).toEqual([why])
+  })
+})
