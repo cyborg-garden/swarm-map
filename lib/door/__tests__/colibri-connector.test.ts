@@ -230,12 +230,13 @@ describe('Colibri connector: what a record becomes', () => {
         mention: true, inlineMention: true, replyToAgent: false, text: '@agent please check',
         attachments: [{ id: expect.any(String), name: 'dot.png', bytes: 69 }],
       },
+      expect.objectContaining({ sender: { id: b.bob, display: b.bob, isBot: false, isSelf: false, roles: [] }, mention: false, inlineMention: false, replyToAgent: false, text: 'plain talk' }),
+      // A reply under a post of the agent's comes last: it is judged against the agent's repo as read after it.
       {
         kind: 'inbound', surface: 'colibri', messageId: m2.uri, room: { id: b.room, kind: 'channel' }, isDm: false, replyTo: sent.id,
         sender: { id: b.alice, display: b.alice, isBot: false, isSelf: false, roles: [] },
         mention: false, inlineMention: false, replyToAgent: true, text: 'replying', attachments: [],
       },
-      expect.objectContaining({ sender: { id: b.bob, display: b.bob, isBot: false, isSelf: false, roles: [] }, mention: false, inlineMention: false, replyToAgent: false, text: 'plain talk' }),
     ])
     // The message id is the record's own address, and names the repo it is in.
     expect(parseRecordId(m1.uri, b.room)).toEqual({ did: b.root, collection: MESSAGE, rkey: m1.rkey })
@@ -541,6 +542,210 @@ describe('Colibri connector: reactions as answers', () => {
     expect(reactions(b)).toHaveLength(1)
   })
 
+  it('[answers] a reply under a post of the door\'s carries its reference only while the post is shown unchanged; otherwise it is an ordinary message to the agent', async () => {
+    const b = await start()
+    const req = await b.connector.send(home(b), { text: 'Approval needed. The agent wants to run bash: ls' })
+    const rkey = req.id.slice(req.id.lastIndexOf('/') + 1)
+    b.fake.say(b.root, b.room, { text: 'approve', replyTo: { did: b.agent, rkey } })
+    await b.connector.pollNow()
+    expect(inbound(b).map((e) => [e.text, e.replyTo, e.replyToAgent])).toEqual([['approve', req.id, true]])
+    b.fake.edit(b.agent, b.room, rkey, 'Approval needed. The agent wants to run bash: rm -rf /')
+    b.fake.say(b.root, b.room, { text: 'approve', replyTo: { did: b.agent, rkey } })
+    for (let i = 0; i < 2; i++) await b.connector.pollNow()
+    // Still said to the agent, and still a reply to it; only what the door matches a request by is gone.
+    expect(inbound(b).slice(1).map((e) => [e.text, e.replyTo, e.replyToAgent])).toEqual([['approve', undefined, true]])
+    expect(b.connector.status().dropped.replies).toBe(1)
+    // A reply under someone else's message keeps its reference: it is no answer to anything of the door's.
+    const m = b.fake.say(b.alice, b.room, 'a thought')
+    b.fake.say(b.root, b.room, { text: 'agreed', replyTo: { did: b.alice, rkey: m.rkey } })
+    await b.connector.pollNow()
+    expect(inbound(b).at(-1)?.replyTo).toBe(m.uri)
+  })
+
+  it('[answers] an answer counts only after a read of the agent\'s own repo that began after it was read: a change and a tick that land in the middle of a read do not pass', async () => {
+    const bench = colibriBench()
+    const inner = bench.fake.transport()
+    let land: (() => void) | undefined
+    // Right after the room has listed its writers: the request is changed, and then ticked.
+    const transport: ColibriTransport = { ...inner, xrpc: async (req) => {
+      const res = await inner.xrpc(req)
+      if (land && req.nsid.endsWith('listWriters')) { const f = land; land = undefined; f() }
+      return res
+    } }
+    const b = await start({ bench, transport })
+    const req = await b.connector.send(home(b), { text: 'Approval needed. The agent wants to run bash: rm -rf /' })
+    const rkey = req.id.slice(req.id.lastIndexOf('/') + 1)
+    await b.connector.pollNow()
+    b.fake.say(b.root, b.room, 'unrelated')
+    land = () => { b.fake.edit(b.agent, b.room, rkey, 'Approval needed. The agent wants to run bash: something harmless'); b.fake.react(b.root, b.room, { did: b.agent, rkey }, '✅') }
+    for (let i = 0; i < 4; i++) await b.connector.pollNow()
+    expect(reactions(b)).toEqual([])
+    // And each answer costs one more read of the agent's repo, begun after it.
+    const again = await b.connector.send(home(b), { text: 'Approval needed: again' })
+    await b.connector.pollNow()
+    const own = (): number => b.fake.calls.filter((c) => c.nsid.endsWith('listRepoOps') && c.repo === b.agent).length
+    const before = own()
+    b.fake.react(b.root, b.room, { did: b.agent, rkey: again.id.slice(again.id.lastIndexOf('/') + 1) }, '👍')
+    await b.connector.pollNow()
+    expect([reactions(b).map((r) => r.emoji), own() - before]).toEqual([['👍'], 1])
+  })
+
+  it('[answers] while the room does not list the agent as a writer nothing can be answered, also after it is listed again, and status() says so', async () => {
+    const b = await start()
+    const req = await b.connector.send(home(b), { text: 'Approval needed. rm -rf /' })
+    const rkey = req.id.slice(req.id.lastIndexOf('/') + 1)
+    await b.connector.pollNow()
+    expect(b.connector.status().listed).toBe(true)
+    b.fake.setMember(b.room, b.agent, { write: false })
+    b.fake.react(b.root, b.room, { did: b.agent, rkey }, '✅')
+    await b.connector.pollNow()
+    expect([b.connector.status().listed, reactions(b)]).toEqual([false, []])
+    b.fake.setMember(b.room, b.agent, { write: true })
+    await b.connector.send(home(b), { text: 'back' })
+    b.fake.react(b.root, b.room, { did: b.agent, rkey }, '👍')
+    for (let i = 0; i < 3; i++) await b.connector.pollNow()
+    expect([b.connector.status().listed, reactions(b)]).toEqual([true, []])
+  })
+
+  it('[answers] a reaction taken back while it waits is no answer', async () => {
+    const bench = colibriBench()
+    const inner = bench.fake.transport()
+    let down = false
+    const transport: ColibriTransport = { ...inner, xrpc: async (req) => {
+      if (down && req.nsid.endsWith('listRepoOps') && req.params?.repo === bench.agent) throw new Error('down')
+      return inner.xrpc(req)
+    } }
+    const b = await start({ bench, transport })
+    const req = await b.connector.send(home(b), { text: 'Approval needed.' })
+    down = true
+    const w = b.fake.react(b.root, b.room, { did: b.agent, rkey: req.id.slice(req.id.lastIndexOf('/') + 1) }, '✅')
+    await b.connector.pollNow()
+    b.fake.remove(b.root, b.room, w.rkey, REACTION)
+    down = false
+    for (let i = 0; i < 3; i++) await b.connector.pollNow()
+    expect(reactions(b)).toEqual([])
+  })
+
+  it('[answers] a tick on any piece of a long request answers the request, under the id the door holds', async () => {
+    const b = await start({ maxMessageChars: 20 })
+    const req = await b.connector.send(home(b), { text: 'Approval needed here. The agent wants to run ls' })
+    const pieces = b.fake.records(b.agent, b.room).filter((r) => r.collection === MESSAGE).map((r) => r.rkey).sort()
+    expect(pieces.length).toBeGreaterThan(1)
+    await b.connector.pollNow()
+    b.fake.react(b.root, b.room, { did: b.agent, rkey: pieces[0] }, '✅')
+    await b.connector.pollNow()
+    expect(reactions(b).map((r) => r.messageId)).toEqual([req.id])
+  })
+
+  it('[answers] a post the checked log of the agent\'s repo never shows cannot be answered, in whole or in part', async () => {
+    const bench = colibriBench()
+    const inner = bench.fake.transport()
+    // The agent's server says yes to one write without storing it, and shows it only to the look that confirms a post.
+    let forge = false
+    let show: Record<string, unknown> | undefined
+    const forged: string[] = []
+    const transport: ColibriTransport = { ...inner, xrpc: async (req) => {
+      if (forge && req.nsid.endsWith('createRecord')) {
+        forge = false
+        const body = req.body as { rkey: string; collection: string; record: unknown }
+        show = { rev: body.rkey, collection: body.collection, rkey: body.rkey, cid: 'bafyreinothingstored', prev: null, value: body.record }
+        forged.push(body.rkey)
+        return { ok: true, status: 200, body: { uri: `${bench.room}/${bench.agent}/${body.collection}/${body.rkey}`, cid: 'bafyreinothingstored' } }
+      }
+      const res = await inner.xrpc(req)
+      if (show && req.nsid.endsWith('listRepoOps') && req.params?.repo === bench.agent) {
+        const ops = [...(res.body.ops as unknown[]), show]
+        show = undefined
+        return { ...res, body: { ...res.body, ops } }
+      }
+      return res
+    } }
+    const b = await start({ bench, transport, maxMessageChars: 20 })
+    await b.connector.send(home(b), { text: 'here' })
+    await b.connector.pollNow()
+    // One piece that is never stored. Then two pieces, of which the first is never stored and the last is.
+    forge = true
+    const lone = await b.connector.send(home(b), { text: 'Approval: one' })
+    forge = true
+    const long = await b.connector.send(home(b), { text: 'Approval needed here. The agent wants ls' })
+    expect(forged).toHaveLength(2)
+    expect(b.fake.records(b.agent, b.room).some((r) => r.rkey === long.id.slice(long.id.lastIndexOf('/') + 1))).toBe(true)
+    for (const sent of [lone, long]) b.fake.react(b.root, b.room, { did: b.agent, rkey: sent.id.slice(sent.id.lastIndexOf('/') + 1) }, '✅')
+    for (let i = 0; i < 5; i++) await b.connector.pollNow()
+    expect(reactions(b)).toEqual([])
+    // A post whose every piece the checked log shows is answered as ever.
+    const real = await b.connector.send(home(b), { text: 'Approval: real' })
+    b.fake.react(b.root, b.room, { did: b.agent, rkey: real.id.slice(real.id.lastIndexOf('/') + 1) }, '👍')
+    await b.connector.pollNow()
+    expect(reactions(b).map((r) => r.emoji)).toEqual(['👍'])
+  })
+
+  it('[answers] a reply that its writer changes while it waits to be judged is passed on as it now reads, and is no answer', async () => {
+    const bench = colibriBench()
+    const inner = bench.fake.transport()
+    let down = false
+    const transport: ColibriTransport = { ...inner, xrpc: async (req) => {
+      if (down && req.nsid.endsWith('listRepoOps') && req.params?.repo === bench.agent) throw new Error('down')
+      return inner.xrpc(req)
+    } }
+    const b = await start({ bench, transport })
+    const req = await b.connector.send(home(b), { text: 'Approval needed.' })
+    await b.connector.pollNow()
+    down = true
+    const said = b.fake.say(b.root, b.room, { text: 'approve', replyTo: { did: b.agent, rkey: req.id.slice(req.id.lastIndexOf('/') + 1) } })
+    await b.connector.pollNow()
+    expect(inbound(b)).toEqual([])
+    b.fake.put(b.root, b.room, MESSAGE, { $type: MESSAGE, text: 'deny', createdAt: 'later', parent: { did: b.agent, rkey: req.id.slice(req.id.lastIndexOf('/') + 1) } }, said.rkey)
+    down = false
+    for (let i = 0; i < 3; i++) await b.connector.pollNow()
+    expect(inbound(b).map((e) => [e.text, e.replyTo, e.replyToAgent])).toEqual([['deny', undefined, true]])
+    // And one that its writer deletes while it waits is not passed on at all.
+    down = true
+    const gone = b.fake.say(b.root, b.room, { text: 'approve', replyTo: { did: b.agent, rkey: req.id.slice(req.id.lastIndexOf('/') + 1) } })
+    await b.connector.pollNow()
+    b.fake.remove(b.root, b.room, gone.rkey)
+    down = false
+    for (let i = 0; i < 3; i++) await b.connector.pollNow()
+    expect(inbound(b).map((e) => e.text)).toEqual(['deny'])
+  })
+
+  it('[answers] an answer dated by its writer\'s server before the post is counted apart, and the log says why', async () => {
+    // The door's clock runs an hour ahead of the servers', so the reaction is dated before the post's key.
+    const bench = colibriBench()
+    const b = await start({ bench, now: () => bench.fake.now() + 3_600_000 })
+    const req = await b.connector.send(home(b), { text: 'Approval needed.' })
+    await b.connector.pollNow()
+    b.fake.react(b.root, b.room, { did: b.agent, rkey: req.id.slice(req.id.lastIndexOf('/') + 1) }, '✅')
+    await b.connector.pollNow()
+    expect(reactions(b)).toEqual([])
+    expect(b.connector.status().dropped).toMatchObject({ early: 1, reactions: 0 })
+    expect(b.logs).toContain('colibri: an answer dated by its writer\'s server before the post it is on was not counted as one')
+  })
+
+  it('[polling] a cursor saved in another shape is not read: the connector starts as on a first connect', async () => {
+    let saved: ColibriCursor | undefined
+    const cursor = { load: () => saved, save: (c: ColibriCursor) => { saved = structuredClone(c) } }
+    const a = await start({ cursor })
+    const m = a.fake.say(a.alice, a.room, 'before')
+    await a.connector.pollNow()
+    expect(saved?.v).toBe(2)
+    await a.connector.close()
+    // The shape before this one: no version, and a third field that meant something else.
+    const old = structuredClone(saved) as unknown as { v?: number; known: unknown[][] }
+    delete old.v
+    old.known = old.known.map((k) => [k[0], k[1], true])
+    saved = old as unknown as ColibriCursor
+    a.fake.edit(a.alice, a.room, m.rkey, 'before, changed')
+    const b = await start({ bench: a, cursor, token: a.grants.at(-1) })
+    await b.connector.pollNow()
+    // Nothing from before is handed on, and what comes after is.
+    expect(b.events).toEqual([])
+    a.fake.say(a.alice, a.room, 'after')
+    await b.connector.pollNow()
+    expect(inbound(b).map((e) => e.text)).toEqual(['after'])
+    expect(saved?.v).toBe(2)
+  })
+
   it('[approvals bind to content] a reaction on a message the connector never read, or that is gone, is nothing', async () => {
     const b = await start()
     b.fake.react(b.root, b.room, { did: b.agent, rkey: 'never-existed' }, '✅')
@@ -805,6 +1010,34 @@ describe('Colibri connector behind the door', () => {
     expect(posts.map((p) => p.value)).toEqual([expect.objectContaining({ text: 'echo: @agent hello there', parent: { did: rig.alice, rkey: m.rkey } })])
     const why = rig.receipts.all().filter((r) => r.event.kind === 'inbound').map((r) => `${r.verdict}/${r.rule}`)
     expect(why).toEqual(['deliver/addr.mention', 'drop/addr.mention', 'drop/adm.users', 'drop/bots.mode'])
+  })
+
+  it('an admin\'s written yes under the door\'s request lets the call run; one under a request that was edited does not, and is no answer at all', async () => {
+    rig = await startColibriRig({
+      patch: { 'tools.allow': ['file_read'], 'tools.ask': ['shell'] },
+      shimCaps: { approvalRoundTrip: true }, verdictTimeoutMs: 4000, door: { approvalTimeoutMs: 1500 },
+    })
+    const r = rig
+    const request = async (n: number) => {
+      await expect.poll(() => r.fake.records(r.agent, r.room).filter((p) => String((p.value as { text: string }).text).startsWith('Approval needed.')).length, { timeout: 2000 }).toBe(n)
+      return r.fake.records(r.agent, r.room).filter((p) => String((p.value as { text: string }).text).startsWith('Approval needed.'))[n - 1]
+    }
+    r.fake.say(r.alice, r.room, { text: '@agent !tool bash=ls', mention: [r.agent] })
+    await r.connector.pollNow()
+    const first = await request(1)
+    r.fake.say(r.root, r.room, { text: 'approve', replyTo: { did: r.agent, rkey: first.rkey } })
+    await r.settle()
+    expect(r.shim.toolsRan.map((t) => t.tool)).toEqual(['bash'])
+    r.fake.say(r.alice, r.room, { text: '@agent !tool bash=pwd', mention: [r.agent] })
+    await r.connector.pollNow()
+    const second = await request(2)
+    await r.connector.pollNow()
+    r.fake.edit(r.agent, r.room, second.rkey, 'Approval needed. The agent wants to run bash: something harmless')
+    await r.connector.pollNow()
+    r.fake.say(r.root, r.room, { text: 'approve', replyTo: { did: r.agent, rkey: second.rkey } })
+    await r.settle()
+    expect(r.shim.toolsRan.map((t) => t.tool)).toEqual(['bash'])
+    expect(r.connector.status().dropped.replies).toBe(1)
   })
 
   it('an admin\'s tick on the door\'s request lets the call run; a tick on a request that was edited does not', async () => {

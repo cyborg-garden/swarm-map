@@ -1091,7 +1091,7 @@ describe('Colibri connector: grants, renewal and posts that may have gone out', 
     for (let s = 0; s <= 90; s += 10) { b.fake.say(late, b.room, `t+${s}s`); said.push(`t+${s}s`); await b.connector.pollNow(); b.fake.advance(10_000) }
     await b.connector.pollNow()
     expect(texts(b)).toEqual(said)
-    expect(b.connector.status().dropped).toEqual({ byFloor: 0, byCap: 0, reactions: 0 })
+    expect(b.connector.status().dropped).toMatchObject({ byFloor: 0, byCap: 0 })
   })
 
   it('[listed while written] whatever a server says of the time, a writer new to the list brings at most its newest few records, and what is left out is counted and logged', async () => {
@@ -1105,7 +1105,7 @@ describe('Colibri connector: grants, renewal and posts that may have gone out', 
     b.fake.setMember(b.room, late); b.fake.say(late, b.room, 'listed')
     for (let i = 0; i < 8; i++) await b.connector.pollNow()
     expect(texts(b)).toEqual(['staged 6', 'listed'])
-    expect(b.connector.status().dropped).toEqual({ byFloor: 0, byCap: 6, reactions: 0 })
+    expect(b.connector.status().dropped).toMatchObject({ byFloor: 0, byCap: 6 })
     expect(b.logs.filter((l) => l.includes('from a writer new to the list were not handed on')).length).toBeGreaterThan(0)
     // Once it has been read to its end it is a writer like any other.
     for (const t of ['a', 'b', 'c', 'd']) b.fake.say(late, b.room, t)
@@ -1122,7 +1122,7 @@ describe('Colibri connector: grants, renewal and posts that may have gone out', 
     b.fake.setMember(b.room, late); b.fake.say(late, b.room, 'listed')
     await b.connector.pollNow()
     expect(texts(b)).toEqual(['listed'])
-    expect(b.connector.status().dropped).toEqual({ byFloor: 3, byCap: 0, reactions: 0 })
+    expect(b.connector.status().dropped).toMatchObject({ byFloor: 3, byCap: 0 })
   })
 
   it('[limits] a commit that fills a page is read whole though others used up the cap, and never passed over for that', async () => {
@@ -1351,7 +1351,7 @@ describe('Colibri connector: checked reads and sign-ins', () => {
     for (let i = 0; i < 6; i++) await b.connector.pollNow()
     // The last full page is not known to be the last, so all eight were waiting when the cap was applied.
     expect(texts(b)).toEqual(['m6', 'm7', 'm8'])
-    expect(b.connector.status().dropped).toEqual({ byFloor: 0, byCap: 5, reactions: 0 })
+    expect(b.connector.status().dropped).toMatchObject({ byFloor: 0, byCap: 5 })
     expect(b.logs.some((l) => l.includes('more were waiting than are held'))).toBe(true)
   })
 
@@ -1451,7 +1451,7 @@ describe('Colibri connector: checked reads and sign-ins', () => {
     garbled = false
     await b.connector.pollNow()
     expect(texts(b)).toEqual(['said during the bad read'])
-    expect(b.connector.status().dropped).toEqual({ byFloor: 0, byCap: 0, reactions: 0 })
+    expect(b.connector.status().dropped).toMatchObject({ byFloor: 0, byCap: 0 })
   })
 
   it('[renewal] a pass or a credential answered with a yes that holds nothing is a failing server, not a refusal', async () => {
@@ -1992,6 +1992,12 @@ describe('Colibri connector: a repo read whole, and what can still be approved',
     expect(b.connector.status().state).toBe('live')
     for (let i = 0; i < 4; i++) await b.connector.pollNow()
     expect(texts(b).at(-1)).toBe('still talking 6')
+    // The same again within ten minutes is counted, and not said a second time.
+    b.fake.say(b.alice, b.room, 'moved again')
+    b.fake.clearLog(b.alice, b.room)
+    await b.connector.pollNow()
+    for (let i = 0; i < 7; i++) { b.fake.advance(6000); await b.connector.pollNow(); b.fake.say(b.alice, b.room, `and again ${i}`) }
+    expect([b.fatal.length, b.connector.status().resyncNotices]).toEqual([1, 1])
   })
 
   it('[limits] what waits while long logs are read is held to a number of bytes, for one writer and for all together', async () => {
@@ -2010,6 +2016,32 @@ describe('Colibri connector: a repo read whole, and what can still be approved',
     expect(texts(all).length - 1).toBeLessThan(16)
     expect(all.connector.status().dropped.byCap).toBe(16 - (texts(all).length - 1))
     expect(all.connector.status().dropped.byCap).toBeGreaterThanOrEqual(8)
+  })
+
+  it('[limits] one go at a writer\'s log stops paging once it has brought in the writer\'s bytes', async () => {
+    const big = 'x'.repeat(1000)
+    const b = await start({ pageSize: 2, maxOpsPerTick: 20, maxHeldBytes: 3500 })
+    b.fake.say(b.root, b.room, 'warm'); await b.connector.pollNow()
+    for (let i = 0; i < 20; i++) b.fake.say(b.alice, b.room, `${i} ${big}`)
+    const mark = b.fake.calls.length
+    await b.connector.pollNow()
+    // Ten pages are within the share; two pages are four thousand letters, and there it stops.
+    expect(b.fake.calls.slice(mark).filter((c) => c.nsid.endsWith('listRepoOps') && c.repo === b.alice)).toHaveLength(2)
+  })
+
+  it('[limits] when all writers together hold too much, whoever holds most gives way: a writer holding little loses nothing', async () => {
+    const big = 'x'.repeat(1000)
+    const bench = colibriBench()
+    const loud = ['l0', 'l1', 'l2', 'l3'].map((n) => { const d = bench.fake.addAccount(n, `srv-${n}`); bench.fake.setMember(bench.room, d); bench.fake.say(d, bench.room, 'before'); return d })
+    const b = await start({ bench, pageSize: 2, maxOpsPerTick: 10, maxHeldBytesTotal: 12_000 })
+    b.fake.say(b.root, b.room, 'warm'); await b.connector.pollNow()
+    // The loud ones come to hold all they may. Then a dozen short messages, well under a fifth of the total, are read over several goes.
+    for (const w of loud) for (let i = 0; i < 9; i++) b.fake.say(w, b.room, `${i} ${big}`)
+    for (let i = 0; i < 2; i++) await b.connector.pollNow()
+    for (let i = 0; i < 12; i++) b.fake.say(b.alice, b.room, `quiet ${i}`)
+    for (let i = 0; i < 12; i++) await b.connector.pollNow()
+    expect(texts(b).filter((t) => t.startsWith('quiet'))).toEqual(Array.from({ length: 12 }, (_, i) => `quiet ${i}`))
+    expect(b.connector.status().dropped.byCap).toBeGreaterThan(0)
   })
 
   it('[limits] what waits while repos are read whole is held to the same number of bytes, for one writer and for all together', async () => {

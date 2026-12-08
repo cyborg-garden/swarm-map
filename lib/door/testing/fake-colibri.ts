@@ -133,6 +133,8 @@ export interface FakeColibri {
   sayMany(did: string, space: string, texts: string[]): Written[]
   now(): number
   advance(ms: number): void
+  /** Set the clock of one account's server ahead (or, below zero, behind) by so much: its revisions are dated by it. */
+  skew(did: string, ms: number): void
   /** Whether a credential string would still be honoured for its space. */
   credentialGood(credential: string): boolean
   /** The credentials issued so far, newest last. */
@@ -164,9 +166,10 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
    * as things happen.
    */
   const B32 = '234567abcdefghijklmnopqrstuvwxyz'
-  const tid = (): string => {
+  const skews = new Map<string, number>()
+  const tid = (did?: string): string => {
     clock += 1
-    let n = clock * 1000
+    let n = (clock + (did === undefined ? 0 : skews.get(did) ?? 0)) * 1000
     let out = ''
     for (let i = 0; i < 11; i++) { out = B32[n % 32] + out; n = Math.floor(n / 32) }
     // The last two characters name the clock that made it.
@@ -221,7 +224,7 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
     const key = `${collection}/${rkey}`
     const prev = repo.records.get(key)?.cid ?? null
     const cid = value === null ? null : cidOf(value)
-    const rev = sameRev ?? tid()
+    const rev = sameRev ?? tid(did)
     // The op that is replaced keeps its place in the log and loses its body.
     for (const op of repo.ops) if (op.collection === collection && op.rkey === rkey) op.value = null
     repo.ops.push({ rev, collection, rkey, cid, prev, value })
@@ -478,6 +481,7 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
     },
     now: () => clock,
     advance(ms) { clock += ms },
+    skew(did, ms) { skews.set(did, ms) },
     credentialGood(credential) {
       const c = credentials.get(credential)
       return c !== undefined && !revoked.has(c.jti) && clock < c.exp

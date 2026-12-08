@@ -105,6 +105,8 @@ export class ColibriNotSent extends Error {}
 
 /** What the connector remembers between runs, so nothing is delivered twice. It holds no secret and no text. */
 export interface ColibriCursor {
+  /** The shape this was saved in. A cursor of another shape is left unread, and the connector starts as on a first connect. */
+  v?: number
   space: string
   /** Per writer, the last revision handed on. */
   revs: Record<string, string>
@@ -221,7 +223,11 @@ export interface ColibriStatus {
   /** Whether any token or credential is in memory here. Never true once closed, stopped or revoked. */
   holding: boolean
   /** Records that were not handed on: of a writer new to the list, older than the last look (`byFloor`) or beyond its newest few; of any writer, beyond what is held while its repo is read (`byCap`). */
-  dropped: { byFloor: number; byCap: number; reactions: number }
+  dropped: { byFloor: number; byCap: number; reactions: number; replies: number; early: number }
+  /** Whether the room listed the agent as a writer at the last look. While it does not, no post can be answered. */
+  listed: boolean
+  /** How often a whole read that keeps starting again was held back from being said out loud. */
+  resyncNotices: number
   /** Writers whose repo is being read whole because its log stopped adding up: how many pages are read, how often it failed, how often it started again because the repo changed, and why last. Absent when there are none. */
   resync?: { writer: string; pages: number; tries: number; restarts: number; why?: string }[]
 }
@@ -406,6 +412,8 @@ const REACTION_READS = 3
 const TRACK_MAX = 5000
 /** How often a whole read may start again because its repo changed, before that is said out loud. */
 const RESTARTS_LOUD = 5
+/** The shape of the cursor. One saved in any other shape is not read. */
+const CURSOR_VERSION = 2
 const MAX_PENDING = 200
 
 /** A time in microseconds as a revision: text that sorts in time order, as servers write them. */
@@ -422,8 +430,12 @@ function tidOf(micros: number): string {
  * `unread` marks a message whose body has not been read yet: only a version already replaced was seen.
  */
 interface Known { cid: string; unread?: boolean }
-/** A reaction waiting to be judged: its record, the revision its writer's server made it at, and how many reads it has waited. */
-interface Reacted { id: string; rev: string; event: ReactionEvent; reads: number }
+/**
+ * What may be an answer to a post of the door's, waiting to be judged: a reaction on it, or a reply
+ * under it. `target` is the message it points at, `rev` the revision its writer's server made it at,
+ * `after` the number of reads of the agent's own repo begun when it was read, `reads` how long it has waited.
+ */
+interface Candidate { id: string; rev: string; target: string; after: number; reads: number; event: ReactionEvent | ConnectorInbound }
 /** A post the connector wrote and confirmed: the key of its last piece, and for every piece the hash it went out with and whether the checked log of the agent's repo has shown it. */
 interface Sent { rkey: string; parts: { rkey: string; cid: string; seen: boolean }[] }
 /** `size` is roughly what the op holds in memory, worked out once. */
@@ -439,7 +451,7 @@ interface Whole { rev: string; hash: SetHash; cursor: string | undefined; ops: O
  */
 interface Partial { since: string | undefined; cursor: string | undefined; hash: SetHash; rev: string | undefined; held: Op[]; bytes?: number; track?: Map<string, string> }
 /** What one read of a repo brought: the ops to hand on, and the state to keep if they are used. */
-interface RepoRead { ops: Op[]; done: boolean; next: Partial; whole?: boolean }
+interface RepoRead { ops: Op[]; done: boolean; next: Partial; whole?: boolean; started?: number }
 interface Held { value: string; space: string }
 interface Written { id: string; rkey: string; cid: string }
 
@@ -504,13 +516,21 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   const benched = new Map<string, number>()
   let pollNo = 0
   const MEMBERS_KEY = '\nmembers'
-  const dropped = { byFloor: 0, byCap: 0, reactions: 0 }
+  const dropped = { byFloor: 0, byCap: 0, reactions: 0, replies: 0, early: 0 }
+  /** Reads of the agent's own repo: how many were begun, and which of them was the last to be checked and used. */
+  let ownStarts = 0
+  let ownApplied = 0
+  /** Whether the room listed the agent as a writer at the last look. */
+  let listedSelf = true
+  /** Per writer, when it was last said out loud that its whole read keeps starting again, and how often that happened. */
+  const noticed = new Map<string, number>()
+  let resyncNotices = 0
   /** The posts this connector wrote and confirmed, since it connected. Only a reaction on one of these is an answer. */
   const sent = new Map<string, Sent>()
   /** When the list was last looked at. A writer new to the list is read from then on. */
   let seenAt: number | undefined
   /** Reactions whose message has not been read yet. Each waits a few reads, in memory only. */
-  const pending = new Map<string, Reacted>()
+  const pending = new Map<string, Candidate>()
   /** Records the agent tried to write and could not confirm. They are never handed back as heard. */
   const ownWrites = new Set<string>()
   let lastOwnMicros = 0
@@ -532,7 +552,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
 
   let live = false
   let revoked = false
-  let state: Omit<ColibriStatus, 'holding' | 'dropped'> = { state: 'idle' }
+  let state: Omit<ColibriStatus, 'holding' | 'dropped' | 'listed' | 'resyncNotices'> = { state: 'idle' }
   /** Bumped by every stop and every connect, so work that was under way can tell, and keep nothing. */
   let gen = 0
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -620,7 +640,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
 
   function saveCursor(): void {
     opts.cursor?.save({
-      space, revs: Object.fromEntries(revs),
+      v: CURSOR_VERSION, space, revs: Object.fromEntries(revs),
       known: [...known].map(([id, k]) => (k.unread ? [id, k.cid, true] : [id, k.cid])),
       reactions: [...reactionsSeen],
       listed: [...listed],
@@ -905,9 +925,11 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
     let done = false
     let commit: Raw | undefined
     const until = now() + writerBudgetMs
+    // What one go brings in is held to the writer's bytes too: past them the paging stops, and goes on next time.
+    let bytes = 0
     for (let page = 0; page < maxPages && !done; page++) {
       // The first page is always asked for. A further one only while there is time and room left.
-      if (page > 0 && (now() >= until || (budget !== undefined && budget.left < pageSize))) break
+      if (page > 0 && (now() >= until || (budget !== undefined && budget.left < pageSize) || bytes >= maxHeldBytes)) break
       const res = await read(my, which, repo, 'com.atproto.space.listRepoOps', { space: target, repo, since: from.since, limit: String(pageSize), cursor })
       if (!res.ok) {
         // A repo nothing was ever written to is not there. Where nothing was read from it before, that is an empty repo.
@@ -938,6 +960,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
         rev = op.rev
       }
       ops.push(...got)
+      for (const op of got) bytes += sizeOf(op)
       // Every page draws on the room's cap, one that holds nothing too.
       if (budget) budget.left -= Math.max(1, got.length)
       const next = short(res.body.cursor) ? res.body.cursor : undefined
@@ -982,9 +1005,14 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
         mark.restarts = (mark.restarts ?? 0) + 1
         mark.why = 'its repo changed while it was being read, so the read started again'
         if (mark.restarts === RESTARTS_LOUD) {
-          const why = `the repo of ${which === 'room' ? repo : authority} keeps changing while it is read whole, so nothing new of it is heard`
-          log(`colibri: ${why}`)
-          opts.onFatal?.(why)
+          // Said once a writer in `resyncMaxMs`, however often it happens: the rest are counted.
+          if (now() - (noticed.get(key) ?? -Infinity) < resyncMaxMs) resyncNotices++
+          else {
+            noticed.set(key, now())
+            const why = `the repo of ${which === 'room' ? repo : authority} keeps changing while it is read whole, so nothing new of it is heard`
+            log(`colibri: ${why}`)
+            opts.onFatal?.(why)
+          }
         }
       }
       w = undefined
@@ -1067,18 +1095,30 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
     }
   }
 
+  /** The post of the door's that a message of the agent's belongs to: itself, or the post it is a piece of. */
+  function requestOf(messageId: string): string | undefined {
+    if (sent.has(messageId)) return messageId
+    const at = parseRecordId(messageId, space)
+    if (at?.did !== self) return undefined
+    for (const [id, s] of sent) if (s.parts.some((p) => p.rkey === at.rkey)) return id
+    return undefined
+  }
+
   /**
-   * Whether a reaction is an answer to a post of the door's. This is the only place that says so.
-   * It is one only when all of this can be shown: the connector wrote the post and confirmed it since
-   * it connected; the checked log of the agent's own repo has shown the post at the hash it went out
-   * with, and has shown that key at no other hash and never deleted, in every op from before the
-   * post to where the repo is read to now; that repo is read as far as the room lists it; and the
-   * reaction was made, by its writer's server's word, after the post's key. Anything that is not
-   * shown counts against it.
+   * Whether a reaction or a reply is an answer to a post of the door's. This is the only place that
+   * says so. It answers with the post's id only when all of this is shown: the connector wrote the
+   * post and confirmed it since it connected; a read of the agent's own repo that began after the
+   * answer was read has been checked and used; the checked log has shown every piece of the post at
+   * the hash it went out with, and none of those keys at any other hash or deleted, in every op from
+   * before the post to that read; and the answer was made, by its writer's server's word, after the
+   * post's key. `'early'` says it was made before the post. Anything else not shown is `undefined`.
    */
-  function approvable(r: Reacted, behind: boolean): boolean {
-    const s = sent.get(r.event.messageId)
-    return s !== undefined && s.parts.every((p) => p.seen) && !behind && TID.test(s.rkey) && TID.test(r.rev) && r.rev > s.rkey
+  function approvable(c: Candidate): string | undefined {
+    const request = requestOf(c.target)
+    const s = request === undefined ? undefined : sent.get(request)
+    if (!s || !TID.test(s.rkey) || !TID.test(c.rev)) return undefined
+    if (c.rev <= s.rkey) return 'early'
+    return s.parts.every((p) => p.seen) && ownApplied > c.after ? request : undefined
   }
 
   /**
@@ -1102,24 +1142,34 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   }
 
   /**
-   * Hold what waits of one writer to a number of records and of bytes, and all writers together to
-   * a number of bytes: the oldest are left out and counted. Returns the bytes still held.
+   * Hold what waits of one writer to a number of records and of bytes: its oldest are left out and
+   * counted. Then hold all writers together to a number of bytes: the oldest of whoever holds most
+   * is left out, again and again, so a writer holding less than its even share loses nothing.
+   * Returns the bytes this writer still holds.
    */
   function trim(key: string, ops: Op[]): number {
-    let others = 0
-    for (const [k, p] of partial) if (k !== key) others += p.bytes ?? 0
-    for (const [k, w] of wholes) if (k !== key) others += w.bytes
     ops.sort(byRev)
-    let bytes = 0
-    for (const o of ops) bytes += sizeOf(o)
+    const mine = { ops, bytes: 0 }
+    for (const o of ops) mine.bytes += sizeOf(o)
     let over = 0
-    while (over < ops.length && (ops.length - over > maxHeld || bytes > maxHeldBytes || bytes + others > maxHeldBytesTotal)) bytes -= sizeOf(ops[over++])
-    if (over > 0) {
-      ops.splice(0, over)
-      dropped.byCap += over
-      log(`colibri: ${over} records of one writer were not handed on: more were waiting than are held while a repo is read`)
+    const shed = (h: { ops: Op[]; bytes: number }): void => { h.bytes -= sizeOf(h.ops.shift() as Op); over++ }
+    while (mine.ops.length > maxHeld || mine.bytes > maxHeldBytes) shed(mine)
+    const holders: { ops: Op[]; bytes: number }[] = [mine]
+    for (const [k, p] of partial) if (k !== key) holders.push({ ops: p.held, bytes: p.bytes ?? 0 })
+    for (const [k, w] of wholes) if (k !== key) holders.push(w)
+    const total = (): number => holders.reduce((n, h) => n + h.bytes, 0)
+    while (total() > maxHeldBytesTotal) {
+      const most = holders.reduce((a, b) => (b.bytes > a.bytes ? b : a))
+      if (most.ops.length === 0) break
+      shed(most)
     }
-    return bytes
+    // What the others still hold is written back where it is kept.
+    for (const [k, p] of partial) if (k !== key) p.bytes = holders.find((h) => h.ops === p.held)?.bytes ?? p.bytes
+    if (over > 0) {
+      dropped.byCap += over
+      log(`colibri: ${over} records were not handed on: more were waiting than are held while a repo is read`)
+    }
+    return mine.bytes
   }
 
   /**
@@ -1223,8 +1273,18 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   }
 
   /** Turn one writer's new ops into events, and keep what they change. Reactions are held back until every writer is applied. */
-  function apply(repo: string, ops: Op[], out: ConnectorEvent[], reactions: Reacted[]): void {
+  function apply(repo: string, ops: Op[], out: ConnectorEvent[]): void {
     const fresh = new Map<string, Op>()
+    // A message is handed on as it is, unless it is a reply under a post of the agent's: that may be an
+    // answer, and waits to be judged. One under a post that cannot be answered goes on without the reference.
+    const hear = (id: string, e: ConnectorInbound, op: Op): void => {
+      const under = e.replyTo === undefined ? undefined : parseRecordId(e.replyTo, space)
+      if (!under || under.did !== self) { out.push(e); return }
+      if ((requestOf(e.replyTo as string) || sending > 0) && pending.size < MAX_PENDING) { pending.set(id, { id, rev: op.rev, target: e.replyTo as string, after: ownStarts, reads: 0, event: e }); return }
+      delete e.replyTo
+      dropped.replies++
+      out.push(e)
+    }
     for (const op of ops) {
       const id = recordId(space, repo, op.collection, op.rkey)
       // A record the agent tried to write and could not confirm is its own doing, not something heard.
@@ -1234,18 +1294,30 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       }
       if (op.collection === REACTION) {
         const v = op.value as Raw | null
-        // A reaction that was taken off again has no body left, and is nothing.
+        // A reaction that was taken off again has no body left, and is nothing: also one that was waiting.
+        if (op.cid === null) pending.delete(id)
         if (op.cid === null || reactionsSeen.has(id) || !v) continue
         if (!short(v.emoji) || v.emoji.length > 64 || !short(v.target?.did) || !short(v.target?.rkey)) { sawReaction(id); continue }
         const messageId = recordId(space, v.target.did, MESSAGE, v.target.rkey)
         // A reaction is only ever an answer to a post this connector made. On anything else it is nothing, and
         // nothing waits for it. While a post is being made, one on the agent's repo waits to see what was posted.
-        if (v.target.did !== self || (!sent.has(messageId) && sending === 0)) { sawReaction(id); continue }
-        reactions.push({ id, rev: op.rev, reads: 0, event: { kind: 'reaction', surface: 'colibri', room: space, emoji: v.emoji, messageId, sender: sender(repo) } })
+        if (v.target.did !== self || (!requestOf(messageId) && sending === 0)) { sawReaction(id); continue }
+        if (pending.size >= MAX_PENDING) { sawReaction(id); dropped.reactions++; continue }
+        pending.set(id, { id, rev: op.rev, target: messageId, after: ownStarts, reads: 0, event: { kind: 'reaction', surface: 'colibri', room: space, emoji: v.emoji, messageId, sender: sender(repo) } })
         continue
       }
       if (op.collection !== MESSAGE) continue
       const had = known.get(id)
+      // A reply that was waiting to be judged and has changed or gone since is no answer.
+      const waited = pending.get(id)
+      if (waited && had && had.cid !== op.cid) {
+        pending.delete(id)
+        dropped.replies++
+        const event = op.cid === null || op.value === null ? undefined : toInbound(repo, op.rkey, op.value, ctx)
+        remember(id, op.cid === null ? { cid: '' } : op.value === null ? { cid: op.cid, unread: true } : { cid: op.cid })
+        if (event) { delete event.replyTo; out.push(event) }
+        continue
+      }
       if (op.cid === null) {
         // Made and deleted before it was ever read: there is nothing to take back. If it comes back at this key, it was swapped.
         if (fresh.delete(id)) continue
@@ -1259,7 +1331,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
         if (op.value === null) { remember(id, { cid: op.cid, unread: true }); continue }
         const event = toInbound(repo, op.rkey, op.value, ctx)
         remember(id, { cid: op.cid })
-        if (event) out.push(event)
+        if (event) hear(id, event, op)
       } else if (had) {
         // The same content again is a replay. Anything else is an edit.
         if (had.cid === op.cid) continue
@@ -1278,7 +1350,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       if (op.value === null) { remember(id, { cid: op.cid as string, unread: true }); continue }
       const event = toInbound(repo, op.rkey, op.value, ctx)
       remember(id, { cid: op.cid as string })
-      if (event) out.push(event)
+      if (event) hear(id, event, op)
     }
   }
 
@@ -1314,6 +1386,9 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
 
       // Listed writers only: a repo the room does not list is never asked for. Each is read on its own,
       // so one that fails or never answers costs the others nothing.
+      // While the room does not list the agent as a writer, no post of its can be answered, now or later.
+      listedSelf = writers.has(self)
+      if (!listedSelf) sent.clear()
       const moved = [...writers].filter(([repo, rev]) => revs.get(repo) !== rev || partial.has(repo) || resync.has(repo)).map(([repo]) => repo)
       // What came back for a writer that is no longer listed, or for an earlier connect, is thrown away.
       for (const [repo, a] of arrived) if (a.my !== my || !writers.has(repo)) arrived.delete(repo)
@@ -1338,7 +1413,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
         if (n >= STRIKES_FREE) benched.set(repo, pollNo + Math.min(BENCH_MAX, 2 ** (n - STRIKES_FREE)))
       }
       // Nothing is kept about an account the room no longer lists.
-      for (const kept of [strikes, benched, turns, resync, wholes, slow]) for (const repo of [...kept.keys()]) if (repo !== MEMBERS_KEY && !writers.has(repo)) kept.delete(repo)
+      for (const kept of [strikes, benched, turns, resync, wholes, slow, noticed]) for (const repo of [...kept.keys()]) if (repo !== MEMBERS_KEY && !writers.has(repo)) kept.delete(repo)
       // Whoever was started longest ago goes first. Nothing else decides the order.
       const order = [...moved].sort((a, b) => (turns.get(a) ?? -1) - (turns.get(b) ?? -1))
       let started = 0
@@ -1347,11 +1422,13 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
         const budget = { left: share }
         started++
         turns.set(repo, pollNo)
+        const number = repo === self ? ++ownStarts : undefined
         const entry = { my, done: Promise.resolve() }
         inflight.set(repo, entry)
         entry.done = (async () => {
           try {
             const got = await readChecked(my, 'room', space, repo, budget, writers.get(repo))
+            if (got) got.started = number
             if (my === gen) { arrived.set(repo, { my, read: got }); settled(repo, got) }
           } catch (err) {
             if (my !== gen || err instanceof Stopped) return
@@ -1425,11 +1502,9 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       // The agent's own repo is set aside while a post of its own is being checked.
       if (sending > 0 && ready.delete(self)) waiting.add(self)
       const out: ConnectorEvent[] = []
-      const reactions: Reacted[] = [...pending.values()]
-      pending.clear()
       for (const repo of moved) {
         const ops = ready.get(repo)
-        if (ops) apply(repo, settle(repo, ops), out, reactions)
+        if (ops) apply(repo, settle(repo, ops), out)
       }
       const hand = (events: ConnectorEvent[]): void => { for (const e of events) for (const cb of listeners) { try { cb(e) } catch { log('colibri: a listener failed on an event') } } }
       hand(out)
@@ -1437,21 +1512,57 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       for (const repo of ready.keys()) {
         const got = reads.get(repo) as RepoRead
         keep(repo, got, undefined)
+        if (repo === self && got.started !== undefined) ownApplied = got.started
         if (got.next.rev !== undefined) revs.set(repo, got.next.rev)
         // A writer stops being new once its repo has been read to its end.
         floors.delete(repo)
       }
-      // Reactions are judged last, against the agent's own repo as it now stands checked. One that is not an
-      // answer yet waits a few reads of the room for that repo, and is then let go of and counted.
-      const behind = moved.includes(self) && !ready.has(self)
+      saveCursor()
+      // With something waiting to be judged, the agent's own repo is read once more, now: an answer is
+      // judged only against a read of that repo that began after the answer itself was read.
+      if (pending.size > 0 && listedSelf && sending === 0 && !inflight.has(self) && !arrived.has(self)) {
+        const number = ++ownStarts
+        let got: RepoRead | undefined
+        try { got = await readChecked(my, 'room', space, self, { left: maxOps }, writers.get(self)) } catch (err) { if (err instanceof Stopped || err instanceof Refused) throw err }
+        if (my !== gen) return
+        if (got && sending === 0) {
+          const place = revs.get(self)
+          if (!got.done) { if (!got.whole) keep(self, got, place) } else {
+            const own: ConnectorEvent[] = []
+            apply(self, settle(self, got.whole ? got.ops : [...got.next.held, ...got.ops.filter((o) => place === undefined || o.rev > place)]), own)
+            hand(own)
+            keep(self, got, undefined)
+            if (got.next.rev !== undefined) revs.set(self, got.next.rev)
+            floors.delete(self)
+            ownApplied = number
+          }
+        }
+      }
+      // What may be an answer is judged last, against the agent's own repo as it now stands checked. One
+      // that is not shown to be an answer waits a few reads of the room for that repo. Then a reaction is
+      // let go of and counted, and a reply goes on as an ordinary message, without its reference.
       const answers: ConnectorEvent[] = []
-      for (const r of reactions) {
-        if (approvable(r, behind)) { sawReaction(r.id); answers.push(r.event); continue }
+      for (const [id, c] of pending) {
+        const request = approvable(c)
+        const e = c.event
+        if (request !== undefined && request !== 'early') {
+          pending.delete(id)
+          if (e.kind === 'reaction') { sawReaction(id); answers.push({ ...e, messageId: request }) } else answers.push({ ...e, replyTo: request })
+          continue
+        }
         // Only one on a post that can still be answered, or on one being made right now, is worth waiting with.
-        if ((sent.has(r.event.messageId) || sending > 0) && ++r.reads <= REACTION_READS && pending.size < MAX_PENDING) { pending.set(r.id, r); continue }
-        sawReaction(r.id)
-        dropped.reactions++
-        log('colibri: a reaction that could not be shown to be on a post as it was made was not passed on')
+        if (request === undefined && (requestOf(c.target) !== undefined || sending > 0) && ++c.reads <= REACTION_READS) continue
+        pending.delete(id)
+        if (request === 'early') { dropped.early++; log('colibri: an answer dated by its writer\'s server before the post it is on was not counted as one') }
+        if (e.kind === 'reaction') {
+          sawReaction(id)
+          if (request !== 'early') { dropped.reactions++; log('colibri: a reaction that could not be shown to be on a post as it was made was not passed on') }
+        } else {
+          if (request !== 'early') dropped.replies++
+          const plain = { ...e }
+          delete plain.replyTo
+          answers.push(plain)
+        }
       }
       hand(answers)
       saveCursor()
@@ -1611,7 +1722,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       if (!loaded) {
         loaded = true
         const saved = opts.cursor?.load()
-        if (saved && saved.space === space) {
+        if (saved && saved.v === CURSOR_VERSION && saved.space === space) {
           for (const [repo, rev] of Object.entries(saved.revs)) revs.set(repo, rev)
           for (const [id, cid, unread] of saved.known) known.set(id, unread ? { cid, unread } : { cid })
           seenAt = saved.seenAt
@@ -1674,7 +1785,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       return id !== undefined && held ? { rolesOf: { [id]: held } } : {}
     },
     pollNow,
-    status: () => ({ ...state, dropped: { ...dropped }, ...(resync.size > 0 ? { resync: [...resync].map(([key, r]) => ({ writer: key === MEMBERS_KEY ? authority : key, pages: wholes.get(key)?.pages ?? 0, tries: r.tries, restarts: r.restarts ?? 0, ...(r.why ? { why: r.why } : {}) })) } : {}), holding: refreshToken !== undefined || session !== undefined || credential !== undefined || membersCredential !== undefined }),
+    status: () => ({ ...state, dropped: { ...dropped }, listed: listedSelf, resyncNotices, ...(resync.size > 0 ? { resync: [...resync].map(([key, r]) => ({ writer: key === MEMBERS_KEY ? authority : key, pages: wholes.get(key)?.pages ?? 0, tries: r.tries, restarts: r.restarts ?? 0, ...(r.why ? { why: r.why } : {}) })) } : {}), holding: refreshToken !== undefined || session !== undefined || credential !== undefined || membersCredential !== undefined }),
     async close() {
       drop()
       if (state.state !== 'stopped' && state.state !== 'revoked') state = { state: 'closed' }
