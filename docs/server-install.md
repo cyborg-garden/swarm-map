@@ -108,7 +108,7 @@ If you change Docker's `default-address-pools` or `bip`, add a matching ufw rule
 
 - Door agents are not supported by this install path yet.
 - The `swarmmap` user is in the `docker` group, which gives it root-level control of the server through Docker. Treat a dashboard owner or admin as someone with root on this machine, as the [security model](../README.md#security-model) says.
-- Sign-in has no rate limit of its own. The operator token is 256 random bits. Give each person a named account so access can be taken back from one person.
+- Keep the operator token for setup and recovery. Give each person a named account so access can be taken back from one person.
 - The server needs outbound access to the package repositories, GitHub, the npm registry and the container registry.
 
 ## If something fails
