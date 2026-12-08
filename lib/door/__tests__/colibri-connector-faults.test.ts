@@ -1124,6 +1124,20 @@ describe('Colibri connector: third review', () => {
     expect(b.logs).toContain('colibri: a session that was refused had its grant ended at the account server')
   })
 
+  it('[scoped auth] a sign-in refused for its scope, on a transport that cannot end a grant, has that grant handed back [r3 item 5]', async () => {
+    const bench = colibriBench()
+    const wide = bench.fake.grant(bench.agent, `${bench.scope} space:social.colibri.beta.channel.text?authority=${bench.org}&skey=greenhouse`)
+    const inner = bench.fake.transport()
+    const transport: ColibriTransport = { refresh: (t, o) => inner.refresh(t, o), credentialKey: () => inner.credentialKey(), xrpc: (r) => inner.xrpc(r), forget: () => inner.forget() }
+    const b = await start({ bench, transport, connect: false })
+    await expect(b.connector.connect({ token: wide })).rejects.toThrow('colibri: the session reaches a room other than its own')
+    // The grant that replaced the wide one is still live, and whoever stores grants was given it.
+    expect(b.grants).toHaveLength(1)
+    expect(b.grants[0]).not.toBe(wide)
+    expect(b.fake.liveGrants(b.agent)).toBe(2)
+    expect(b.logs).toContain('colibri: a session that was refused had a grant that could not be ended, and it was handed back')
+  })
+
   it('[sign-in] a sign-in that is never answered, even after it is given up, stops the connector and says why [r3 item 6]', async () => {
     const bench = colibriBench()
     const inner = bench.fake.transport()
@@ -1172,5 +1186,26 @@ describe('Colibri connector: third review', () => {
     expect(stuck.left).toHaveLength(1)
     await b.connector.pollNow(); await b.connector.pollNow()
     expect(b.events).toEqual([])
+  })
+})
+
+describe('Colibri connector: found against real servers', () => {
+  it('[renewal] the renewal timer asks at every interval, so an agent that was removed stops within one', async () => {
+    const bench = colibriBench()
+    const inner = bench.fake.transport()
+    // Every answer takes a few milliseconds, as over a network.
+    const transport: ColibriTransport = { ...inner, xrpc: async (req) => { await sleep(3); return inner.xrpc(req) } }
+    const b = await start({ bench, transport, renewMs: 50, now: Date.now })
+    const mark = b.fake.calls.length
+    await sleep(190)
+    const asked = b.fake.calls.slice(mark).filter((c) => c.nsid.endsWith('authorizeSpaceSync') && c.space === b.room).length
+    expect(asked).toBeGreaterThanOrEqual(3)
+  })
+
+  it('[scoped auth] a grant comes back with its scope written out in full, as a real server writes it, and is still taken as pinned', async () => {
+    const b = await start()
+    const scope = b.fake.grantedScopes[b.fake.grantedScopes.length - 1]
+    expect(scope).toBe(`atproto space:social.colibri.beta.channel.text?authority=${b.org}&skey=garden&collection=${MESSAGE}&collection=${REACTION} space:social.colibri.beta.community.members?authority=${b.org}&skey=self&collection=${MEMBER}&action=read`)
+    expect(scopeProblem(scope, b.room, [b.fake.membersSpace(b.org)])).toBeUndefined()
   })
 })

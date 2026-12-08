@@ -82,6 +82,8 @@ export interface FakeColibri {
   setRoles(authority: string, did: string, roles: string[]): void
   /** A scoped grant for an account, as an owner's consent would leave it. Returns the refresh token. */
   grant(did: string, scope: string): string
+  /** The scope of each session handed out, as written in the answer. */
+  grantedScopes: string[]
   /** How many grants of this account the server would still honour. */
   liveGrants(did: string): number
   /** A plain password session. It carries no scope. */
@@ -336,9 +338,26 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
     }
   }
 
+  /** A scope as a real server writes it in a session: authority, key, the type's collections, then actions and rights to manage. */
+  const DECLARED: Record<string, string[]> = { [MEMBERS_SPACE_TYPE]: [MEMBER] }
+  function writtenOut(scope: string): string {
+    return scope.split(/\s+/).filter((t) => t !== '').map((token) => {
+      if (!token.startsWith('space:')) return token
+      const at = token.indexOf('?')
+      const type = at < 0 ? token.slice(6) : token.slice(6, at)
+      const q = new URLSearchParams(at < 0 ? '' : token.slice(at + 1))
+      const collections = q.getAll('collection').length > 0 ? q.getAll('collection') : type === '*' ? [] : DECLARED[type] ?? [MESSAGE, REACTION]
+      const parts = [
+        ...q.getAll('authority').map((v) => `authority=${v}`), ...q.getAll('skey').map((v) => `skey=${v}`),
+        ...collections.map((v) => `collection=${v}`), ...q.getAll('action').map((v) => `action=${v}`), ...q.getAll('manage').map((v) => `manage=${v}`),
+      ]
+      return `space:${type}${parts.length > 0 ? `?${parts.join('&')}` : ''}`
+    }).join(' ')
+  }
+
   const issued: string[] = []
   const fake: FakeColibri = {
-    nonce, calls: [], forgotten: 0, down: new Set(), downHosts: new Set(), silentHosts: new Set(), pageSize: 100, issued, accessTokenSeconds: 300,
+    nonce, calls: [], grantedScopes: [], forgotten: 0, down: new Set(), downHosts: new Set(), silentHosts: new Set(), pageSize: 100, issued, accessTokenSeconds: 300,
     failNext(nsid, status, error, times = 1, skip = 0) { failing.set(nsid, { status, error, times, skip }) },
     sayMany(did, space, texts) {
       const rev = tid()
@@ -434,7 +453,10 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
           key ??= `did:key:zFake${randomBytes(8).toString('hex')}`
           const accessToken = secret('a')
           sessions.set(accessToken, { did: g.did, kind: 'oauth', scope: g.scope, exp: clock + fake.accessTokenSeconds * 1000 })
-          return { ok: true, tokenType: 'DPoP', accessToken, refreshToken: next, scope: g.scope, sub: g.did, expiresInSec: fake.accessTokenSeconds }
+          // The answer writes the scope out in full, as a real server does: each space with the collections its type declares.
+          const scope = writtenOut(g.scope)
+          fake.grantedScopes.push(scope)
+          return { ok: true, tokenType: 'DPoP', accessToken, refreshToken: next, scope, sub: g.did, expiresInSec: fake.accessTokenSeconds }
           })()
           // A held sign-in is done at the server already: it is the answer that is late.
           if (late) {

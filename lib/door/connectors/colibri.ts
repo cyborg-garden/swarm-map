@@ -686,10 +686,11 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   }
 
   /** The renewal clock. It runs beside the reads, so a slow member server never delays it. */
-  async function renewIfDue(): Promise<boolean> {
+  async function renewIfDue(timer = false): Promise<boolean> {
     const my = gen
     if (!live) return false
-    if (credential && now() < renewAt) return true
+    // The timer asks every time it fires: its interval is the renewal interval. A read asks only when one is due.
+    if (!timer && credential && now() < renewAt) return true
     try {
       await renew(my)
       return my === gen
@@ -1186,7 +1187,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       if (my !== gen) throw new Error(state.state === 'stopped' ? 'colibri: the room refused this account' : 'colibri: closed')
       log('colibri: connected')
       schedule(my)
-      renewTimer = setInterval(() => { void renewIfDue() }, renewMs)
+      renewTimer = setInterval(() => { void renewIfDue(true) }, renewMs)
       renewTimer.unref?.()
     },
     onEvent(cb) { listeners.push(cb) },
