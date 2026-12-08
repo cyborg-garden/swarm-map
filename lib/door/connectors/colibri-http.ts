@@ -64,6 +64,8 @@ export interface ColibriHttpOptions {
   timeoutMs?: number
   /** How a host name is looked up. Default: the system resolver. */
   resolve?: Resolver
+  /** The process environment, read once for proxy settings. Default `process.env`. */
+  env?: Record<string, string | undefined>
   now?: () => number
 }
 
@@ -86,20 +88,6 @@ export interface HttpAsk {
 
 // ---- Where a request may go ----
 
-function v4Kind(a: number, b: number, c: number): 'public' | 'loopback' | 'blocked' {
-  if (a === 127) return 'loopback'
-  if (a === 0 || a === 10 || a >= 224) return 'blocked' // this network, private, multicast, reserved, broadcast
-  if (a === 100 && b >= 64 && b <= 127) return 'blocked' // shared address space (CGNAT)
-  if (a === 169 && b === 254) return 'blocked' // link-local
-  if (a === 172 && b >= 16 && b <= 31) return 'blocked' // private
-  if (a === 192 && b === 168) return 'blocked' // private
-  if (a === 192 && b === 0 && (c === 0 || c === 2)) return 'blocked' // protocol assignments, documentation
-  if (a === 192 && b === 88 && c === 99) return 'blocked' // 6to4 relay
-  if (a === 198 && (b === 18 || b === 19)) return 'blocked' // benchmarking
-  if (a === 198 && b === 51 && c === 100) return 'blocked' // documentation
-  if (a === 203 && b === 0 && c === 113) return 'blocked' // documentation
-  return 'public'
-}
 /** The 16 bytes of an IPv6 address in text, or undefined. */
 function v6Bytes(text: string): number[] | undefined {
   if (text.includes('%') || isIP(text) !== 6) return undefined
@@ -119,31 +107,79 @@ function v6Bytes(text: string): number[] | undefined {
   if (tail.length === 4) bytes.splice(12, 4, ...tail)
   return bytes
 }
+const v4Bytes = (text: string): number[] => text.split('.').map(Number)
+const inBlock = (x: number[], block: number[], bits: number): boolean => {
+  for (let i = 0; i < bits; i += 8) {
+    const mask = bits - i >= 8 ? 0xff : (0xff << (8 - (bits - i))) & 0xff
+    if ((x[i >> 3] & mask) !== (block[i >> 3] & mask)) return false
+  }
+  return true
+}
+
+export type AddressKind = 'public' | 'loopback' | 'blocked'
+/**
+ * The IPv4 blocks that are not ordinary public addresses, after the IANA special-purpose
+ * registry: the block, its length in bits, and what an address in it is. Any other IPv4 address
+ * is public.
+ */
+export const SPECIAL_V4: readonly [string, number, AddressKind][] = [
+  ['0.0.0.0', 8, 'blocked'], // this network
+  ['10.0.0.0', 8, 'blocked'], // private
+  ['100.64.0.0', 10, 'blocked'], // shared address space
+  ['127.0.0.0', 8, 'loopback'],
+  ['169.254.0.0', 16, 'blocked'], // link-local
+  ['172.16.0.0', 12, 'blocked'], // private
+  ['192.0.0.0', 24, 'blocked'], // protocol assignments
+  ['192.0.2.0', 24, 'blocked'], // documentation
+  ['192.31.196.0', 24, 'blocked'], // AS112
+  ['192.52.193.0', 24, 'blocked'], // AMT
+  ['192.88.99.0', 24, 'blocked'], // 6to4 relay
+  ['192.168.0.0', 16, 'blocked'], // private
+  ['192.175.48.0', 24, 'blocked'], // AS112
+  ['198.18.0.0', 15, 'blocked'], // benchmarking
+  ['198.51.100.0', 24, 'blocked'], // documentation
+  ['203.0.113.0', 24, 'blocked'], // documentation
+  ['224.0.0.0', 4, 'blocked'], // multicast
+  ['240.0.0.0', 4, 'blocked'], // reserved, and broadcast
+]
+/**
+ * The IPv6 blocks that are judged by name. `v4` means the address stands for the IPv4 address in
+ * its last four bytes and is what that one is. An IPv6 address in none of these is public only if
+ * it is global unicast (2000::/3); everything else is blocked.
+ */
+export const SPECIAL_V6: readonly [string, number, AddressKind | 'v4'][] = [
+  ['::1', 128, 'loopback'],
+  ['::ffff:0:0', 96, 'v4'], // IPv4-mapped
+  ['64:ff9b::', 96, 'v4'], // IPv4 through a translator
+  ['2001::', 23, 'blocked'], // protocol assignments: Teredo, benchmarking, ORCHID and the rest
+  ['2001:db8::', 32, 'blocked'], // documentation
+  ['2002::', 16, 'blocked'], // 6to4
+  ['3fff::', 20, 'blocked'], // documentation
+]
+const V4_ROWS = SPECIAL_V4.map(([block, bits, kind]) => ({ block: v4Bytes(block), bits, kind }))
+const V6_ROWS = SPECIAL_V6.map(([block, bits, kind]) => ({ block: v6Bytes(block) as number[], bits, kind }))
+function v4Kind(x: number[]): AddressKind {
+  for (const row of V4_ROWS) if (inBlock(x, row.block, row.bits)) return row.kind
+  return 'public'
+}
 /**
  * What kind of place an IP address is: `public`, this machine (`loopback`), or one a request from
- * here must never be sent to (`blocked`): private, link-local, shared, unique-local, multicast,
- * unspecified, reserved, and any IPv6 form that carries such an IPv4 address inside it. Text that
- * is not an address is `blocked`.
+ * here must never be sent to (`blocked`). IPv4 is public unless a row of `SPECIAL_V4` says
+ * otherwise. IPv6 is blocked unless it is global unicast and no row of `SPECIAL_V6` says
+ * otherwise. Text that is not an address is `blocked`.
  */
-export function addressKind(ip: string): 'public' | 'loopback' | 'blocked' {
-  if (isIP(ip) === 4) {
-    const [a, b, c] = ip.split('.').map(Number)
-    return v4Kind(a, b, c)
-  }
+export function addressKind(ip: string): AddressKind {
+  if (isIP(ip) === 4) return v4Kind(v4Bytes(ip))
   const x = v6Bytes(ip)
   if (!x) return 'blocked'
-  const zero = (from: number, to: number): boolean => x.slice(from, to).every((v) => v === 0)
-  if (zero(0, 15) && x[15] === 1) return 'loopback'
-  if (zero(0, 16)) return 'blocked' // unspecified
-  // An IPv4 address carried inside: mapped, compatible, or translated (64:ff9b::/96). It is what it carries.
-  if ((zero(0, 10) && x[10] === 0xff && x[11] === 0xff) || zero(0, 12) || (x[0] === 0 && x[1] === 0x64 && x[2] === 0xff && x[3] === 0x9b && zero(4, 12))) return v4Kind(x[12], x[13], x[14])
-  if ((x[0] & 0xfe) === 0xfc) return 'blocked' // unique-local
-  if (x[0] === 0xfe && (x[1] & 0x80) === 0x80) return 'blocked' // link-local and site-local
-  if (x[0] === 0xff) return 'blocked' // multicast
-  if (x[0] === 0x20 && x[1] === 0x01 && x[2] === 0x0d && x[3] === 0xb8) return 'blocked' // documentation
-  if (x[0] === 0x20 && x[1] === 0x02) return v4Kind(x[2], x[3], x[4]) // 6to4: the IPv4 address it stands for
-  if (x[0] === 0x20 && x[1] === 0x01 && x[2] === 0 && x[3] === 0) return 'blocked' // Teredo
-  return 'public'
+  for (const row of V6_ROWS) {
+    if (!inBlock(x, row.block, row.bits)) continue
+    if (row.kind !== 'v4') return row.kind
+    const inner = v4Kind(x.slice(12))
+    // Only the mapped form of this machine is this machine. Through a translator it is nowhere to send to.
+    return inner === 'loopback' && row.block[1] !== 0 ? 'blocked' : inner
+  }
+  return (x[0] & 0xe0) === 0x20 ? 'public' : 'blocked'
 }
 
 /**
@@ -161,6 +197,17 @@ export function endpointOrigin(text: unknown): string | undefined {
 }
 
 const systemResolve: Resolver = (host) => dnsLookup(host, { all: true, verbatim: true })
+/** Wait for `p` no longer than `ms` and no longer than the signal allows. */
+function bounded<T>(p: Promise<T>, signal: AbortSignal | undefined, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const done = (): void => { clearTimeout(t); signal?.removeEventListener('abort', gaveUp) }
+    const gaveUp = (): void => { done(); reject(new ColibriNotSent('colibri http: the request was given up')) }
+    const t = setTimeout(() => { done(); reject(new ColibriNotSent('colibri http: a server name was not looked up in time')) }, ms)
+    if (signal?.aborted) { gaveUp(); return }
+    signal?.addEventListener('abort', gaveUp)
+    p.then((v) => { done(); resolve(v) }, () => { done(); reject(new ColibriNotSent('colibri http: a server name could not be looked up')) })
+  })
+}
 
 /**
  * Send one request and read its answer, counting as it arrives. The host's name is looked up here,
@@ -175,11 +222,15 @@ export async function httpSend(url: string, ask: HttpAsk): Promise<HttpAnswer> {
   if (u.username !== '' || u.password !== '') throw new ColibriNotSent('colibri http: a server address with a user in it')
   // A name with a dot at its end is the same name.
   const name = u.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  const limitMs = ask.timeoutMs ?? 30_000
+  const began = Date.now()
+  if (ask.signal?.aborted) throw new ColibriNotSent('colibri http: the request was given up')
   let addresses: Address[]
   if (isIP(name) !== 0) addresses = [{ address: name, family: isIP(name) }]
   else {
     if (u.hostname.endsWith('.')) u.hostname = name
-    try { addresses = await (ask.resolve ?? systemResolve)(name) } catch { throw new ColibriNotSent('colibri http: a server name could not be looked up') }
+    // Looking the name up counts against the request's time, and stops at its signal.
+    addresses = await bounded(Promise.resolve().then(() => (ask.resolve ?? systemResolve)(name)), ask.signal, limitMs)
   }
   if (addresses.length === 0) throw new ColibriNotSent('colibri http: a server name could not be looked up')
   const kinds = addresses.map((a) => addressKind(a.address))
@@ -231,7 +282,7 @@ export async function httpSend(url: string, ask: HttpAsk): Promise<HttpAnswer> {
       if (!socket.connecting) maySent = true
       else socket.once('connect', () => { maySent = true })
     })
-    const limit = setTimeout(() => { req.destroy(new Error('time limit')) }, ask.timeoutMs ?? 30_000)
+    const limit = setTimeout(() => { req.destroy(new Error('time limit')) }, Math.max(1, limitMs - (Date.now() - began)))
     req.on('close', () => clearTimeout(limit))
     req.on('error', (err) => {
       if (over) return
@@ -329,8 +380,17 @@ export function createColibriHttpTransport(opts: ColibriHttpOptions): ColibriTra
   const failTtl = opts.resolveFailTtlMs ?? 30_000
   const timeoutMs = opts.timeoutMs ?? 30_000
   const allowLoopbackHttp = opts.allowLoopbackHttp === true
+  // With a proxy set for the process, Node sends every request to the proxy, and the address that
+  // was checked here is never the one connected to. This transport does not run like that.
+  const env = opts.env ?? process.env
+  if (env.NODE_USE_ENV_PROXY && ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'].some((k) => env[k])) {
+    throw new Error('colibri http: a proxy is set for this process (NODE_USE_ENV_PROXY with HTTP_PROXY or HTTPS_PROXY), so requests would not go to the addresses that are checked; unset it to run this connector')
+  }
 
   // Everything secret. forget() lets go of all of it.
+  // One life of the keys. forget() ends it: every request begun in it is given up, and loads and uses no key after.
+  let life = new AbortController()
+  const over = (mine: AbortController): void => { if (mine.signal.aborted) throw new Error('colibri http: the keys were let go of while a request was under way') }
   let dpop: P256 | undefined
   let credentialKey: P256 | undefined
   const nonces = new Map<string, string>()
@@ -341,7 +401,7 @@ export function createColibriHttpTransport(opts: ColibriHttpOptions): ColibriTra
   let oauth: { token: string; revocation?: string; at: number } | undefined
 
   type Ask = Omit<HttpAsk, 'maxBytes' | 'allowLoopbackHttp' | 'resolve' | 'timeoutMs'> & { maxBytes?: number }
-  const ask = (url: string, a: Ask): Promise<HttpAnswer> => httpSend(url, { ...a, maxBytes: a.maxBytes ?? cap, allowLoopbackHttp, resolve: opts.resolve, timeoutMs })
+  const ask = (mine: AbortController, url: string, a: Ask): Promise<HttpAnswer> => httpSend(url, { ...a, signal: a.signal ? AbortSignal.any([mine.signal, a.signal]) : mine.signal, maxBytes: a.maxBytes ?? cap, allowLoopbackHttp, resolve: opts.resolve, timeoutMs })
   /** A JSON object, or undefined for anything else. */
   const json = (text: string): Record<string, unknown> | undefined => {
     try {
@@ -356,7 +416,18 @@ export function createColibriHttpTransport(opts: ColibriHttpOptions): ColibriTra
   }
 
   /** An account's server and key, from its DID document. One look-up at a time for one account; a failure is remembered for a short while. */
-  function accountOf(did: string): Promise<AccountFacts> {
+  function accountOf(did: string, mine: AbortController, signal?: AbortSignal): Promise<AccountFacts> {
+    // One look-up is shared by everyone who asks. Each of them waits for it only as long as their own signal allows.
+    const found = lookUp(did, mine)
+    if (!signal) return found
+    return new Promise<AccountFacts>((resolve, reject) => {
+      const gaveUp = (): void => reject(new ColibriNotSent('colibri http: the request was given up'))
+      if (signal.aborted) { gaveUp(); return }
+      signal.addEventListener('abort', gaveUp, { once: true })
+      found.then(resolve, reject).finally(() => signal.removeEventListener('abort', gaveUp))
+    })
+  }
+  function lookUp(did: string, mine: AbortController): Promise<AccountFacts> {
     const had = accounts.get(did)
     if (had && now() - had.at < ttl) return Promise.resolve(had.facts)
     const failedAt = failed.get(did)
@@ -366,11 +437,11 @@ export function createColibriHttpTransport(opts: ColibriHttpOptions): ColibriTra
     const found = (async (): Promise<AccountFacts> => {
       try {
         let res: HttpAnswer
-        if (/^did:plc:[a-z2-7]{24}$/.test(did)) res = await ask(`${plc}/${did}`, { method: 'GET', headers: { accept: 'application/json' }, maxBytes: 100_000, anyAddress: true })
+        if (/^did:plc:[a-z2-7]{24}$/.test(did)) res = await ask(mine, `${plc}/${did}`, { method: 'GET', headers: { accept: 'application/json' }, maxBytes: 100_000, anyAddress: true })
         else {
           const url = didWebUrl(did, allowLoopbackHttp)
           if (!url) throw new Error('unknown kind')
-          res = await ask(url, { method: 'GET', headers: { accept: 'application/json' }, maxBytes: 100_000 })
+          res = await ask(mine, url, { method: 'GET', headers: { accept: 'application/json' }, maxBytes: 100_000 })
         }
         const facts = res.status === 200 ? accountFacts(json(res.text), did) : undefined
         if (!facts) throw new Error('no facts')
@@ -378,7 +449,8 @@ export function createColibriHttpTransport(opts: ColibriHttpOptions): ColibriTra
         failed.delete(did)
         return facts
       } catch {
-        keep(failed, did, now())
+        // A look-up cut short by forget() says nothing about the account.
+        if (!mine.signal.aborted) keep(failed, did, now())
         // Nothing was sent to the account's own server: its address is not even known.
         throw new ColibriNotSent('colibri http: the server of an account could not be found')
       } finally {
@@ -390,15 +462,15 @@ export function createColibriHttpTransport(opts: ColibriHttpOptions): ColibriTra
   }
 
   /** Where this account's server takes sign-ins and ends grants. Both must be at the origin of whoever signs its accounts in. */
-  async function endpoints(signal?: AbortSignal): Promise<{ token: string; revocation?: string }> {
+  async function endpoints(mine: AbortController, signal?: AbortSignal): Promise<{ token: string; revocation?: string }> {
     if (oauth && now() - oauth.at < ttl) return oauth
-    const { pds } = await accountOf(opts.did)
+    const { pds } = await accountOf(opts.did, mine, signal)
     // The server names who signs its accounts in. Where it does not say, it does so itself.
-    const named = await ask(`${pds}/.well-known/oauth-protected-resource`, { method: 'GET', signal, maxBytes: 100_000 }).catch(() => undefined)
+    const named = await ask(mine, `${pds}/.well-known/oauth-protected-resource`, { method: 'GET', signal, maxBytes: 100_000 }).catch(() => undefined)
     const servers = named?.status === 200 ? json(named.text)?.authorization_servers : undefined
     const issuer = Array.isArray(servers) && servers.length > 0 ? endpointOrigin(servers[0]) : pds
     if (!issuer) throw new Error('colibri http: the account server names a sign-in server by something other than its origin')
-    const meta = await ask(`${issuer}/.well-known/oauth-authorization-server`, { method: 'GET', signal, maxBytes: 100_000 })
+    const meta = await ask(mine, `${issuer}/.well-known/oauth-authorization-server`, { method: 'GET', signal, maxBytes: 100_000 })
     const m = meta.status === 200 ? json(meta.text) : undefined
     const at = (v: unknown): string | undefined => {
       if (typeof v !== 'string' || /[#@\\\s]/.test(v)) return undefined
@@ -414,21 +486,24 @@ export function createColibriHttpTransport(opts: ColibriHttpOptions): ColibriTra
     return oauth
   }
 
-  async function key(): Promise<P256> {
-    if (!dpop) {
-      let loaded: P256
-      try { loaded = p256From(createPrivateKey({ key: await opts.loadDpopKey(), format: 'jwk' })) } catch { throw new Error('colibri http: the key the grant is bound to could not be loaded') }
-      dpop = loaded
-    }
-    return dpop
+  /** The key the grant is bound to, for a request of this life of the keys. After forget() it is neither loaded nor handed out. */
+  async function key(mine: AbortController): Promise<P256> {
+    over(mine)
+    if (dpop) return dpop
+    let loaded: P256
+    try { loaded = p256From(createPrivateKey({ key: await opts.loadDpopKey(), format: 'jwk' })) } catch { throw new Error('colibri http: the key the grant is bound to could not be loaded') }
+    over(mine)
+    dpop = loaded
+    return loaded
   }
 
   /** A request with a key proof. A server that asks for its nonce in the proof is asked once more, with it. */
-  async function proven(k: P256, url: string, a: { method: 'GET' | 'POST'; headers: Record<string, string>; body?: string; signal?: AbortSignal; maxBytes?: number; accessToken?: string }): Promise<HttpAnswer> {
+  async function proven(mine: AbortController, k: P256, url: string, a: { method: 'GET' | 'POST'; headers: Record<string, string>; body?: string; signal?: AbortSignal; maxBytes?: number; accessToken?: string }): Promise<HttpAnswer> {
     const origin = new URL(url).origin
     for (let attempt = 0; ; attempt++) {
+      over(mine)
       const proof = dpopProof(k, a.method, url, { nonce: nonces.get(origin), accessToken: a.accessToken, now: now() })
-      const res = await ask(url, { method: a.method, headers: { ...a.headers, DPoP: proof, ...(a.accessToken ? { authorization: `DPoP ${a.accessToken}` } : {}) }, body: a.body, signal: a.signal, maxBytes: a.maxBytes })
+      const res = await ask(mine, url, { method: a.method, headers: { ...a.headers, DPoP: proof, ...(a.accessToken ? { authorization: `DPoP ${a.accessToken}` } : {}) }, body: a.body, signal: a.signal, maxBytes: a.maxBytes })
       const nonce = res.headers['dpop-nonce']
       const fresh = typeof nonce === 'string' && nonce.length <= 512 && nonce !== nonces.get(origin)
       if (fresh) keep(nonces, origin, nonce as string)
@@ -440,9 +515,9 @@ export function createColibriHttpTransport(opts: ColibriHttpOptions): ColibriTra
   }
   const form = (fields: Record<string, string>): string => new URLSearchParams(fields).toString()
   /** What has to be known before a grant can be sent anywhere. A failure here means the grant was not sent. */
-  async function ready(signal?: AbortSignal): Promise<{ at: { token: string; revocation?: string }; k: P256 }> {
+  async function ready(mine: AbortController, signal?: AbortSignal): Promise<{ at: { token: string; revocation?: string }; k: P256 }> {
     try {
-      return { at: await endpoints(signal), k: await key() }
+      return { at: await endpoints(mine, signal), k: await key(mine) }
     } catch (err) {
       throw new ColibriNotSent(err instanceof Error ? err.message : 'colibri http: the sign-in server could not be found')
     }
@@ -450,8 +525,9 @@ export function createColibriHttpTransport(opts: ColibriHttpOptions): ColibriTra
 
   return {
     async refresh(refreshToken, o): Promise<Grant> {
-      const { at, k } = await ready(o?.signal)
-      const res = await proven(k, at.token, {
+      const mine = life
+      const { at, k } = await ready(mine, o?.signal)
+      const res = await proven(mine, k, at.token, {
         method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
         body: form({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: opts.clientId }), signal: o?.signal, maxBytes: o?.maxBytes,
       })
@@ -472,9 +548,10 @@ export function createColibriHttpTransport(opts: ColibriHttpOptions): ColibriTra
     },
 
     async revokeGrant(refreshToken, o): Promise<void> {
-      const { at, k } = await ready(o?.signal)
+      const mine = life
+      const { at, k } = await ready(mine, o?.signal)
       if (!at.revocation) throw new Error('colibri http: the account server has no way to end a grant')
-      const res = await proven(k, at.revocation, {
+      const res = await proven(mine, k, at.revocation, {
         method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
         body: form({ token: refreshToken, client_id: opts.clientId }), signal: o?.signal, maxBytes: o?.maxBytes,
       })
@@ -488,7 +565,9 @@ export function createColibriHttpTransport(opts: ColibriHttpOptions): ColibriTra
 
     async xrpc(req: XrpcRequest): Promise<XrpcResponse> {
       if (!/^[a-zA-Z0-9.-]{1,200}$/.test(req.nsid)) throw new ColibriNotSent('colibri http: a method name that is not one')
-      const host = await accountOf(req.host)
+      const mine = life
+      const host = await accountOf(req.host, mine, req.signal)
+      over(mine)
       const u = new URL(`${host.pds}/xrpc/${req.nsid}`)
       for (const [k, v] of Object.entries(req.params ?? {})) if (v !== undefined) u.searchParams.set(k, v)
       const url = u.toString()
@@ -498,15 +577,16 @@ export function createColibriHttpTransport(opts: ColibriHttpOptions): ColibriTra
       /** For a read of a repo's ops: what the answer's commit code is checked with. */
       let check: { keyShare: string; secret: Buffer; repo: string; space: string } | undefined
       if (req.auth.kind === 'session') {
-        res = await proven(await key(), url, { method: req.method, headers, body, signal: req.signal, maxBytes: req.maxBytes, accessToken: req.auth.accessToken })
+        res = await proven(mine, await key(mine), url, { method: req.method, headers, body, signal: req.signal, maxBytes: req.maxBytes, accessToken: req.auth.accessToken })
       } else if (req.auth.kind === 'credential') {
         if (!credentialKey) throw new ColibriNotSent('colibri http: no key in hand for this credential')
         Object.assign(headers, credentialHeaders(credentialKey, req.auth.credential, req.auth.audience))
-        if (req.nsid === 'com.atproto.space.listRepoOps') {
+        if (req.nsid === 'com.atproto.space.listRepoOps' || req.nsid === 'com.atproto.space.getLatestCommit') {
           const repo = req.params?.repo; const space = req.params?.space
           if (typeof repo !== 'string' || typeof space !== 'string') throw new ColibriNotSent('colibri http: a read of a repo that names no repo')
           // The repo vouches for its commit under a secret agreed with its own key, for this request alone.
-          const kem = (repo === req.host ? host : await accountOf(repo)).kem
+          const kem = (repo === req.host ? host : await accountOf(repo, mine, req.signal)).kem
+          over(mine)
           let share: { keyShare: string; secret: Buffer }
           try {
             if (!kem) throw new Error('no key')
@@ -515,9 +595,9 @@ export function createColibriHttpTransport(opts: ColibriHttpOptions): ColibriTra
           check = { ...share, repo, space }
           headers['accept-signature'] = macRequest(share.keyShare)
         }
-        res = await ask(url, { method: req.method, headers, body, signal: req.signal, maxBytes: req.maxBytes })
+        res = await ask(mine, url, { method: req.method, headers, body, signal: req.signal, maxBytes: req.maxBytes })
       } else {
-        res = await ask(url, { method: req.method, headers, body, signal: req.signal, maxBytes: req.maxBytes })
+        res = await ask(mine, url, { method: req.method, headers, body, signal: req.signal, maxBytes: req.maxBytes })
       }
       const b = json(res.text)
       const ok = res.status >= 200 && res.status < 300
@@ -535,6 +615,9 @@ export function createColibriHttpTransport(opts: ColibriHttpOptions): ColibriTra
     },
 
     forget(): void {
+      // Whatever is under way is given up here, and can neither load a key nor use one.
+      life.abort()
+      life = new AbortController()
       dpop = undefined
       credentialKey = undefined
       nonces.clear()

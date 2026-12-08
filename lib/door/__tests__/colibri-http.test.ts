@@ -8,7 +8,7 @@ import { createECDH, createPublicKey, generateKeyPairSync, verify } from 'node:c
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
-import { accountFacts, addressKind, createColibriHttpTransport, credentialHeaders, didWebUrl, dpopProof, endpointOrigin, httpSend, newP256, type Resolver } from '../connectors/colibri-http.ts'
+import { accountFacts, addressKind, SPECIAL_V4, SPECIAL_V6, createColibriHttpTransport, credentialHeaders, didWebUrl, dpopProof, endpointOrigin, httpSend, newP256, type Resolver } from '../connectors/colibri-http.ts'
 import { ColibriNotSent, type ColibriTransport } from '../connectors/colibri.ts'
 import { commitMacHeaders, decapsulate, p256DidKey, SetHash } from '../connectors/colibri-verify.ts'
 
@@ -21,8 +21,6 @@ async function serve(handler: http.RequestListener): Promise<string> {
   return `http://127.0.0.1:${(s.address() as AddressInfo).port}`
 }
 const part = (jwt: string, i: number): Record<string, unknown> => JSON.parse(Buffer.from(jwt.split('.')[i], 'base64url').toString())
-// A public IPv4 address, written as its four numbers: the tests need addresses just outside each refused range, and none is anyone's host here.
-const quad = (...o: number[]): string => o.join('.')
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 const thrown = async (p: Promise<unknown>): Promise<Error> => p.then(() => { throw new Error('it went through') }, (e: Error) => e)
 const bodyOf = (req: http.IncomingMessage): Promise<string> => new Promise((resolve) => { let t = ''; req.on('data', (c) => { t += c }); req.on('end', () => resolve(t)) })
@@ -30,21 +28,65 @@ const bodyOf = (req: http.IncomingMessage): Promise<string> => new Promise((reso
 describe('Colibri HTTP transport: where a request may go', () => {
   it('tells public addresses from this machine and from every range a request must not reach', () => {
     const table: [string, 'public' | 'loopback' | 'blocked'][] = [
-      [quad(8, 8, 8, 8), 'public'], [quad(1, 1, 1, 1), 'public'], [quad(172, 15, 255, 255), 'public'], [quad(172, 32, 0, 1), 'public'], [quad(100, 63, 255, 255), 'public'], [quad(100, 128, 0, 1), 'public'],
-      [quad(169, 253, 1, 1), 'public'], [quad(192, 167, 1, 1), 'public'], [quad(198, 17, 0, 1), 'public'], [quad(198, 20, 0, 1), 'public'], [quad(223, 255, 255, 255), 'public'],
+      ['8.8.8.8', 'public'], ['172.15.255.255', 'public'], ['172.32.0.1', 'public'], ['100.63.255.255', 'public'], ['100.128.0.1', 'public'],
+      ['169.253.1.1', 'public'], ['192.167.1.1', 'public'], ['198.17.0.1', 'public'], ['198.20.0.1', 'public'], ['223.255.255.255', 'public'],
       ['127.0.0.1', 'loopback'], ['127.255.255.254', 'loopback'], ['::1', 'loopback'], ['0:0:0:0:0:0:0:1', 'loopback'], ['::ffff:127.0.0.1', 'loopback'], ['::ffff:7f00:1', 'loopback'],
       ['0.0.0.0', 'blocked'], ['0.1.2.3', 'blocked'], ['10.0.0.1', 'blocked'], ['10.255.255.255', 'blocked'], ['100.64.0.1', 'blocked'], ['100.127.255.255', 'blocked'],
       ['169.254.169.254', 'blocked'], ['172.16.0.1', 'blocked'], ['172.31.255.255', 'blocked'], ['192.168.1.1', 'blocked'], ['192.0.0.1', 'blocked'], ['192.0.2.1', 'blocked'],
-      ['192.88.99.1', 'blocked'], ['198.18.0.1', 'blocked'], [quad(198, 19, 255, 255), 'blocked'], ['198.51.100.1', 'blocked'], ['203.0.113.1', 'blocked'],
+      ['192.88.99.1', 'blocked'], ['198.18.0.1', 'blocked'], ['198.19.255.255', 'blocked'], ['198.51.100.1', 'blocked'], ['203.0.113.1', 'blocked'],
       ['224.0.0.1', 'blocked'], ['239.255.255.255', 'blocked'], ['240.0.0.1', 'blocked'], ['255.255.255.255', 'blocked'],
-      ['::', 'blocked'], ['::ffff:10.0.0.1', 'blocked'], ['::ffff:a00:1', 'blocked'], ['::ffff:169.254.169.254', 'blocked'], ['::ffff:0.0.0.0', 'blocked'], ['::10.0.0.1', 'blocked'], ['::127.0.0.1', 'loopback'],
-      ['64:ff9b::10.0.0.1', 'blocked'], ['64:ff9b::7f00:1', 'loopback'], [`64:ff9b::${quad(8, 8, 8, 8)}`, 'public'], [`::ffff:${quad(8, 8, 8, 8)}`, 'public'],
+      ['::', 'blocked'], ['::ffff:10.0.0.1', 'blocked'], ['::ffff:a00:1', 'blocked'], ['::ffff:169.254.169.254', 'blocked'], ['::ffff:0.0.0.0', 'blocked'], ['::10.0.0.1', 'blocked'], ['::127.0.0.1', 'blocked'],
+      ['64:ff9b::10.0.0.1', 'blocked'], ['64:ff9b::7f00:1', 'blocked'], ['64:ff9b::8.8.8.8', 'public'], ['::ffff:8.8.8.8', 'public'],
       ['fc00::1', 'blocked'], ['fd12:3456:789a::1', 'blocked'], ['fe80::1', 'blocked'], ['febf::1', 'blocked'], ['fec0::1', 'blocked'], ['ff02::1', 'blocked'], ['ff0e::1', 'blocked'],
-      ['2001:db8::1', 'blocked'], ['2001:0:1::1', 'blocked'], ['2002:a00:1::1', 'blocked'], ['2002:7f00:1::1', 'loopback'], ['2002:808:808::1', 'public'],
+      ['2001:db8::1', 'blocked'], ['2001:0:1::1', 'blocked'], ['2002:a00:1::1', 'blocked'], ['2002:7f00:1::1', 'blocked'], ['2002:808:808::1', 'blocked'],
       ['2606:4700:4700::1111', 'public'], ['2a00:1450:4001:81b::200e', 'public'],
+      ['64:ff9b:1::a00:1', 'blocked'], ['64:ff9b:1::808:808', 'blocked'], ['::ffff:0:10.0.0.1', 'blocked'], ['::ffff:0:808:808', 'blocked'], ['100::1', 'blocked'], ['2001:2::1', 'blocked'], ['2001:20::1', 'blocked'],
+      ['3fff::1', 'blocked'], ['3fff:fff:ffff::1', 'blocked'], ['5f00::1', 'blocked'], ['4000::1', 'blocked'], ['1::1', 'blocked'], ['e000::1', 'blocked'], ['2001:200::1', 'public'], ['3ffe::1', 'public'], ['4000::', 'blocked'],
+      ['192.31.196.1', 'blocked'], ['192.52.193.1', 'blocked'], ['192.175.48.1', 'blocked'], ['192.31.195.255', 'public'], ['192.175.49.0', 'public'],
       ['fe80::1%eth0', 'blocked'], ['not an address', 'blocked'], ['', 'blocked'], ['1.2.3', 'blocked'], ['[::1]', 'blocked'],
     ]
     for (const [ip, kind] of table) expect([ip, addressKind(ip)]).toEqual([ip, kind])
+  })
+
+  it('refuses every block of the special-purpose tables from its first address to its last, and nothing just outside them', () => {
+    const v4 = (n: number): string => [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.')
+    const num = (ip: string): number => ip.split('.').reduce((a, o) => a * 256 + Number(o), 0)
+    for (const [block, bits, kind] of SPECIAL_V4) {
+      const first = num(block); const last = first + 2 ** (32 - bits) - 1
+      expect([block, addressKind(v4(first)), addressKind(v4(last)), addressKind(v4(first + Math.floor((last - first) / 2)))]).toEqual([block, kind, kind, kind])
+      // The address before the block and the one after it are in the block next door, or public.
+      for (const beside of [first - 1, last + 1]) {
+        if (beside < 0 || beside > 0xffffffff) continue
+        const inAnother = SPECIAL_V4.some(([b, n]) => b !== block && beside >= num(b) && beside <= num(b) + 2 ** (32 - n) - 1)
+        if (!inAnother) expect([block, v4(beside), addressKind(v4(beside))]).toEqual([block, v4(beside), 'public'])
+      }
+    }
+    const hex = (bytes: number[]): string => Array.from({ length: 8 }, (_, i) => ((bytes[2 * i] << 8) | bytes[2 * i + 1]).toString(16)).join(':')
+    const bytesOf = (text: string): number[] => { const [l, r = ''] = text.split('::'); const g = (p: string): number[] => (p === '' ? [] : p.split(':').map((x) => parseInt(x, 16))); const all = [...g(l), ...new Array<number>(8 - g(l).length - g(r).length).fill(0), ...g(r)]; return all.flatMap((x) => [x >> 8, x & 255]) }
+    for (const [block, bits, kind] of SPECIAL_V6) {
+      const first = bytesOf(block)
+      const last = first.map((b, i) => (i * 8 + 8 <= bits ? b : i * 8 >= bits ? 255 : b | (255 >> (bits - i * 8))))
+      if (kind === 'v4') {
+        // It is what the IPv4 address in it is: public for a public one, refused for an inside one.
+        expect([block, addressKind(hex([...first.slice(0, 12), 8, 8, 8, 8])), addressKind(hex([...first.slice(0, 12), 10, 0, 0, 1])), addressKind(hex([...first.slice(0, 12), 169, 254, 169, 254]))]).toEqual([block, 'public', 'blocked', 'blocked'])
+      } else {
+        expect([block, addressKind(hex(first)), addressKind(hex(last))]).toEqual([block, kind, kind])
+      }
+    }
+    // Outside global unicast nothing is public, whatever it is.
+    for (let top = 0; top < 256; top++) {
+      const ip = `${(top << 8).toString(16)}::1234`
+      if ((top & 0xe0) !== 0x20) expect([ip, addressKind(ip)]).toEqual([ip, 'blocked'])
+    }
+  })
+
+  it('will not be made for a process whose requests go through a proxy, where the checked address would not be the one reached', () => {
+    const make = (env: Record<string, string | undefined>): unknown => createColibriHttpTransport({ did: 'did:plc:agntagntagntagntagntagnt', clientId: 'c', loadDpopKey: () => ({}), env })
+    for (const env of [{ NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://proxy.example:8080' }, { NODE_USE_ENV_PROXY: '1', http_proxy: 'http://proxy.example:8080' }, { NODE_USE_ENV_PROXY: 'true', HTTP_PROXY: 'http://proxy.example:8080' }, { NODE_USE_ENV_PROXY: '1', https_proxy: 'http://proxy.example:8080' }]) {
+      expect(() => make(env)).toThrow('colibri http: a proxy is set for this process')
+    }
+    // A proxy variable Node is not told to use changes nothing, and neither does the switch alone.
+    for (const env of [{}, { HTTPS_PROXY: 'http://proxy.example:8080' }, { NODE_USE_ENV_PROXY: '1' }, { NODE_USE_ENV_PROXY: '', HTTPS_PROXY: 'http://proxy.example:8080' }]) expect(() => make(env)).not.toThrow()
   })
 
   it('takes a server address only as an origin: no user, path, query or fragment, and nothing is trimmed off to make one', () => {
@@ -96,7 +138,7 @@ describe('Colibri HTTP transport: where a request may go', () => {
     }
     // A name is judged by every address it has. Capitals, a dot at the end and other scripts are one name each.
     const asked: string[] = []
-    const inside: Resolver = async (host) => { asked.push(host); return host === 'mixed.example' ? [{ address: quad(93, 184, 216, 34), family: 4 }, { address: '10.0.0.5', family: 4 }] : host === 'six.example' ? [{ address: 'fd00::5', family: 6 }] : [{ address: '127.0.0.1', family: 4 }] }
+    const inside: Resolver = async (host) => { asked.push(host); return host === 'mixed.example' ? [{ address: '8.8.8.8', family: 4 }, { address: '10.0.0.5', family: 4 }] : host === 'six.example' ? [{ address: 'fd00::5', family: 6 }] : [{ address: '127.0.0.1', family: 4 }] }
     expect((await thrown(httpSend('https://Mixed.Example./x', { ...ask, resolve: inside }))).message).toBe('colibri http: refusing to send to an address that is not a public one')
     expect((await thrown(httpSend('https://six.example/x', { ...ask, resolve: inside }))).message).toBe('colibri http: refusing to send to an address that is not a public one')
     expect((await thrown(httpSend('https://LOCALHOST/x', { ...ask, resolve: inside }))).message).toBe('colibri http: refusing to send to this machine')
@@ -108,7 +150,7 @@ describe('Colibri HTTP transport: where a request may go', () => {
   })
 
   it('sends nothing in the clear, except to this machine when that is asked for', async () => {
-    const pub: Resolver = async () => [{ address: quad(93, 184, 216, 34), family: 4 }]
+    const pub: Resolver = async () => [{ address: '8.8.8.8', family: 4 }]
     expect((await thrown(httpSend('http://pds.example/x', { method: 'GET', maxBytes: 10, resolve: pub }))).message).toBe('colibri http: refusing to send a request in the clear')
     expect((await thrown(httpSend('http://pds.example/x', { method: 'GET', maxBytes: 10, resolve: pub, allowLoopbackHttp: true }))).message).toBe('colibri http: refusing to send a request in the clear')
     const base = await serve((_, res) => res.end('ok'))
@@ -191,6 +233,28 @@ describe('Colibri HTTP transport: limits at the socket', () => {
     await expect(httpSend(`${base}/x`, { method: 'GET', maxBytes: 10, allowLoopbackHttp: true, timeoutMs: 30 })).rejects.toThrow('the server did not answer in time')
     await sleep(30)
     expect(closed).toBe(2)
+  })
+
+  it('counts looking a name up against the request: a resolver that never answers is given up at the signal, or at the time limit', async () => {
+    const never: Resolver = () => new Promise(() => {})
+    const ac = new AbortController()
+    setTimeout(() => ac.abort(), 20)
+    let from = Date.now()
+    const gaveUp = await thrown(httpSend('https://slow-dns.example/x', { method: 'GET', maxBytes: 10, timeoutMs: 5000, signal: ac.signal, resolve: never }))
+    expect([gaveUp.message, gaveUp instanceof ColibriNotSent, Date.now() - from < 200]).toEqual(['colibri http: the request was given up', true, true])
+    from = Date.now()
+    const late = await thrown(httpSend('https://slow-dns.example/x', { method: 'GET', maxBytes: 10, timeoutMs: 30, resolve: never }))
+    expect([late.message, late instanceof ColibriNotSent, Date.now() - from < 200]).toEqual(['colibri http: a server name was not looked up in time', true, true])
+    // A signal that has fired already: the resolver is not even asked.
+    let asked = 0
+    const done = await thrown(httpSend('https://slow-dns.example/x', { method: 'GET', maxBytes: 10, signal: ac.signal, resolve: async () => { asked++; return [] } }))
+    expect([done.message, asked]).toEqual(['colibri http: the request was given up', 0])
+    // What looking up took is taken off what the request may take.
+    const base = await serve(() => { /* never answers */ })
+    from = Date.now()
+    const slow: Resolver = async () => { await sleep(40); return [{ address: '127.0.0.1', family: 4 }] }
+    await expect(httpSend(`http://slow.test:${new URL(base).port}/x`, { method: 'GET', maxBytes: 10, timeoutMs: 80, allowLoopbackHttp: true, resolve: slow })).rejects.toThrow('the server did not answer in time')
+    expect(Date.now() - from).toBeLessThan(140)
   })
 
   it('says whether a failed request can have been sent: not when nothing listened, yes once a connection stood', async () => {
@@ -483,6 +547,24 @@ describe('Colibri HTTP transport: a read of a repo is checked', () => {
     }
   })
 
+  it('holds a read of a repo\'s latest commit to the same code', async () => {
+    const room2 = room
+    const commitOf = (w: World): { ver: number; repo: string; space: string; rev: string; data: Buffer } => ({ ver: 1, repo: w.alice, space: room2, rev: '3mwcj3b6uak2f', data: new SetHash().digest() })
+    const ask = (t: ColibriTransport, w: World): Promise<unknown> => t.xrpc({ host: w.alice, method: 'GET', nsid: 'com.atproto.space.getLatestCommit', params: { space: room2, repo: w.alice }, auth: { kind: 'credential', credential: 'CRED', audience: w.alice } })
+    for (const vouched of [true, false]) {
+      const w = await world()
+      w.routes.push(['/xrpc/com.atproto.space.getLatestCommit', (req, res) => {
+        const share = /keyid="([^"]+)"/.exec(String(req.headers['accept-signature']))?.[1] ?? ''
+        const c = commitOf(w)
+        json(res, 200, { commit: { ...c, data: { $bytes: c.data.toString('base64') } } }, vouched ? commitMacHeaders(c, share, decapsulate(w.kemPrivate, share)) : {})
+      }])
+      const t = w.transport()
+      t.credentialKey()
+      if (vouched) expect(await ask(t, w)).toMatchObject({ ok: true, body: { commit: { rev: '3mwcj3b6uak2f' } } })
+      else expect((await thrown(ask(t, w))).message).toBe('colibri verify: the answer carries no commit code')
+    }
+  })
+
   it('asks nothing of a repo whose account has no key to vouch with, and nothing without a key of its own', async () => {
     const w = await world()
     host(w)
@@ -494,6 +576,58 @@ describe('Colibri HTTP transport: a read of a repo is checked', () => {
     expect(count(w, '/xrpc/')).toBe(0)
     t.forget()
     expect((await thrown(read(t, w))).message).toBe('colibri http: no key in hand for this credential')
+  })
+})
+
+describe('Colibri HTTP transport: letting go', () => {
+  const none = { kind: 'none' as const }
+
+  it('forget() ends what is under way: a request still finding its server loads no key, signs nothing and sends nothing', async () => {
+    const w = await world()
+    let loads = 0
+    const inner = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'jwk' })
+    // The directory is slow to answer for this account.
+    w.routes.push([`/${w.alice}`, (_, res) => { setTimeout(() => json(res, 200, { id: w.alice, service: [{ id: '#atproto_pds', serviceEndpoint: w.base }] }), 60) }], ['/xrpc/', (_, res) => json(res, 200, { uri: 'x' })])
+    const t = w.transport({ loadDpopKey: () => { loads++; return inner } })
+    const write = t.xrpc({ host: w.alice, method: 'POST', nsid: 'com.atproto.space.createRecord', body: { a: 1 }, auth: { kind: 'session', accessToken: 'ACCESS-1' } })
+    await sleep(15)
+    t.forget()
+    const err = await thrown(write)
+    await sleep(80)
+    expect([err.message, loads, count(w, '/xrpc/')]).toEqual(['colibri http: the server of an account could not be found', 0, 0])
+    // And one cut short while the key was being loaded does not keep the key, or send.
+    let release: (() => void) | undefined
+    const slowKey = w.transport({ loadDpopKey: () => new Promise((resolve) => { loads++; release = () => resolve(inner) }) })
+    w.routes.length = 0
+    w.routes.push(['/xrpc/', (_, res) => json(res, 200, { uri: 'x' })])
+    const second = slowKey.xrpc({ host: w.agent, method: 'POST', nsid: 'com.atproto.space.createRecord', body: { a: 1 }, auth: { kind: 'session', accessToken: 'ACCESS-1' } })
+    while (!release) await sleep(5)
+    slowKey.forget()
+    release()
+    expect((await thrown(second)).message).toBe('colibri http: the keys were let go of while a request was under way')
+    expect([loads, count(w, '/xrpc/')]).toEqual([1, 0])
+    // A request made afterwards is a new one: it loads the key again.
+    await slowKey.xrpc({ host: w.agent, method: 'GET', nsid: 'a.b', auth: none })
+    const third = slowKey.xrpc({ host: w.agent, method: 'POST', nsid: 'com.atproto.space.createRecord', body: { a: 1 }, auth: { kind: 'session', accessToken: 'ACCESS-1' } })
+    while (loads < 2) await sleep(5)
+    release()
+    expect((await third).ok).toBe(true)
+    // A look-up that forget() cut short is not held against the account.
+    expect((await t.xrpc({ host: w.agent, method: 'GET', nsid: 'a.b', auth: none })).ok).toBe(true)
+  })
+
+  it('waits for an account look-up only as long as the request\'s own signal allows', async () => {
+    const w = await world()
+    w.routes.push([`/${w.alice}`, () => { /* the directory never answers */ }])
+    const t = w.transport({ timeoutMs: 300 })
+    const ac = new AbortController()
+    setTimeout(() => ac.abort(), 20)
+    const from = Date.now()
+    const err = await thrown(t.xrpc({ host: w.alice, method: 'GET', nsid: 'a.b', auth: none, signal: ac.signal }))
+    expect([err.message, err instanceof ColibriNotSent, Date.now() - from < 150]).toEqual(['colibri http: the request was given up', true, true])
+    // With no signal, the transport's own time limit ends it.
+    const own = await thrown(w.transport({ timeoutMs: 40 }).xrpc({ host: w.alice, method: 'GET', nsid: 'a.b', auth: none }))
+    expect(own.message).toBe('colibri http: the server of an account could not be found')
   })
 })
 

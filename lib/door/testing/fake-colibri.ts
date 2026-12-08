@@ -368,7 +368,7 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
           .sort((a, b) => (a.uri < b.uri ? 1 : -1)).filter((r) => typeof p.cursor !== 'string' || r.uri < p.cursor)
         const limit = Number(p.limit) || fake.pageSize
         const page = rows.slice(0, limit)
-        return good({ records: page.map(({ uri: _uri, ...r }) => r), ...(page.length === limit ? { cursor: page[page.length - 1].uri } : {}) })
+        return good({ records: page.map((r) => ({ collection: r.collection, rkey: r.rkey, cid: r.cid, value: r.value })), ...(page.length === limit ? { cursor: page[page.length - 1].uri } : {}) })
       }
       default: return refuse(501, 'MethodNotImplemented')
     }
