@@ -20,7 +20,8 @@ The code is `lib/door/connectors/colibri.ts`. The surface id is `colibri`.
 - **It reads only when someone listens.** Until the door has registered with `onEvent`, no
   member's repo is read and no writer's place moves.
 - **It holds no network code.** Every request goes through the transport it is given. Request
-  signing and the keys live there.
+  signing and the keys live there. The transport that talks to real servers is not part of this
+  code: the only transport here is the in-memory fake the tests use.
 - **The door runs it only where the surface is named live.** The test rig
   (`lib/door/testing/colibri-rig.ts`) is the one place that does, after it has proved the grant
   is the fake's.
@@ -35,17 +36,17 @@ The code is `lib/door/connectors/colibri.ts`. The surface id is `colibri`.
 
 | Rule | What the connector does |
 |---|---|
-| Room-scoped session | It signs in with a session whose scope names its one room: one community, one channel key. A session with a wider scope, with no scope, or without a key binding is not used, and `connect()` fails. It may also hold read access to the community's members space, for roles, and nothing else. |
+| Room-scoped session | It signs in with a session whose scope names its one room: one community, one channel key. A session with a wider scope, with no scope, or without a key binding is not used, and `connect()` fails. It may also hold read access to the community's members space, for roles, and nothing else. A session that carries a right to manage any room is not used. |
 | Confirmed posts | After a write it checks that the room lists this account as a writer and that the record is there with the content hash the server returned. A write that is not confirmed is taken back and the post fails. The error says what is in the room: see Posting. |
-| Listed writers only | It asks only for the repos the room lists as writers. A record in any other repo is never fetched. For an account the room starts to list, or lists again, only what it writes from that listing on is delivered: the connector notes the revision the account was listed at and hands on nothing older. |
+| Listed writers only | It asks only for the repos the room lists as writers. A record in any other repo is never fetched. The room's list says who writes now and not since when, so the connector keeps the time of each look at the list. An account that turns up on the list is read from the last look that did not show it, less `listingSlackMs` (two seconds unless set) for clocks that differ. Guaranteed: everything a member writes after the first look that shows it is delivered, and so is everything it wrote after the last look before that. Not delivered: anything it wrote earlier, before it was listed or while it was off the list. Delivered though written unlisted: what it wrote in that last gap between two looks, which is one poll interval while the agent runs and the length of the downtime after a restart. This rests on revisions being times, and on a member server's clock agreeing with the door's to within the allowance. |
 | One writer at a time | Each writer is read on its own. A member's server that fails or never answers costs that writer a wait and nobody else anything. A writer's place moves only after a listener has been handed what was read. A reaction waits until the writer of its message has been read. |
 | Sender from the repo | Who sent a record is the account whose repo it was read from. No field inside a record is read for it. |
 | Bots by roster | `botRoster` is the door's own list of agent accounts. An account on it is a bot. What an account says of itself (`selfDeclaredBot`) can mark one more account as a bot and never clears one. The agent's own account is always a bot. |
-| Approvals bind to content | Every message the connector hands on or posts is remembered with its content hash. A reaction is passed to the door only while its message has never been edited. After any edit, a reaction on that message is not passed on, whichever came first. A reaction on a message the connector has not read is not passed on either. A deleted message keeps its key, marked: a record written at that key later counts as edited. Up to `knownMax` messages are remembered, 5000 unless set. Past that the oldest message of someone else is forgotten first, and a forgotten message cannot be approved. |
-| Credential renewal | It asks for a fresh room credential every `renewMs`, one minute unless set, on a timer of its own that no slow read delays. A refusal stops it for good: it forgets what it holds, reads no more and calls `onFatal`. A server that does not answer, fails, or says it is busy (status 408, 425, 429, 5xx) is not a refusal: reading waits and starts again when the credential is renewed. |
-| Fresh roles | Roles count only while the member records were read to their end within `rolesMaxStaleMs`, twice `renewMs` unless set. Past that nobody holds a role, in events and in `facts()`, until they are read again. |
-| Fast cut-off | `close()` drops the session, the credentials and the transport's keys, and stops reading in the same step. A read, a renewal or a sign-in already under way hands nothing on and keeps nothing. `revoke()` does the same, tells the account's server the grant is over, and leaves the connector unable to connect again. A sign-in that was under way can still bring a new grant: after `revoke()` that grant is ended at the server too; after `close()` it goes to `onGrantRotated`, so the stored grant still works at the next start. |
-| Limits | Every request has a time limit (`requestTimeoutMs`, 15 seconds) and every answer a size limit (`maxResponseBytes`, 2 MB), both passed to the transport. Lists are read in pages of `pageSize` up to `maxPagesPerWriter` and `maxWriterPages`; what is left waits for the next read. One read of the room hands on at most `maxOpsPerTick` ops. A commit with more ops than one read takes is passed over and logged. |
+| Approvals bind to content | Every message the connector hands on or posts is remembered with its content hash. A reaction is passed to the door only while its message has never been edited. After any edit, a reaction on that message is not passed on, whichever came first. A reaction read before its message waits for the message for three reads of that writer, in memory only, and is not passed on if the message has not come by then. A deleted message keeps its key, marked: a record written at that key later counts as edited. Up to `knownMax` messages are remembered, 5000 unless set. Past that the oldest message of someone else is forgotten first, and a forgotten message cannot be approved. |
+| Credential renewal | It asks for a fresh room credential every `renewMs`, one minute unless set, on a timer of its own that no slow read delays. A refusal stops it for good: it forgets what it holds, reads no more and calls `onFatal`. A server that does not answer, fails, or says it is busy (status 408, 425, 429, 5xx) is not a refusal: reading waits and starts again when the credential is renewed. A grant is good for one sign-in, so one sign-in request is out at a time: a caller waits one time limit, the request stays out for four, and an answer that comes in that time is used. |
+| Fresh roles | A member record gives its roles to the account it names now: when it is deleted or names someone else, the account it named before loses them. Roles count only while the member records were read to their end within `rolesMaxStaleMs`, twice `renewMs` unless set. Past that nobody holds a role, in events and in `facts()`, until they are read again. |
+| Fast cut-off | `close()` drops the session, the credentials and the transport's keys, and stops reading in the same step. A read, a renewal or a sign-in already under way hands nothing on and keeps nothing. A sign-in that was under way can still bring a new grant: after `close()` it goes to `onGrantRotated` unused, so the stored grant still works at the next start. `revoke()` cuts off the same way, leaves the connector unable to connect again, and tells the account's server the grant is over. It returns after `revokeWaitMs`, three seconds unless set. The transport keeps its keys until a sign-in that was under way has settled, six request time limits at most, so that a grant arriving late is ended too; then they are forgotten. If a grant could not be ended, `status().why` says so and `onFatal` is called with the same words. |
+| Limits | Every request has a time limit (`requestTimeoutMs`, 15 seconds) and every answer a size limit (`maxResponseBytes`, 2 MB), both passed to the transport. Lists are read in pages of `pageSize` up to `maxPagesPerWriter` and `maxWriterPages`; what is left waits for the next read. One read of the room hands on at most `maxOpsPerTick` ops, and paging stops once that many are in hand. A writer's place moves only to what its server handed over. A commit with more ops than one read takes is passed over and logged. |
 | No direct messages | Every event is a channel message: `isDm` is false and the room kind is `channel`. A post to any other kind of room is refused. |
 
 ## How facts map
@@ -69,7 +70,7 @@ A message is a `social.colibri.beta.message` record. A reaction is a
 | `replyTo` | The address of the record `parent` names |
 | `text` | The record's `text`, cut at `maxInboundChars` (16 000). Empty for a message that is only attachments |
 | `attachments` | One per entry in `attachments`, up to `maxAttachments` (10): the blob's hash, its name, its size |
-| Edit notice | A later version of a record already handed on |
+| Edit notice | A later version of a record already handed on. A message whose first version was replaced before it could be read is handed on once, as a message, when its body is read |
 | Delete notice | A record already handed on is removed |
 | Reaction event | A new reaction record, with the reactor's DID as sender, on a message that still has the hash the door knows |
 
@@ -88,25 +89,31 @@ The text of a message is never searched for names. Only a facet makes a mention.
 - A long reply that fails part-way has its earlier pieces taken back.
 - While a post is being checked, the agent's own repo is not read.
 - `react()` writes or removes the agent's own reaction record.
-- The agent's own posts are not handed back to the door as messages heard.
+- The agent's own posts are not handed back to the door as messages heard. The connector chooses
+  each record's key before it writes, so this holds for a post whose outcome it never learned and
+  for one it could not take back.
 
 ## Delivered once
 
 - What is in the room before the first connect is history and is not delivered.
-- What is said while the agent is down is delivered after the next connect, once the door
-  listens.
+- What listed writers say while the agent is down is delivered after the next connect, once the
+  door listens. With a cursor store this holds across a restart of the process; without one, a
+  new process starts from what is in the room then.
 - A message is delivered once across a close and a new connect of the same connector.
 - With a cursor store (`cursor`), it is delivered once across a restart of the process. The
-  cursor holds revisions, message addresses, content hashes and the list of writers. It holds
+  cursor holds revisions, message addresses, content hashes, the list of writers and the time
+  of the last look at it. It holds
   no text and no secret.
 - Each refresh of the session yields a new grant. `onGrantRotated` receives it, to be stored
   where secrets are kept.
 
 ## For whoever runs it
 
-- `onFatal(why)` is called once when the connector stops for good.
+- `onFatal(why)` is called once when the connector stops for good. After that `connect()` is
+  refused: a new connector is made for a new start.
+- A `connect()` that fails leaves the state `closed`, or `idle` if it never connected.
 - `status()` answers at any time: `state` is `idle`, `live`, `closed`, `stopped` or `revoked`,
-  `why` gives the reason for `stopped`, and `holding` says whether any token or credential is in
+  `why` gives the reason for `stopped`, or says that a grant could not be ended after `revoke()`, and `holding` says whether any token or credential is in
   memory. It is false in every state but `live` and while connecting.
 - `log` receives state changes as plain lines, with no token and no message text.
 
