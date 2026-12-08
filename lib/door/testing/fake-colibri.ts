@@ -60,7 +60,7 @@ const DELEGATION_SECONDS = 60
 interface Account { did: string; server: string; takenDown: boolean }
 interface Member { read: boolean; write: boolean }
 interface Op { rev: string; collection: string; rkey: string; cid: string | null; prev: string | null; value: unknown }
-interface Repo { records: Map<string, { cid: string; value: unknown }>; ops: Op[]; hash: SetHash }
+interface Repo { records: Map<string, { cid: string; value: unknown }>; ops: Op[]; hash: SetHash; rev?: string }
 interface Space { uri: string; authority: string; members: Map<string, Member>; writers: Map<string, string>; rev: string; listedAt: Map<string, string>; removedAt: Map<string, string> }
 interface Session { did: string; kind: 'oauth' | 'password'; scope: string; exp: number }
 interface Credential { space: string; did: string; exp: number; jti: string; key: string }
@@ -77,6 +77,8 @@ export interface FakeColibri {
   createSpace(authority: string, skey: string, type?: string): string
   /** The members space of a community: where its account writes who holds which role. */
   membersSpace(authority: string): string
+  /** Start a repo's log over, as a server does when an account moves hosts: the records stay, the log of how they came to be is gone, and the repo is at a new revision. */
+  clearLog(did: string, space: string): void
   setMember(space: string, did: string, access?: Partial<Member>): void
   /** Take a member out. Credentials already issued go on working until they run out. */
   removeMember(space: string, did: string): void
@@ -222,6 +224,7 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
     // The op that is replaced keeps its place in the log and loses its body.
     for (const op of repo.ops) if (op.collection === collection && op.rkey === rkey) op.value = null
     repo.ops.push({ rev, collection, rkey, cid, prev, value })
+    repo.rev = rev
     repo.hash.applyOp({ collection, rkey, cid, prev })
     if (cid === null) repo.records.delete(key)
     else repo.records.set(key, { cid, value })
@@ -330,7 +333,7 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
         // Any repo asked for by name is served, listed as a writer or not. Asking only for listed ones is the reader's job.
         const held = repos.get(`${space}|${repo}`)
         // A repo nothing was ever written to is not there at all.
-        if (!held || held.ops.length === 0) return refuse(400, 'RepoNotFound')
+        if (!held || held.rev === undefined) return refuse(400, 'RepoNotFound')
         const all = held.ops
         // A page at a time. A full page carries a cursor, which names the last op by revision and place.
         const from = typeof p.cursor === 'string' ? Number(p.cursor.split('/')[1]) + 1 : 0
@@ -342,8 +345,30 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
           ops: page.map(({ o }) => ({ rev: o.rev, collection: o.collection, rkey: o.rkey, cid: o.cid, prev: o.prev, value: o.value })),
           ...(last && page.length === limit ? { cursor: `${last.o.rev}/${last.idx}` } : {}),
           // Every page carries the repo's commit as it stands: its newest revision and the hash over all it holds.
-          commit: { ver: 1, repo, space, rev: all[all.length - 1].rev, data: { $bytes: held.hash.digest().toString('base64').replace(/=+$/, '') } },
+          commit: { ver: 1, repo, space, rev: held.rev, data: { $bytes: held.hash.digest().toString('base64').replace(/=+$/, '') } },
         })
+      }
+      case 'com.atproto.space.getLatestCommit': {
+        const space = String(p.space ?? ''); const repo = String(p.repo ?? '')
+        const c = credentialFor(req, space, key)
+        if ('ok' in c) return c
+        if (serverOf(req.host) === undefined || serverOf(req.host) !== serverOf(repo)) return refuse(400, 'RepoNotFound')
+        const held = repos.get(`${space}|${repo}`)
+        if (!held || held.rev === undefined) return refuse(400, 'RepoNotFound')
+        return good({ commit: { ver: 1, repo, space, rev: held.rev, data: { $bytes: held.hash.digest().toString('base64').replace(/=+$/, '') } } })
+      }
+      case 'com.atproto.space.listRecords': {
+        // Every record the repo holds now, whatever its log says, newest key first, a page at a time.
+        const space = String(p.space ?? ''); const repo = String(p.repo ?? '')
+        const c = credentialFor(req, space, key)
+        if ('ok' in c) return c
+        if (serverOf(req.host) === undefined || serverOf(req.host) !== serverOf(repo)) return refuse(400, 'RepoNotFound')
+        const held = repos.get(`${space}|${repo}`)
+        const rows = [...(held?.records ?? [])].map(([k, r]) => ({ collection: k.slice(0, k.indexOf('/')), rkey: k.slice(k.indexOf('/') + 1), cid: r.cid, value: r.value, uri: `${space}/${repo}/${k}` }))
+          .sort((a, b) => (a.uri < b.uri ? 1 : -1)).filter((r) => typeof p.cursor !== 'string' || r.uri < p.cursor)
+        const limit = Number(p.limit) || fake.pageSize
+        const page = rows.slice(0, limit)
+        return good({ records: page.map(({ uri: _uri, ...r }) => r), ...(page.length === limit ? { cursor: page[page.length - 1].uri } : {}) })
       }
       default: return refuse(501, 'MethodNotImplemented')
     }
@@ -395,6 +420,13 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
         spaces.set(uri, { uri, authority, members: new Map([[authority, { read: true, write: true }]]), writers: new Map(), rev: tid(), listedAt: new Map(), removedAt: new Map() })
       }
       return uri
+    },
+    clearLog(did, space) {
+      const repo = repoOf(space, did)
+      repo.ops = []
+      repo.rev = tid()
+      const sp = spaces.get(space)
+      if (sp?.writers.has(did)) { sp.writers.set(did, repo.rev); sp.rev = tid(); sp.listedAt.set(did, sp.rev) }
     },
     setMember(space, did, access = {}) {
       const sp = spaces.get(space)
