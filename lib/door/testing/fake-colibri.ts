@@ -1,0 +1,422 @@
+// A fake Colibri: accounts, the servers that host them, and the channel spaces
+// between them, all held in memory. It answers the calls the Colibri connector
+// makes, through the same transport seam a real one would sit behind, and it
+// opens no socket at all. It is test equipment, and it has to prove it is a
+// fake before anything uses it: assertFakeColibri() refuses a grant that is not
+// the one minted for this run, an account that is not a fake one, and a shell
+// that carries a real-looking credential.
+//
+// What it keeps to, as the reference servers were seen to behave:
+//   - A record lives in its writer's own repo, on its writer's own server.
+//   - A write under a password session is stored wherever it is aimed. Under a
+//     scoped session a write outside the scope is refused.
+//   - Only a member with write access is listed as a writer. A stored write by
+//     anyone else is answered with success and stays off the list.
+//   - A credential is for one space, lasts ten minutes, and goes on working
+//     until it runs out, also after its holder is removed. A new one is
+//     refused at once.
+//   - An edit keeps the record's address and changes its content hash. The op
+//     that was replaced loses its body. A delete is an op with no hash.
+import { createHash, randomBytes } from 'node:crypto'
+import type { ColibriTransport, Grant, XrpcRequest, XrpcResponse } from '../connectors/colibri.ts'
+import { MEMBER, MEMBERS_SPACE_TYPE, MENTION, MESSAGE, REACTION } from '../connectors/colibri.ts'
+
+export class RefusingFakeColibri extends Error {
+  constructor(detail: string) {
+    super(`REFUSING TO RUN: F7 ${detail}`)
+    this.name = 'RefusingFakeColibri'
+  }
+}
+
+export const fakeColibriToken = (nonce: string): string => `FAKECOLIBRI-${nonce}`
+/** Every fake account's id starts with this. No real one does. */
+export const FAKE_DID = 'did:plc:fake'
+
+/**
+ * F7. Refuses unless everything says this is the fake: the grant is one this
+ * run minted, the agent's account is a fake one, and the environment holds no
+ * credential for a real account. Never prints a value.
+ */
+export function assertFakeColibri(
+  cfg: { token: string; nonce: string; did: string },
+  env: Record<string, string | undefined> = process.env,
+): void {
+  if (!/^[0-9a-f]{8}$/.test(cfg.nonce) || !cfg.token.startsWith(`${fakeColibriToken(cfg.nonce)}-`)) {
+    throw new RefusingFakeColibri('the grant is not the fake one minted for this run (value not shown)')
+  }
+  if (!cfg.did.startsWith(FAKE_DID)) throw new RefusingFakeColibri('the agent account is not a fake account')
+  const bad = Object.entries(env)
+    .filter(([name, value]) => value !== undefined && value !== '' && /COLIBRI|ATPROTO|BSKY|PDS/i.test(name) && /TOKEN|SECRET|KEY|PASSWORD/i.test(name))
+    .map(([name]) => name)
+  if (bad.length > 0) throw new RefusingFakeColibri(`a real-looking credential is in the environment: ${bad.sort().join(', ')} (values not shown)`)
+}
+
+/** How long a space credential lasts. */
+export const CREDENTIAL_SECONDS = 600
+const DELEGATION_SECONDS = 60
+
+interface Account { did: string; server: string; takenDown: boolean }
+interface Member { read: boolean; write: boolean }
+interface Op { rev: string; collection: string; rkey: string; cid: string | null; prev: string | null; value: unknown }
+interface Repo { records: Map<string, { cid: string; value: unknown }>; ops: Op[] }
+interface Space { uri: string; authority: string; members: Map<string, Member>; writers: Map<string, string>; rev: string }
+interface Session { did: string; kind: 'oauth' | 'password'; scope: string; exp: number }
+interface Credential { space: string; did: string; exp: number; jti: string; key: string }
+
+export interface FakeCall { host: string; nsid: string; auth: XrpcRequest['auth']['kind']; repo?: string; space?: string }
+export interface Written { uri: string; cid: string; rkey: string }
+export interface FakeMessage { text: string; mention?: string[]; replyTo?: { did: string; rkey: string }; attachments?: { name: string; bytes: number }[] }
+
+export interface FakeColibri {
+  nonce: string
+  /** Add an account. `server` names the server that hosts it. */
+  addAccount(name: string, server?: string): string
+  /** Make a channel space owned by `authority`. Returns its reference. */
+  createSpace(authority: string, skey: string, type?: string): string
+  /** The members space of a community: where its account writes who holds which role. */
+  membersSpace(authority: string): string
+  setMember(space: string, did: string, access?: Partial<Member>): void
+  /** Take a member out. Credentials already issued go on working until they run out. */
+  removeMember(space: string, did: string): void
+  /** Write a member record into the community's members space, as the community account. */
+  setRoles(authority: string, did: string, roles: string[]): void
+  /** A scoped grant for an account, as an owner's consent would leave it. Returns the refresh token. */
+  grant(did: string, scope: string): string
+  /** A plain password session. It carries no scope. */
+  passwordSession(did: string): { accessJwt: string; refreshJwt: string }
+  /** Take an account down on its own server. */
+  takedown(did: string): void
+  /** Tell every server that the credentials issued to this account are no longer good. */
+  revokeCredentials(did: string): void
+  /** Write as an account from its own client, under a password session. */
+  say(did: string, space: string, msg: FakeMessage | string): Written
+  edit(did: string, space: string, rkey: string, msg: FakeMessage | string): Written
+  remove(did: string, space: string, rkey: string, collection?: string): void
+  react(did: string, space: string, target: { did: string; rkey: string }, emoji: string): Written
+  /** Put any record in any collection, to send what a client should not. */
+  put(did: string, space: string, collection: string, value: unknown, rkey?: string): Written
+  /** Every record now in an account's repo for a space. */
+  records(did: string, space: string): { collection: string; rkey: string; cid: string; value: unknown }[]
+  writers(space: string): string[]
+  /** A transport for one connector. It holds its own credential key. */
+  transport(): ColibriTransport
+  /** Every call made through any transport. */
+  calls: FakeCall[]
+  /** How many times a transport was told to forget what it holds. */
+  forgotten: number
+  /** Make the answer to the next call to `nsid` (about `repo`, if given) wait until the returned function is called. */
+  hold(nsid: string, repo?: string): () => void
+  /** Make calls to `nsid` fail as an unreachable server would, until switched off. */
+  down: Set<string>
+  now(): number
+  advance(ms: number): void
+  /** Whether a credential string would still be honoured for its space. */
+  credentialGood(credential: string): boolean
+  /** The credentials issued so far, newest last. */
+  issued: string[]
+  accessTokenSeconds: number
+}
+
+const b64 = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString('base64url')
+
+export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
+  const nonce = randomBytes(4).toString('hex')
+  const prefix = fakeColibriToken(nonce)
+  const accounts = new Map<string, Account>()
+  const spaces = new Map<string, Space>()
+  const repos = new Map<string, Repo>()
+  const sessions = new Map<string, Session>()
+  const grants = new Map<string, { did: string; scope: string }>()
+  const delegations = new Map<string, { did: string; space: string; exp: number }>()
+  const credentials = new Map<string, Credential>()
+  const revoked = new Set<string>()
+  const held = new Map<string, Promise<void>>()
+  let clock = opts.start ?? Date.now()
+  let counter = 0
+  let serial = 0
+
+  /** Sortable as text, like the revisions and record keys a real server hands out. */
+  const tid = (): string => (++counter).toString(36).padStart(13, '0')
+  const cidOf = (value: unknown): string => `bafyrei${createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 52)}`
+  const secret = (kind: string): string => `${prefix}-${kind}${++serial}-${randomBytes(6).toString('hex')}`
+  const serverOf = (did: string): string | undefined => accounts.get(did)?.server
+  const account = (did: string): Account => {
+    const a = accounts.get(did)
+    if (!a) throw new Error(`fake colibri: no such account ${did}`)
+    return a
+  }
+  const repoOf = (space: string, did: string): Repo => {
+    const key = `${space}|${did}`
+    let r = repos.get(key)
+    if (!r) { r = { records: new Map(), ops: [] }; repos.set(key, r) }
+    return r
+  }
+  const refuse = (status: number, error: string, message = error): XrpcResponse => ({ ok: false, status, error, body: { error, message } })
+  const good = (body: Record<string, unknown> = {}): XrpcResponse => ({ ok: true, status: 200, body })
+
+  function parseSpace(uri: string): { authority: string; type: string; skey: string } | undefined {
+    const m = /^at:space\/(did:[^/]+)\/([^/]+)\/([^/]+)$/.exec(uri)
+    return m ? { authority: m[1], type: m[2], skey: m[3] } : undefined
+  }
+
+  /** Whether a scoped session may do `action` to `collection` in `space`. */
+  function scopeAllows(s: Session, space: string, action: string, collection?: string): boolean {
+    const ref = parseSpace(space)
+    if (!ref) return false
+    for (const token of s.scope.split(/\s+/)) {
+      if (!token.startsWith('space:')) continue
+      const at = token.indexOf('?')
+      const type = at < 0 ? token.slice(6) : token.slice(6, at)
+      const q = new URLSearchParams(at < 0 ? '' : token.slice(at + 1))
+      const authority = q.get('authority') ?? 'self'
+      const skey = q.get('skey') ?? '*'
+      const actions = q.getAll('action')
+      const collections = q.getAll('collection')
+      if (type !== '*' && type !== ref.type) continue
+      if (authority !== '*' && (authority === 'self' ? s.did : authority) !== ref.authority) continue
+      if (skey !== '*' && skey !== ref.skey) continue
+      if (actions.length > 0 && !actions.includes(action)) continue
+      if (collection !== undefined && collections.length > 0 && !collections.includes(collection)) continue
+      return true
+    }
+    return false
+  }
+
+  function write(did: string, space: string, collection: string, rkey: string, value: unknown | null): Written {
+    const repo = repoOf(space, did)
+    const key = `${collection}/${rkey}`
+    const prev = repo.records.get(key)?.cid ?? null
+    const cid = value === null ? null : cidOf(value)
+    const rev = tid()
+    // The op that is replaced keeps its place in the log and loses its body.
+    for (const op of repo.ops) if (op.collection === collection && op.rkey === rkey) op.value = null
+    repo.ops.push({ rev, collection, rkey, cid, prev, value })
+    if (cid === null) repo.records.delete(key)
+    else repo.records.set(key, { cid, value })
+    const sp = spaces.get(space)
+    // Listed only where the room's owner gave this account write access. The write is stored either way.
+    if (sp?.members.get(did)?.write) { sp.writers.set(did, rev); sp.rev = tid() }
+    return { uri: `${space}/${did}/${collection}/${rkey}`, cid: cid ?? '', rkey }
+  }
+
+  function messageRecord(msg: FakeMessage | string): Record<string, unknown> {
+    const m = typeof msg === 'string' ? { text: msg } : msg
+    const facets = (m.mention ?? []).map((did) => {
+      const at = m.text.indexOf('@')
+      const start = at < 0 ? 0 : Buffer.byteLength(m.text.slice(0, at))
+      const end = at < 0 ? 0 : start + Buffer.byteLength(m.text.slice(at).split(' ')[0])
+      return { index: { byteStart: start, byteEnd: end }, features: [{ $type: MENTION, did }] }
+    })
+    return {
+      $type: MESSAGE, text: m.text, createdAt: new Date(clock).toISOString(),
+      ...(facets.length > 0 ? { facets } : {}),
+      ...(m.replyTo ? { parent: m.replyTo } : {}),
+      ...(m.attachments ? { attachments: m.attachments.map((a, i) => ({ name: a.name, blob: { $type: 'blob', ref: { $link: `bafkreifake${i}${a.name.length}` }, mimeType: 'image/png', size: a.bytes } })) } : {}),
+    }
+  }
+
+  function sessionFor(req: XrpcRequest): Session | XrpcResponse {
+    if (req.auth.kind !== 'session') return refuse(401, 'AuthMissing', 'Authentication Required')
+    const s = sessions.get(req.auth.accessToken)
+    if (!s || serverOf(req.host) !== serverOf(s.did)) return refuse(401, 'InvalidToken')
+    if (account(s.did).takenDown) return refuse(401, 'AccountTakedown')
+    if (clock >= s.exp) return refuse(401, 'ExpiredToken')
+    return s
+  }
+
+  function credentialFor(req: XrpcRequest, space: string, key: string): Credential | XrpcResponse {
+    if (req.auth.kind !== 'credential') return refuse(401, 'AuthMissing', 'Authentication Required')
+    const c = credentials.get(req.auth.credential)
+    if (!c || c.key !== key || req.auth.audience !== req.host) return refuse(401, 'InvalidCredential')
+    if (revoked.has(c.jti)) return refuse(401, 'CredentialRevoked')
+    if (clock >= c.exp) return refuse(401, 'JwtExpired')
+    if (c.space !== space) return refuse(401, 'InvalidCredential', 'Credential is not scoped to this space')
+    return c
+  }
+
+  function handle(req: XrpcRequest, key: string): XrpcResponse {
+    const p = req.params ?? {}
+    const body = (req.body ?? {}) as Record<string, unknown>
+    switch (req.nsid) {
+      case 'com.atproto.space.createRecord': case 'com.atproto.space.putRecord': case 'com.atproto.space.deleteRecord': {
+        const s = sessionFor(req)
+        if ('ok' in s) return s
+        const space = String(body.space ?? ''); const collection = String(body.collection ?? '')
+        if (body.repo !== s.did) return refuse(403, 'Forbidden', 'repo must match authenticated user')
+        const action = req.nsid.endsWith('createRecord') ? 'create' : req.nsid.endsWith('putRecord') ? 'update' : 'delete'
+        // Only a scoped session is ever told no. A password session's write is stored wherever it points.
+        if (s.kind === 'oauth' && !scopeAllows(s, space, action, collection)) return refuse(403, 'ScopeMissingError', 'Missing required scope')
+        const rkey = typeof body.rkey === 'string' ? body.rkey : tid()
+        const w = write(s.did, space, collection, rkey, action === 'delete' ? null : body.record)
+        return good(action === 'delete' ? {} : { uri: w.uri, cid: w.cid, validationStatus: 'unknown' })
+      }
+      case 'com.atproto.space.getDelegationToken': {
+        const s = sessionFor(req)
+        if ('ok' in s) return s
+        const space = String(p.space ?? '')
+        if (s.kind === 'oauth' && !scopeAllows(s, space, 'read')) return refuse(403, 'ScopeMissingError', 'Missing required scope')
+        const token = secret('d')
+        delegations.set(token, { did: s.did, space, exp: clock + DELEGATION_SECONDS * 1000 })
+        return good({ token })
+      }
+      case 'com.atproto.space.authorizeSpaceSync': {
+        const space = String(body.space ?? '')
+        const d = delegations.get(String(body.delegationToken ?? ''))
+        if (!d || d.space !== space || clock >= d.exp) return refuse(401, 'InvalidToken')
+        const sp = spaces.get(space)
+        // A room this account is not in looks exactly like a room that does not exist.
+        if (!sp || req.host !== sp.authority || !sp.members.get(d.did)?.read) return refuse(400, 'SpaceNotFound')
+        const iat = Math.floor(clock / 1000)
+        const jti = randomBytes(16).toString('hex')
+        const credential = `${b64({ alg: 'ES256K', typ: 'atproto-space-credential+jwt' })}.${b64({ iss: sp.authority, sub: space, iat, exp: iat + CREDENTIAL_SECONDS, jti })}.${prefix}`
+        credentials.set(credential, { space, did: d.did, exp: (iat + CREDENTIAL_SECONDS) * 1000, jti, key: String(body.credentialKey ?? '') })
+        issued.push(credential)
+        return good({ credential, spaceRev: sp.rev })
+      }
+      case 'com.atproto.space.listWriters': {
+        const space = String(p.space ?? '')
+        const c = credentialFor(req, space, key)
+        if ('ok' in c) return c
+        const sp = spaces.get(space)
+        if (!sp || req.host !== sp.authority) return refuse(400, 'SpaceNotFound')
+        return good({ repos: [...sp.writers].map(([repo, repoRev]) => ({ $type: 'com.atproto.space.defs#repoWrite', repo, repoRev })) })
+      }
+      case 'com.atproto.space.listRepoOps': {
+        const space = String(p.space ?? ''); const repo = String(p.repo ?? '')
+        const c = credentialFor(req, space, key)
+        if ('ok' in c) return c
+        // A repo is only on the server that hosts its account.
+        if (serverOf(req.host) === undefined || serverOf(req.host) !== serverOf(repo)) return refuse(400, 'RepoNotFound')
+        const since = typeof p.since === 'string' ? p.since : ''
+        // Any repo asked for by name is served, listed as a writer or not. Asking only for listed ones is the reader's job.
+        const ops = (repos.get(`${space}|${repo}`)?.ops ?? []).filter((o) => o.rev > since)
+        return good({ ops: ops.map((o) => ({ rev: o.rev, collection: o.collection, rkey: o.rkey, cid: o.cid, prev: o.prev, value: o.value })) })
+      }
+      default: return refuse(501, 'MethodNotImplemented')
+    }
+  }
+
+  const issued: string[] = []
+  const fake: FakeColibri = {
+    nonce, calls: [], forgotten: 0, down: new Set(), issued, accessTokenSeconds: 300,
+    addAccount(name, server = 'garden') {
+      const did = `${FAKE_DID}${name}`
+      accounts.set(did, { did, server, takenDown: false })
+      return did
+    },
+    createSpace(authority, skey, type = 'social.colibri.beta.channel.text') {
+      account(authority)
+      const uri = `at:space/${authority}/${type}/${skey}`
+      spaces.set(uri, { uri, authority, members: new Map(), writers: new Map(), rev: tid() })
+      return uri
+    },
+    membersSpace(authority) {
+      const uri = `at:space/${authority}/${MEMBERS_SPACE_TYPE}/self`
+      if (!spaces.has(uri)) {
+        spaces.set(uri, { uri, authority, members: new Map([[authority, { read: true, write: true }]]), writers: new Map(), rev: tid() })
+      }
+      return uri
+    },
+    setMember(space, did, access = {}) {
+      const sp = spaces.get(space)
+      if (!sp) throw new Error('fake colibri: no such space')
+      sp.members.set(did, { read: true, write: true, ...access })
+      if (!sp.members.get(did)?.write) sp.writers.delete(did)
+    },
+    removeMember(space, did) {
+      const sp = spaces.get(space)
+      sp?.members.delete(did)
+      sp?.writers.delete(did)
+    },
+    setRoles(authority, did, roles) {
+      const space = fake.membersSpace(authority)
+      write(authority, space, MEMBER, `m${did.slice(FAKE_DID.length)}`, { $type: MEMBER, subject: did, roles })
+    },
+    grant(did, scope) {
+      account(did)
+      const token = secret('r')
+      grants.set(token, { did, scope })
+      return token
+    },
+    passwordSession(did) {
+      account(did)
+      const accessJwt = secret('pwa')
+      sessions.set(accessJwt, { did, kind: 'password', scope: '', exp: clock + 2 * 3600_000 })
+      return { accessJwt, refreshJwt: secret('pwr') }
+    },
+    takedown(did) { account(did).takenDown = true },
+    revokeCredentials(did) { for (const c of credentials.values()) if (c.did === did) revoked.add(c.jti) },
+    say: (did, space, msg) => write(account(did).did, space, MESSAGE, tid(), messageRecord(msg)),
+    edit: (did, space, rkey, msg) => write(did, space, MESSAGE, rkey, { ...messageRecord(msg), updatedAt: new Date(clock).toISOString() }),
+    remove(did, space, rkey, collection = MESSAGE) { write(did, space, collection, rkey, null) },
+    react: (did, space, target, emoji) => write(account(did).did, space, REACTION, tid(), { $type: REACTION, emoji, target }),
+    put: (did, space, collection, value, rkey) => write(account(did).did, space, collection, rkey ?? tid(), value),
+    records(did, space) {
+      return [...(repos.get(`${space}|${did}`)?.records ?? [])].map(([key, r]) => {
+        const at = key.lastIndexOf('/')
+        return { collection: key.slice(0, at), rkey: key.slice(at + 1), cid: r.cid, value: r.value }
+      })
+    },
+    writers: (space) => [...(spaces.get(space)?.writers.keys() ?? [])],
+    hold(nsid, repo = '') {
+      let release = (): void => {}
+      held.set(`${nsid} ${repo}`, new Promise<void>((resolve) => { release = resolve }))
+      return release
+    },
+    now: () => clock,
+    advance(ms) { clock += ms },
+    credentialGood(credential) {
+      const c = credentials.get(credential)
+      return c !== undefined && !revoked.has(c.jti) && clock < c.exp
+    },
+    transport() {
+      let key: string | undefined = `did:key:zFake${randomBytes(8).toString('hex')}`
+      return {
+        async refresh(refreshToken): Promise<Grant> {
+          if (!refreshToken.startsWith(`${prefix}-`)) throw new RefusingFakeColibri('the grant is not the fake one minted for this run (value not shown)')
+          fake.calls.push({ host: 'oauth', nsid: 'oauth.token', auth: 'none' })
+          if (fake.down.has('oauth.token')) throw new Error('fake colibri: unreachable')
+          const g = grants.get(refreshToken)
+          if (!g || account(g.did).takenDown) return { ok: false, error: 'invalid_grant' }
+          // One use each: the answer carries the token for next time.
+          grants.delete(refreshToken)
+          const next = secret('r')
+          grants.set(next, g)
+          // A sign-in after forget() starts over with a key of its own.
+          key ??= `did:key:zFake${randomBytes(8).toString('hex')}`
+          const accessToken = secret('a')
+          sessions.set(accessToken, { did: g.did, kind: 'oauth', scope: g.scope, exp: clock + fake.accessTokenSeconds * 1000 })
+          return { ok: true, tokenType: 'DPoP', accessToken, refreshToken: next, scope: g.scope, sub: g.did, expiresInSec: fake.accessTokenSeconds }
+        },
+        async revokeGrant(refreshToken) {
+          fake.calls.push({ host: 'oauth', nsid: 'oauth.revoke', auth: 'none' })
+          grants.delete(refreshToken)
+        },
+        credentialKey() {
+          if (!key) throw new Error('fake colibri: this transport was told to forget its key')
+          return key
+        },
+        async xrpc(req): Promise<XrpcResponse> {
+          const p = req.params ?? {}
+          const b = (req.body ?? {}) as Record<string, unknown>
+          fake.calls.push({
+            host: req.host, nsid: req.nsid, auth: req.auth.kind,
+            ...(typeof (p.repo ?? b.repo) === 'string' ? { repo: String(p.repo ?? b.repo) } : {}),
+            ...(typeof (p.space ?? b.space) === 'string' ? { space: String(p.space ?? b.space) } : {}),
+          })
+          if (fake.down.has(req.nsid)) throw new Error('fake colibri: unreachable')
+          // A request under a credential is signed with the key the credential was issued to.
+          const res = req.auth.kind === 'credential' && !key ? refuse(401, 'InvalidCredential') : handle(req, key ?? '')
+          // A held call has its answer already: it is the answer that is late.
+          for (const name of [`${req.nsid} ${String(p.repo ?? b.repo ?? '')}`, `${req.nsid} `]) {
+            const wait = held.get(name)
+            if (wait) { held.delete(name); await wait; break }
+          }
+          return res
+        },
+        forget() { key = undefined; fake.forgotten++ },
+      }
+    },
+  }
+  return fake
+}
