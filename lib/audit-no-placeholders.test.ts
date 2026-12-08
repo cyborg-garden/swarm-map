@@ -35,7 +35,7 @@ function callArgs(text: string, open: number): string {
 }
 
 // Service methods that write an audit entry, by the name routes reach them under.
-const AUDITING_CALL = /services\.(keys|harness|doorAgents|cascades|signalPin|surfaceAdmins)\.(add|rotateValue|remove|resync|setAssignment|restart|restartRunning|start|stop|installPack|syncArtifacts|reapplyUseCaseTemplate|setAgentImage|duplicateOverlay|createOverlay|create|saveMemory|wipe|saveRules|save|edit|setPin|removePin|bulkSet|syncFromAllowlist|setAdmins|importFromDir)\(|assignBasePackageKeys\(/g
+const AUDITING_CALL = /services\.(keys|harness|doorAgents|cascades|signalPin|surfaceAdmins)\.(add|rotateValue|remove|resync|setAssignment|restart|restartRunning|start|stop|installPack|syncArtifacts|reapplyUseCaseTemplate|setAgentImage|duplicateOverlay|createOverlay|create|saveMemory|wipe|saveRules|save|edit|setPin|removePin|bulkSet|syncFromAllowlist|setAdmins|importFromDir|writeKeyToEnv)\(|assignBasePackageKeys\(/g
 
 // The one route with no sign-in that audits: an agent reports a group invite.
 const AGENT_ROUTE = 'app/api/harnesses/[id]/surfaces/[platform]/groups/[groupId]/route.ts'
@@ -66,7 +66,7 @@ describe('audit actors', () => {
       }
     }
     expect(missing).toEqual([])
-    expect(seen).toBeGreaterThan(40) // the pattern still finds the calls
+    expect(seen).toBeGreaterThanOrEqual(50) // the pattern still finds the calls
   })
 
   it('a route names the signed-in person, and nothing a request can choose', () => {
@@ -80,7 +80,9 @@ describe('audit actors', () => {
           const ok = rel(file) === AGENT_ROUTE ? value === 'AGENT_ACTOR' : value === 'actorName(request)' || value === 'who' || value === 'string'
           if (!ok) wrong.push(`${rel(file)}:${i + 1} ${value}`)
         }
-        if (/\bconst who\b/.test(line) && !/const who = actorName\(request\)/.test(line) && !/searchParams/.test(line)) wrong.push(`${rel(file)}:${i + 1} ${line.trim()}`)
+        // Any other way of binding the name `who`: only from the signed-in identity.
+        const binds = /\b(const|let|var)\s+who\b/.test(line) || /\b(const|let|var)\s*\{[^}]*\bwho\b[^}]*\}\s*=/.test(line)
+        if (binds && !/const who = actorName\(request\)/.test(line) && !/searchParams/.test(line)) wrong.push(`${rel(file)}:${i + 1} ${line.trim()}`)
       })
     }
     expect(wrong).toEqual([])
@@ -91,8 +93,15 @@ describe('audit actors', () => {
     for (const file of sourceFiles(path.join(ROOT, 'lib'))) {
       if (rel(file) === 'lib/services/audit.ts') continue
       fs.readFileSync(file, 'utf-8').split('\n').forEach((line, i) => {
-        if (!/\bSYSTEM_ACTOR\b/.test(line) || /^\s*import\b/.test(line)) return
-        if (!/\b(opts|input)\.who \?\? SYSTEM_ACTOR\b/.test(line)) wrong.push(`${rel(file)}:${i + 1}`)
+        if (/^\s*import\b/.test(line)) return
+        if (/\bSYSTEM_ACTOR\b/.test(line) && !/\b(opts|input)\.who \?\? SYSTEM_ACTOR\b/.test(line)) wrong.push(`${rel(file)}:${i + 1}`)
+        // Under lib/services, `who` is the actor handed in, or the fixed name
+        // of a path with no sign-in. Never another variable.
+        if (!rel(file).startsWith('lib/services/')) return
+        for (const m of line.matchAll(/\bwho:\s*([^,;})]+)/g)) {
+          const value = m[1].trim()
+          if (!/^((opts|input)\.who( \?\? SYSTEM_ACTOR)?|who|string|AGENT_ACTOR)$/.test(value)) wrong.push(`${rel(file)}:${i + 1} ${value}`)
+        }
       })
     }
     expect(wrong).toEqual([])
