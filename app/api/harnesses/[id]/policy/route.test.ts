@@ -6,6 +6,10 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { readStoreAsAbsentUnderFsStub } from '@/lib/services/__tests__/store-under-fs-stub'
+
+// fs.readFileSync is stubbed for every path in this file, the store files included.
+beforeEach(readStoreAsAbsentUnderFsStub)
 import fs from 'fs'
 import os from 'os'
 import path from 'path'

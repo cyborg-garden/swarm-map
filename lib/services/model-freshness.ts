@@ -145,7 +145,7 @@ export class ModelFreshnessService {
 
   /** Cached list if present and within TTL; otherwise null. */
   readCache(provider: LiveProvider): LiveModelList | null {
-    const cached = this.storage.read<LiveModelList | null>(cacheFileFor(provider), null)
+    const cached = this.storage.read<LiveModelList | null>(cacheFileFor(provider), null, { ifDamaged: 'default' })
     if (!cached || !Array.isArray(cached.models) || typeof cached.fetchedAt !== 'number') return null
     if (this.now() - cached.fetchedAt > this.ttlMs()) return null
     return cached
