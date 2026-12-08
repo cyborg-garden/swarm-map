@@ -84,6 +84,13 @@ one value per line, plus two of its own:
 The app sets `PORT`, `HOSTNAME` and `NODE_ENV` itself and ignores them in the
 file. Choose the port with `SWARM_MAP_DESKTOP_PORT`.
 
+## macOS folder access
+
+When the agent folder (`HERMES_DIR`) or an agent's files sit in Documents,
+Desktop or Downloads, macOS asks once whether Swarm Map may read that folder.
+The dashboard stays empty until you answer: choose **Allow**. To change the
+answer later, open System Settings → Privacy & Security → Files and Folders.
+
 ## Limits
 
 - **Swarm Map runs while the app is open.** Closing the window stops the

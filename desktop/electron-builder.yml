@@ -27,6 +27,12 @@ mac:
   identity: "-"
   # Library validation under the hardened runtime needs a real team identity.
   hardenedRuntime: false
+  # macOS asks before an app reads these folders. Agent checkouts often live in
+  # one of them, and the question shows this text.
+  extendInfo:
+    NSDocumentsFolderUsageDescription: Swarm Map reads the agent folders you keep in Documents.
+    NSDesktopFolderUsageDescription: Swarm Map reads the agent folders you keep on the Desktop.
+    NSDownloadsFolderUsageDescription: Swarm Map reads the agent folders you keep in Downloads.
 
 win:
   target:
