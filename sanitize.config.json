@@ -55,9 +55,10 @@
       "github_pat_11ABCDEFG0_abcdefghijklmnopqrstuvwxyz",
       "192.0.0.",
       "192.88.99.",
-      "198.18.0."
+      "198.18.0.",
+      "i@izs.me"
     ],
-    "$comment_allow_substrings": "The placeholder email domains swarm-map's pre-canonical gate hardcoded. Matched against the detected value only, never the whole line. 192.0.0., 192.88.99. and 198.18.0. are IANA special-purpose blocks the door's web fetcher refuses (lib/door/web-fetch.ts), not anyone's host.",
+    "$comment_allow_substrings": "The placeholder email domains swarm-map's pre-canonical gate hardcoded. Matched against the detected value only, never the whole line. 192.0.0., 192.88.99. and 198.18.0. are IANA special-purpose blocks the door's web fetcher refuses (lib/door/web-fetch.ts), not anyone's host. i@izs.me is the public address in the npm registry's deprecation notice for glob 7, which npm copies verbatim into any lockfile whose tree holds that version (desktop/package-lock.json, through electron-builder).",
     "ipv4_scope": "public",
     "allow_fiction_phones": true,
     "$comment_relaxations": "Carried over from swarm-map's pre-canonical gate: only globally routable IPv4 counts (private, CGNAT, loopback, link-local and RFC 5737 documentation ranges are fixtures in infra code), and NANP 555 numbers are documentation placeholders. Both default OFF in the canonical gate.",
