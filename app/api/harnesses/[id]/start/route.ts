@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
 import { doorAgentId, doorErrorResponse, requireHarness } from '@/lib/harness-ref'
+import { actorName } from '@/lib/auth/identity'
 
 export async function POST(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params
@@ -12,7 +13,7 @@ export async function POST(
     // A door agent is started by its launcher, after a dry run that must end ready.
     try {
       // Who started it: this page, or the supervisor that runs it, asked to.
-      const started = await services.doorAgents.start(door)
+      const started = await services.doorAgents.start(door, { who: actorName(request) })
       return NextResponse.json({ ok: true, ...started })
     } catch (err) {
       return doorErrorResponse(err)
@@ -21,7 +22,7 @@ export async function POST(
   const { refusal } = requireHarness(id)
   if (refusal) return refusal
   try {
-    services.harness.start(id)
+    services.harness.start(id, { who: actorName(request) })
     return NextResponse.json({ ok: true })
   } catch (err) {
     return NextResponse.json(

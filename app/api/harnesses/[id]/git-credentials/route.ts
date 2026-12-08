@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
 import { requireHarness } from '@/lib/harness-ref'
+import { actorName } from '@/lib/auth/identity'
 
 /**
  * Refresh an agent's git credentials.
@@ -14,14 +15,14 @@ import { requireHarness } from '@/lib/harness-ref'
  * longer writes credential files itself).
  */
 export async function POST(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params
   const { refusal } = requireHarness(id)
   if (refusal) return refusal
   try {
-    const result = services.harness.refreshGitCredentials(id)
+    const result = services.harness.refreshGitCredentials(id, { who: actorName(request) })
     return NextResponse.json(result)
   } catch (err) {
     return NextResponse.json(

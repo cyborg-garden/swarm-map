@@ -1,10 +1,11 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
 import { getSignalDaemonUrl } from '@/lib/env-helpers'
+import { actorName } from '@/lib/auth/identity'
 
 const SIGNAL_API = getSignalDaemonUrl()
 
-export async function POST() {
+export async function POST(request: Request) {
   let accounts: Array<{ number?: string }> = []
   try {
     const rpcRes = await fetch(`${SIGNAL_API}/api/v1/rpc`, {
@@ -54,6 +55,6 @@ export async function POST() {
     }
   }
 
-  const result = await services.signalPin.bulkSet(registeredPhones, phoneToHarness)
+  const result = await services.signalPin.bulkSet(registeredPhones, phoneToHarness, { who: actorName(request) })
   return NextResponse.json({ success: true, ...result })
 }

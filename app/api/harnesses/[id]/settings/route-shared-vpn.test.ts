@@ -126,7 +126,7 @@ describe('Settings PUT — shared VPN', () => {
     expect(fs.existsSync(vpnCompose)).toBe(true)
     expect(fs.readFileSync(vpnCompose, 'utf-8')).toContain(`- ${vpnEnv}`)
     expect(services.docker.upNoRecreate).toHaveBeenCalledWith(vpnCompose, vpnProjectName('private'))
-    expect(services.harness.restart).toHaveBeenCalledWith(ID, 'recreate')
+    expect(services.harness.restart).toHaveBeenCalledWith(ID, 'recreate', { who: 'unknown' })
     const data = await res.json()
     expect(data.restarted).toBe(true)
   })
@@ -232,7 +232,7 @@ describe('Settings PUT — shared VPN', () => {
     const res = await PUT(put({ ...BASE, sharedVpn: null }), params())
     expect(res.status).toBe(200)
     expect(readCompose()).toBe(original)
-    expect(services.harness.restart).toHaveBeenCalledWith(ID, 'recreate')
+    expect(services.harness.restart).toHaveBeenCalledWith(ID, 'recreate', { who: 'unknown' })
     // Off never touches gluetun: other agents may still be on it.
     expect(services.docker.upNoRecreate).not.toHaveBeenCalled()
   })

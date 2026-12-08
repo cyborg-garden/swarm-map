@@ -8,6 +8,7 @@ import {
   DEFAULT_SURFACE,
   type Selection,
 } from '@/lib/services/base-package'
+import { actorName } from '@/lib/auth/identity'
 
 // POST /api/harnesses/import
 // Body: { dataDir, name, surface?: 'private'|'team'|'public', packs?: string[] }
@@ -43,7 +44,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const result = await services.harness.importFromDir(dataDir, name.trim(), selection)
+    const result = await services.harness.importFromDir(dataDir, name.trim(), selection, { who: actorName(request) })
     let keys: { provider: string; keyId?: string; action: string }[] = []
     try {
       if (result.id) keys = assignBasePackageKeys(services.keys, result.id, pkg).map(({ provider, keyId, action }) => ({ provider, keyId, action }))

@@ -40,7 +40,7 @@ describe('POST /api/harnesses/[id]/restart', () => {
     const res = await post({ mode: 'recreate' })
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ ok: true, mode: 'recreate' })
-    expect(mockHarness.restart).toHaveBeenCalledWith('h_x', 'recreate')
+    expect(mockHarness.restart).toHaveBeenCalledWith('h_x', 'recreate', { who: 'unknown' })
   })
 
   it('409s for a busy agent and restarts nothing', async () => {
@@ -63,13 +63,13 @@ describe('POST /api/harnesses/[id]/restart', () => {
     mockHarness.activity.mockReturnValue({ busy: true, lastActivityAt: NOW - 12_000 })
     const res = await post({ mode: 'quick', force: true })
     expect(res.status).toBe(200)
-    expect(mockHarness.restart).toHaveBeenCalledWith('h_x', 'quick', { forced: true })
+    expect(mockHarness.restart).toHaveBeenCalledWith('h_x', 'quick', { forced: true, who: 'unknown' })
   })
 
   it('does not mark a restart as forced when the agent was idle', async () => {
     const res = await post({ force: true })
     expect(res.status).toBe(200)
-    expect(mockHarness.restart).toHaveBeenCalledWith('h_x', 'quick')
+    expect(mockHarness.restart).toHaveBeenCalledWith('h_x', 'quick', { who: 'unknown' })
   })
 
   it('only takes a boolean true as force', async () => {

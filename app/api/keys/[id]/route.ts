@@ -1,18 +1,20 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
+import { actorName } from '@/lib/auth/identity'
 import { refuseUnknownHarnesses } from '@/lib/harness-ref'
 import { restartEach, type RestartOutcome } from '@/lib/restart-outcome'
 
 // The save is done by the time a restart runs; `restarts` in each response says
 // whether the restart that applies it started.
-const recreate = (harnessIds: Iterable<string>): RestartOutcome[] =>
-  restartEach(harnessIds, 'recreate', (h, mode) => services.harness.restart(h, mode))
+const recreate = (harnessIds: Iterable<string>, who: string): RestartOutcome[] =>
+  restartEach(harnessIds, 'recreate', (h, mode) => services.harness.restart(h, mode, { who }))
 
 export async function PUT(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params
+  const who = actorName(request)
   const body = await request.json()
 
   const currentKeys = services.keys.list()
@@ -26,7 +28,7 @@ export async function PUT(
   // If a new value is provided, rotate + update metadata in one operation
   if (body.value) {
     const { value, ...metadata } = body
-    const rotated = services.keys.rotateValue(id, value, metadata)
+    const rotated = services.keys.rotateValue(id, value, metadata, { who })
     if (!rotated) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     // Recreate all affected harnesses so the rotated value loads
     // (env_file is read at container creation, not on a plain restart).
@@ -34,7 +36,7 @@ export async function PUT(
       ...(rotated.assignedTo ?? []),
       ...(currentKey?.assignedTo ?? []),
     ])
-    return NextResponse.json({ ...rotated, restarts: recreate(allAffected) })
+    return NextResponse.json({ ...rotated, restarts: recreate(allAffected, who) })
   }
 
   if (!currentKey) return NextResponse.json({ error: 'Not found' }, { status: 404 })
@@ -44,7 +46,7 @@ export async function PUT(
   // only the containers whose .env actually changed (env_file is read at creation).
   let restarts: RestartOutcome[] = []
   if (body.assignedTo) {
-    restarts = recreate(services.keys.setAssignment(id, body.assignedTo))
+    restarts = recreate(services.keys.setAssignment(id, body.assignedTo, { who }), who)
   }
 
   // Any remaining metadata (budget/health/name).
@@ -55,15 +57,16 @@ export async function PUT(
 }
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params
+  const who = actorName(request)
   // Capture the assignments before removal so we can recreate those agents once
   // the credential has been stripped from their .env (remove() does the strip).
   const key = services.keys.list().find((k) => k.id === id)
   const affected = key?.assignedTo ?? []
-  const removed = services.keys.remove(id)
+  const removed = services.keys.remove(id, { who })
   if (!removed) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  return NextResponse.json({ ok: true, restarts: recreate(affected) })
+  return NextResponse.json({ ok: true, restarts: recreate(affected, who) })
 }

@@ -26,7 +26,7 @@ vi.mock('@/lib/services', async () => {
   return {
     services: {
       keys: new KeysService(storage, audit),
-      harness: { restart: (id: string, mode: string) => mockRestart(id, mode) },
+      harness: { restart: (id: string, mode: string, opts?: unknown) => mockRestart(id, mode, opts) },
     },
   }
 })
@@ -79,7 +79,7 @@ describe('POST /api/keys/:id/resync', () => {
     expect(json.changed).toEqual(['h_personal'])
     expect(json.recreated).toEqual(['h_personal'])
     expect(mockRestart).toHaveBeenCalledTimes(1)
-    expect(mockRestart).toHaveBeenCalledWith('h_personal', 'recreate')
+    expect(mockRestart).toHaveBeenCalledWith('h_personal', 'recreate', { who: 'unknown' })
     expect(fs.readFileSync(path.join(tmpHome, '.hermes', '.env'), 'utf-8')).toMatch(/^CAPSOLVER_API_KEY=/m)
     expect(fs.existsSync(path.join(tmpHome, '.hermes-personal'))).toBe(false)
   })

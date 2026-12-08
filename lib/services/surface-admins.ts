@@ -3,7 +3,7 @@ import path from 'path'
 import os from 'os'
 import type { Harness } from '@/lib/types'
 import type { Storage } from './storage'
-import type { AuditService } from './audit'
+import { SYSTEM_ACTOR, type ActorOpts, type AuditService } from './audit'
 import { SURFACE_SLUGS as REGISTRY_SLUGS, isSurfaceSlug, surfaceSpec } from '@/lib/surfaces/registry'
 import { DISCORD_DM_USERS_VAR, SIGNAL_DENY_ALL_USERS, discordDmAfterAdminSet, discordDmRefusedWarning, setEnvLine } from '@/lib/surfaces/dm-allowlist'
 import { hasDiscordSurface, readEnvValue } from './discord-thread-gate'
@@ -440,7 +440,7 @@ export class SurfaceAdminService {
    * write the operator just made. Invalid entries (wildcards, unresolved
    * @handles) are dropped, never stored.
    */
-  syncFromAllowlist(harnessId: string, platform: string, allowlist: string[]): void {
+  syncFromAllowlist(harnessId: string, platform: string, allowlist: string[], opts: ActorOpts = {}): void {
     if (!isSupportedSurface(platform)) return
     const overlays = this.readOverlays()
     const target = this.resolve(harnessId, overlays)
@@ -466,7 +466,7 @@ export class SurfaceAdminService {
     this.storage.write(HARNESSES_FILE, overlays)
 
     this.audit?.append({
-      who: 'operator',
+      who: opts.who ?? SYSTEM_ACTOR,
       what: `surface-admins:sync:${platform}`,
       target: target.id,
       meta: { count: cleaned.length },

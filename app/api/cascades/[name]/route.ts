@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
 import { CascadeLibraryError } from '@/lib/services/cascades'
+import { actorName } from '@/lib/auth/identity'
 
 // Named cascade library — one record.
 //   GET    /api/cascades/:name                       → CascadeRecord | 404
@@ -58,7 +59,7 @@ export async function PUT(
     const record = services.cascades.edit(name, {
       ...(wantsRename ? { name: body.name as string } : {}),
       ...(wantsEntries ? { chain: body.chain ?? [] } : {}),
-    })
+    }, { who: actorName(request) })
     return NextResponse.json(record)
   } catch (err) {
     if (err instanceof CascadeLibraryError) {
@@ -69,11 +70,11 @@ export async function PUT(
 }
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ name: string }> }
 ) {
   const { name } = await params
-  const removed = services.cascades.remove(name)
+  const removed = services.cascades.remove(name, { who: actorName(request) })
   if (!removed) {
     return NextResponse.json({ error: 'Cascade not found' }, { status: 404 })
   }

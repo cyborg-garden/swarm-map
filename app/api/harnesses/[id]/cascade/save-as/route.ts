@@ -3,6 +3,7 @@ import { services } from '@/lib/services'
 import { CascadeLibraryError } from '@/lib/services/cascades'
 import { guessDataDir, readCascade, cascadeChain } from '@/lib/services/harness'
 import { requireHarness } from '@/lib/harness-ref'
+import { actorName } from '@/lib/auth/identity'
 
 // POST /api/harnesses/:id/cascade/save-as { name, overwrite? }
 //
@@ -46,7 +47,7 @@ export async function POST(
   try {
     const record = services.cascades.save(
       { name: body.name ?? '', chain, sourceHarness: id },
-      { overwrite: body.overwrite === true }
+      { overwrite: body.overwrite === true, who: actorName(request) }
     )
     return NextResponse.json(record, { status: 201 })
   } catch (err) {

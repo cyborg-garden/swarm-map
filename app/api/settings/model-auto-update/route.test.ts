@@ -23,9 +23,13 @@ vi.mock('@/lib/services', () => ({
 }))
 
 import { GET, PUT } from './route'
+import { applyIdentityHeaders } from '@/lib/auth/identity'
 
-const put = (body: unknown) =>
-  PUT(new Request('http://localhost/api/settings/model-auto-update', { method: 'PUT', body: JSON.stringify(body) }))
+const put = (body: unknown) => {
+  const headers = new Headers()
+  applyIdentityHeaders(headers, { id: 'acct_bbbbbbbbbbbb', name: 'Rowan', role: 'admin', kind: 'account' } as const)
+  return PUT(new Request('http://localhost/api/settings/model-auto-update', { method: 'PUT', headers, body: JSON.stringify(body) }))
+}
 
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hsm-model-auto-update-'))
@@ -46,7 +50,7 @@ describe('/api/settings/model-auto-update', () => {
     expect(await res.json()).toEqual({ enabled: true, mode: 'apply', intervalHours: 24, maxPriceMultiplier: 1.5 })
     expect(await (await GET()).json()).toEqual({ enabled: true, mode: 'apply', intervalHours: 24, maxPriceMultiplier: 1.5 })
     expect(JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf-8')).modelAutoUpdate.mode).toBe('apply')
-    expect(audit.append).toHaveBeenCalledWith(expect.objectContaining({ who: 'api', what: 'settings:model-auto-update' }))
+    expect(audit.append).toHaveBeenCalledWith(expect.objectContaining({ who: 'Rowan', what: 'settings:model-auto-update' }))
 
     const res2 = await put({ maxPriceMultiplier: 2 })
     expect(await res2.json()).toEqual({ enabled: true, mode: 'apply', intervalHours: 24, maxPriceMultiplier: 2 })

@@ -323,10 +323,11 @@ describe('CascadeLibraryService', () => {
   // --- Audit -------------------------------------------------------------
 
   it('audits save, rename, update and delete', () => {
-    cascades.save({ name: 'a', chain: ENTRIES, sourceHarness: 'h_src' })
-    cascades.update('a', ENTRIES)
-    cascades.rename('a', 'b')
-    cascades.remove('b')
+    const who = { who: 'Rowan' }
+    cascades.save({ name: 'a', chain: ENTRIES, sourceHarness: 'h_src' }, who)
+    cascades.update('a', ENTRIES, who)
+    cascades.rename('a', 'b', who)
+    cascades.remove('b', who)
 
     const log = audit.query({}).reverse() // chronological
     expect(log.map((e) => e.what)).toEqual([
@@ -335,7 +336,7 @@ describe('CascadeLibraryService', () => {
       'cascade:save',
       'cascade:delete',
     ])
-    expect(log[0].who).toBe('api')
+    expect(log.map((e) => e.who)).toEqual(['Rowan', 'Rowan', 'Rowan', 'Rowan'])
     expect(log[0].target).toBe('a')
     expect(log[0].meta).toMatchObject({ name: 'a', harness: 'h_src' })
     expect(log[2].meta).toMatchObject({ name: 'b', renamedFrom: 'a' })

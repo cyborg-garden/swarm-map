@@ -11,6 +11,7 @@ import { GROUPS_VARS as GROUP_VARS } from '@/lib/surfaces/derive'
 // add a line to the .env.
 import { agentDataDir, sanitizeGroupId } from '@/lib/services/surface-admins'
 import { invalidHarnessId, refuseDoorAgent, requireHarness } from '@/lib/harness-ref'
+import { actorName } from '@/lib/auth/identity'
 
 function parseEnvFile(envPath: string): Record<string, string> {
   const result: Record<string, string> = {}
@@ -196,7 +197,7 @@ export async function POST(
       // Recreate so the adapter's startup-cached allow-list reloads. Only on an
       // actual change (never the idempotent already-present path) so a
       // per-message caller can't trigger a restart loop.
-      try { services.harness.restart(id, 'recreate') } catch {}
+      try { services.harness.restart(id, 'recreate', { who: actorName(request) }) } catch {}
     } else {
       // Already present — write unchanged (idempotent), no recreate
       fs.writeFileSync(envPath, content, { mode: 0o600 })
@@ -218,7 +219,7 @@ export async function POST(
     fs.writeFileSync(envPath, content, { mode: 0o600 })
     // Recreate only if a group was actually removed (loop-safe).
     if (newGroups.length !== currentGroups.length) {
-      try { services.harness.restart(id, 'recreate') } catch {}
+      try { services.harness.restart(id, 'recreate', { who: actorName(request) }) } catch {}
     }
     return NextResponse.json({ success: true })
   }

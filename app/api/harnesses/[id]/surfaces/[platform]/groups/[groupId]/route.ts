@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
+import { identityFromHeaders } from '@/lib/auth/identity'
 
 /**
  * GET /api/harnesses/:id/surfaces/:platform/groups/:groupId
@@ -85,7 +86,7 @@ export async function POST(
   // env-writing route. Best-effort: the env is written either way.
   let restarted = false
   try {
-    services.harness.restart(result.harnessId, 'recreate')
+    services.harness.restart(result.harnessId, 'recreate', { who: identityFromHeaders(request.headers)?.name ?? 'agent' })
     restarted = true
   } catch {}
 

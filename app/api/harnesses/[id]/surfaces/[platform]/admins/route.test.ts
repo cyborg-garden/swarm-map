@@ -70,7 +70,7 @@ describe('PUT admins', () => {
     setAdmins.mockReturnValue({ ok: true, harnessId: 'h_sentinel', admins: ['100000000000000001'], dmEnvUpdated: true })
     const res = await putDiscord()
     expect(res.status).toBe(200)
-    expect(services.harness.restart).toHaveBeenCalledWith('h_sentinel', 'recreate')
+    expect(services.harness.restart).toHaveBeenCalledWith('h_sentinel', 'recreate', { who: 'unknown' })
     expect(await res.json()).toMatchObject({ success: true, restarted: true })
   })
 
@@ -81,7 +81,7 @@ describe('PUT admins', () => {
       body: JSON.stringify({ admins: ['100000000000000001'], actor: '100000000000000001' }),
     }), makeParams('seraph-alpha', 'discord'))
     expect(services.harness.restart).toHaveBeenCalledTimes(1)
-    expect(services.harness.restart).toHaveBeenCalledWith('h_seraph_alpha', 'recreate')
+    expect(services.harness.restart).toHaveBeenCalledWith('h_seraph_alpha', 'recreate', { who: 'unknown' })
   })
 
   it('404 and no recreate when the service knows no such agent', async () => {

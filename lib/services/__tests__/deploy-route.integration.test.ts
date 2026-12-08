@@ -318,7 +318,7 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
 
     // setAssignment (not the registry-only update) so the reused key's value is
     // written into the new agent's .env, keeping keys.json and .env in lockstep.
-    expect(h.setAssignment).toHaveBeenCalledWith('k_known', ['h_matilde'])
+    expect(h.setAssignment).toHaveBeenCalledWith('k_known', ['h_matilde'], { who: 'unknown' })
   })
 
   it('1A: rejects an unknown existing key id', async () => {
@@ -334,7 +334,7 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
       name: 'fresh', provider: 'anthropic', primaryModel: 'claude-opus-4-6',
       llmKey: 'sk-ant-api-PASTED', saveKeyToRegistry: true,
     })
-    expect(h.add).toHaveBeenCalledWith({ provider: 'anthropic', value: 'sk-ant-api-PASTED', assignedTo: ['h_matilde'] })
+    expect(h.add).toHaveBeenCalledWith({ provider: 'anthropic', value: 'sk-ant-api-PASTED', assignedTo: ['h_matilde'] }, { who: 'unknown' })
   })
 
   it('1B: bundled ollama emits the sidecar compose + sidecar OLLAMA_BASE_URL', async () => {

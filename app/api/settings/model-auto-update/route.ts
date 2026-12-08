@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
+import { actorName } from '@/lib/auth/identity'
 
 // GET /api/settings/model-auto-update — the policy with defaults filled in.
 export async function GET() {
@@ -12,7 +13,7 @@ export async function PUT(request: Request) {
   const body = await request.json().catch(() => null)
   try {
     const updated = services.config.updateModelAutoUpdate(body)
-    services.audit.append({ who: 'api', what: 'settings:model-auto-update', target: 'settings', meta: { ...updated } })
+    services.audit.append({ who: actorName(request), what: 'settings:model-auto-update', target: 'settings', meta: { ...updated } })
     return NextResponse.json(updated)
   } catch (err) {
     return NextResponse.json(

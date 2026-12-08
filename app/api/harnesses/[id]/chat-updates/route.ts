@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { applyChatUpdatesToHarness, readHarnessChatUpdates } from '@/lib/services/chat-updates'
 import { invalidHarnessId, refuseDoorAgent, requireHarness } from '@/lib/harness-ref'
+import { actorName } from '@/lib/auth/identity'
 
 /**
  * GET /api/harnesses/:id/chat-updates
@@ -42,7 +43,7 @@ export async function PUT(
   } catch {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
   }
-  const r = applyChatUpdatesToHarness(id, body?.level, { who: 'api' })
+  const r = applyChatUpdatesToHarness(id, body?.level, { who: actorName(request) })
   if (!r.ok) return NextResponse.json({ error: r.error }, { status: r.status })
   return NextResponse.json({ success: true, unchanged: r.unchanged, level: r.level, overridden: r.overridden })
 }

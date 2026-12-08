@@ -255,7 +255,7 @@ describe('checkModelUpdates — apply mode', () => {
       modelTracking: { [trackingKey('openrouter', 'z-ai/glm-5.3')]: true },
     })
     expect(h.modelTracking).toEqual({ 'openrouter/z-ai/glm-5.3': true })
-    expect(deps.harness.restart).toHaveBeenCalledWith('h_d', 'quick')
+    expect(deps.harness.restart).toHaveBeenCalledWith('h_d', 'quick', { who: 'scheduler' })
     expect(deps.audit.append).toHaveBeenCalledWith({
       who: 'scheduler',
       what: 'cascade:auto-update',
@@ -403,11 +403,11 @@ describe('checkModelUpdates — apply mode', () => {
 describe('applyModelUpdate — manual one-click', () => {
   it('applies a reported successor (untracked is fine for a human), audits as api', async () => {
     makeHarness('m', { config: fpConfig([['openrouter', 'z-ai/glm-5.2'], ['openrouter', 'moonshotai/kimi-k2.7-code']]) })
-    const r = await applyModelUpdate({ harnessId: 'h_m', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps)
+    const r = await applyModelUpdate({ who: 'Rowan', harnessId: 'h_m', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps)
     expect(r).toEqual({ ok: true, harnessId: 'h_m', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3', priceRatio: expect.any(Number) })
     expect(readConfig('m')).toContain('    model: z-ai/glm-5.3')
-    expect(deps.harness.restart).toHaveBeenCalledWith('h_m', 'quick')
-    expect(deps.audit.append).toHaveBeenCalledWith(expect.objectContaining({ who: 'api', what: 'cascade:auto-update', target: 'm' }))
+    expect(deps.harness.restart).toHaveBeenCalledWith('h_m', 'quick', { who: 'Rowan' })
+    expect(deps.audit.append).toHaveBeenCalledWith(expect.objectContaining({ who: 'Rowan', what: 'cascade:auto-update', target: 'm' }))
     // untracked before → still untracked after (no key invented)
     expect(deps.harness.updateConfig).toHaveBeenCalledWith('h_m', { models: ['z-ai/glm-5.3', 'moonshotai/kimi-k2.7-code'], modelTracking: {} })
   })
@@ -417,13 +417,13 @@ describe('applyModelUpdate — manual one-click', () => {
       config: fpConfig([['openrouter', 'z-ai/glm-5.2']]),
       tracking: { 'openrouter/z-ai/glm-5.2': true },
     })
-    await applyModelUpdate({ harnessId: 'h_n', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps)
+    await applyModelUpdate({ who: 'Rowan', harnessId: 'h_n', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps)
     expect(h.modelTracking).toEqual({ 'openrouter/z-ai/glm-5.3': true })
   })
 
   it('refuses a `to` that is not the live successor (stale UI)', async () => {
     makeHarness('o', { config: fpConfig([['openrouter', 'z-ai/glm-5.2']]) })
-    const r = await applyModelUpdate({ harnessId: 'h_o', from: 'z-ai/glm-5.2', to: 'z-ai/glm-9' }, deps)
+    const r = await applyModelUpdate({ who: 'Rowan', harnessId: 'h_o', from: 'z-ai/glm-5.2', to: 'z-ai/glm-9' }, deps)
     expect(r.ok).toBe(false)
     if (r.ok) return
     expect(r.status).toBe(409)
@@ -433,10 +433,10 @@ describe('applyModelUpdate — manual one-click', () => {
 
   it('refuses an entry that is not in the cascade, an unknown harness, and a blocked (price) successor', async () => {
     makeHarness('q', { config: fpConfig([['openrouter', 'z-ai/glm-5.2']]) })
-    expect((await applyModelUpdate({ harnessId: 'h_q', from: 'nope/nope', to: 'x' }, deps)).ok).toBe(false)
-    expect((await applyModelUpdate({ harnessId: 'h_missing', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps))).toMatchObject({ ok: false, status: 404 })
+    expect((await applyModelUpdate({ who: 'Rowan', harnessId: 'h_q', from: 'nope/nope', to: 'x' }, deps)).ok).toBe(false)
+    expect((await applyModelUpdate({ who: 'Rowan', harnessId: 'h_missing', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps))).toMatchObject({ ok: false, status: 404 })
     settings = { ...settings, maxPriceMultiplier: 1.1 }
-    const r = await applyModelUpdate({ harnessId: 'h_q', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps)
+    const r = await applyModelUpdate({ who: 'Rowan', harnessId: 'h_q', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps)
     expect(r).toMatchObject({ ok: false, status: 400 })
     if (!r.ok) expect(r.error).toMatch(/price-ceiling/)
     expect(deps.harness.restart).not.toHaveBeenCalled()
@@ -446,28 +446,28 @@ describe('applyModelUpdate — manual one-click', () => {
     // the 0731 retrain is ~3.6× the 0423 preview on completion — lift the ceiling for this case
     settings = { ...settings, maxPriceMultiplier: 4 }
     makeHarness('r', { config: fpConfig([['openrouter', 'deepseek/deepseek-v4-flash'], ['ollama', 'qwen3:30b']]) })
-    const local = await applyModelUpdate({ harnessId: 'h_r', from: 'qwen3:30b', to: 'qwen3.5:30b' }, deps)
+    const local = await applyModelUpdate({ who: 'Rowan', harnessId: 'h_r', from: 'qwen3:30b', to: 'qwen3.5:30b' }, deps)
     expect(local.ok).toBe(false)
-    const r = await applyModelUpdate({ harnessId: 'h_r', from: 'deepseek/deepseek-v4-flash', to: 'deepseek/deepseek-v4-flash-0731' }, deps)
+    const r = await applyModelUpdate({ who: 'Rowan', harnessId: 'h_r', from: 'deepseek/deepseek-v4-flash', to: 'deepseek/deepseek-v4-flash-0731' }, deps)
     expect(r.ok).toBe(true)
     expect(readConfig('r')).toContain('deepseek/deepseek-v4-flash-0731')
 
     restarting.add('h_r')
-    const again = await applyModelUpdate({ harnessId: 'h_r', from: 'deepseek/deepseek-v4-flash-0731', to: 'anything' }, deps)
+    const again = await applyModelUpdate({ who: 'Rowan', harnessId: 'h_r', from: 'deepseek/deepseek-v4-flash-0731', to: 'anything' }, deps)
     expect(again.ok).toBe(false)
   })
 
   it('writer refusal → 400 with the writer\'s message, nothing written, no restart, blocked audit row', async () => {
     makeHarness('s', { config: fpConfig([['openrouter', 'z-ai/glm-5.2']]), env: 'ANTHROPIC_API_KEY=sk-ant-test\n' })
     const before = readConfig('s')
-    const r = await applyModelUpdate({ harnessId: 'h_s', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps)
+    const r = await applyModelUpdate({ who: 'Rowan', harnessId: 'h_s', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps)
     expect(r).toMatchObject({ ok: false, status: 400 })
     if (!r.ok) expect(r.error).toMatch(/^Invalid model cascade: .*openrouter/)
     expect(readConfig('s')).toBe(before)
     expect(deps.harness.restart).not.toHaveBeenCalled()
     expect(deps.harness.updateConfig).not.toHaveBeenCalled()
     expect(deps.audit.append).toHaveBeenCalledTimes(1)
-    expect(deps.audit.append).toHaveBeenCalledWith(expect.objectContaining({ who: 'api', what: 'cascade:auto-update:blocked', target: 's' }))
+    expect(deps.audit.append).toHaveBeenCalledWith(expect.objectContaining({ who: 'Rowan', what: 'cascade:auto-update:blocked', target: 's' }))
   })
 })
 
@@ -546,7 +546,7 @@ describe('checkModelUpdates — apply guards added by the audit', () => {
     expect(glm.blocked).toBeUndefined()
     expect(glm.applied).toBe(true)
     expect(readConfig('pm')).toBe(fallbackTrackedCfg.replace('z-ai/glm-5.2', 'z-ai/glm-5.3'))
-    expect(deps.harness.restart).toHaveBeenCalledWith('h_pm', 'quick')
+    expect(deps.harness.restart).toHaveBeenCalledWith('h_pm', 'quick', { who: 'scheduler' })
     // The primary is reported first, as the primary; a rotated entry keeps
     // the id it was evaluated under, flagged applied.
     const entries = report.harnesses.find((h) => h.id === 'h_pm')!.entries
@@ -559,10 +559,10 @@ describe('checkModelUpdates — apply guards added by the audit', () => {
 
   it('manual apply of a fallback row on the same shape leaves model.default alone', async () => {
     makeHarness('pm2', { config: fallbackTrackedCfg })
-    const res = await applyModelUpdate({ harnessId: 'h_pm2', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps)
+    const res = await applyModelUpdate({ who: 'Rowan', harnessId: 'h_pm2', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps)
     expect(res.ok).toBe(true)
     expect(readConfig('pm2')).toBe(fallbackTrackedCfg.replace('z-ai/glm-5.2', 'z-ai/glm-5.3'))
-    expect(deps.harness.restart).toHaveBeenCalledWith('h_pm2', 'quick')
+    expect(deps.harness.restart).toHaveBeenCalledWith('h_pm2', 'quick', { who: 'Rowan' })
   })
 
   it('a rotation keeps the other rows\' extra keys (inline api_key) and the model block\'s base_url', async () => {
@@ -661,7 +661,7 @@ describe('re-audit: rotations, retired rows, the persisted report', () => {
     expect(e.blocked).toBeUndefined()
     expect(e.applied).toBe(true)
     expect(readConfig('ra')).toContain('    model: z-ai/glm-5.3')
-    expect(deps.harness.restart).toHaveBeenCalledWith('h_ra', 'quick')
+    expect(deps.harness.restart).toHaveBeenCalledWith('h_ra', 'quick', { who: 'scheduler' })
   })
 
   it('a retired-by-absence row with no known pricing is blocked with a DISTINCT reason, not "price-unknown"', async () => {
@@ -696,7 +696,7 @@ describe('re-audit: rotations, retired rows, the persisted report', () => {
     makeHarness('ma', { config: fpConfig([['openrouter', 'z-ai/glm-5.2'], ['openrouter', 'moonshotai/kimi-k2.7']]) })
     settings = { ...settings, mode: 'notify' }
     await checkModelUpdates(deps)
-    const res = await applyModelUpdate({ harnessId: 'h_ma', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps)
+    const res = await applyModelUpdate({ who: 'Rowan', harnessId: 'h_ma', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps)
     expect(res.ok).toBe(true)
     const persisted = readModelUpdateReport(storage)!
     const h = persisted.harnesses.find((x) => x.id === 'h_ma')!
@@ -754,7 +754,7 @@ describe('duplicate top-level sections (r3)', () => {
 
   it('manual apply: 409 with the duplicate-sections error, nothing written', async () => {
     makeHarness('dup2', { config: cfg })
-    const res = await applyModelUpdate({ harnessId: 'h_dup2', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps)
+    const res = await applyModelUpdate({ who: 'Rowan', harnessId: 'h_dup2', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps)
     expect(res.ok).toBe(false)
     if (!res.ok) {
       expect(res.status).toBe(409)
@@ -821,7 +821,7 @@ describe('round-3 audit: substitutions keyed by provider + model; successor alre
 
   it('manual apply is refused on the same successor-already-a-row condition, nothing written', async () => {
     makeHarness('dupsucc2', { config: twoRowCfg, env: twoRowEnv })
-    const res = await applyModelUpdate({ harnessId: 'h_dupsucc2', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps)
+    const res = await applyModelUpdate({ who: 'Rowan', harnessId: 'h_dupsucc2', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps)
     expect(res.ok).toBe(false)
     if (!res.ok) expect(res.error).toBe('Blocked: successor-already-in-cascade')
     expect(readConfig('dupsucc2')).toBe(twoRowCfg)
@@ -1087,7 +1087,7 @@ describe('chain semantics: the primary is a tracked entry too', () => {
   it('manual apply on the primary (not in the rows) works by model id, no provider needed', async () => {
     const cfg = EMBER.replace('  default: z-ai/glm-5.3', '  default: z-ai/glm-5.2')
     makeHarness('man', { config: cfg })
-    const res = await applyModelUpdate({ harnessId: 'h_man', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps)
+    const res = await applyModelUpdate({ who: 'Rowan', harnessId: 'h_man', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps)
     expect(res.ok).toBe(true)
     expect(readConfig('man')).toBe(EMBER)
     expect(cascadeChain(readCascade(path.join(root, 'man')))[0].model).toBe('z-ai/glm-5.3')
@@ -1146,7 +1146,7 @@ describe('a file with rows but no primary: nothing is "primary" and nothing inve
 
   it('manual apply on such a file → 409 Blocked: no-primary-in-file, nothing written', async () => {
     makeHarness('nop', { config: NO_PRIMARY })
-    const res = await applyModelUpdate({ harnessId: 'h_nop', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps)
+    const res = await applyModelUpdate({ who: 'Rowan', harnessId: 'h_nop', from: 'z-ai/glm-5.2', to: 'z-ai/glm-5.3' }, deps)
     expect(res).toEqual({ ok: false, status: 409, error: 'Blocked: no-primary-in-file' })
     expect(readConfig('nop')).toBe(NO_PRIMARY)
   })

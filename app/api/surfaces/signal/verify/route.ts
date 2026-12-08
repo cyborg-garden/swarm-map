@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { invalidHarnessId } from '@/lib/harness-ref'
+import { actorName } from '@/lib/auth/identity'
 
 // SECURITY: use execFile (argv, no shell) and validate `phone` as E.164 — the
 // same discipline as the sibling register route. A shell-string command with an
@@ -83,7 +84,7 @@ export async function POST(request: Request) {
     let pinSet = false
     if (pin && harnessId) {
       const { services } = await import('@/lib/services')
-      const pinResult = await services.signalPin.setPin(phone, pin, harnessId)
+      const pinResult = await services.signalPin.setPin(phone, pin, harnessId, { who: actorName(request) })
       pinSet = pinResult.success
     }
 

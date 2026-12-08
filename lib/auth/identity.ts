@@ -72,3 +72,13 @@ export function identityFromHeaders(headers: Headers): Identity | null {
   }
   return { id, name, role, kind: id === OPERATOR_IDENTITY.id ? 'operator' : 'account' }
 }
+
+/**
+ * Who the audit log should name for a gated request: the signed-in account's
+ * name, or `operator` for the shared token. `unknown` can only mean a handler
+ * ran without the gate; it is a reserved account name, so no person can pass
+ * for it.
+ */
+export function actorName(request: Request): string {
+  return identityFromHeaders(request.headers)?.name ?? 'unknown'
+}

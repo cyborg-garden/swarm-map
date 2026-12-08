@@ -236,3 +236,9 @@ describe('accounts store', () => {
     expect(findAccountForSession(account.id)).toMatchObject({ role: 'owner', epoch: 9 })
   })
 })
+
+describe('reserved names', () => {
+  it('unknown is reserved, so no account can pass for an unattributed entry', () => {
+    expect(() => createAccount({ name: 'unknown', role: 'admin', createdBy: 'operator' })).toThrow(/reserved/)
+  })
+})

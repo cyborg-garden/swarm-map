@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
 import { doorAgentId, doorErrorResponse, requireHarness, requireHarnessToRemove } from '@/lib/harness-ref'
+import { actorName } from '@/lib/auth/identity'
 
 export async function GET(
   _request: Request,
@@ -25,14 +26,14 @@ export async function DELETE(
   const door = doorAgentId(id)
   if (door) {
     // Stops the door and forgets the agent's record. The two secret files are left where they are.
-    try { return NextResponse.json(await services.doorAgents.remove(door)) } catch (err) { return doorErrorResponse(err) }
+    try { return NextResponse.json(await services.doorAgents.remove(door, { who: actorName(request) })) } catch (err) { return doorErrorResponse(err) }
   }
   const refusal = requireHarnessToRemove(id)
   if (refusal) return refusal
   const url = new URL(request.url)
   const deleteFiles = url.searchParams.get('deleteFiles') === 'true'
 
-  const result = services.harness.remove(id, deleteFiles)
+  const result = services.harness.remove(id, deleteFiles, { who: actorName(request) })
   if (!result.removed) {
     return NextResponse.json({ error: 'Harness not found' }, { status: 404 })
   }

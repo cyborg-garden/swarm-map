@@ -12,6 +12,7 @@ import {
   type Selection,
 } from '@/lib/services/base-package'
 import type { HabitatTier } from '@/lib/types'
+import { actorName } from '@/lib/auth/identity'
 
 // POST /api/harnesses/create
 // Body: { name, tier?, platform?, channel?, models?, surface?: 'private'|'team'|'public', packs?: string[] }
@@ -54,6 +55,7 @@ export async function POST(request: Request) {
       tools: defaultTools,
       selection,
       searchBackend: searchBackendFor(pkg, storeHasProvider(services.keys, 'brave')),
+      who: actorName(request),
     })
     // Key bookkeeping is best-effort: the agent exists either way, and the
     // drift endpoint reports a missing research key.

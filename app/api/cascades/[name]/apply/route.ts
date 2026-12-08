@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
 import { requireHarness } from '@/lib/harness-ref'
 import { applyCascadeToHarness } from '@/lib/services/cascade-writer'
+import { actorName } from '@/lib/auth/identity'
 
 // POST /api/cascades/:name/apply { harnessId, restart?: boolean (default true) }
 //
@@ -39,7 +40,7 @@ export async function POST(
   }
 
   const result = applyCascadeToHarness(harnessId, cascade.chain, {
-    who: 'api',
+    who: actorName(request),
     audit: { what: 'cascade:apply', meta: { name: cascade.name, harness: harnessId } },
   })
   if (!result.ok) {
@@ -50,7 +51,7 @@ export async function POST(
   let restartError: string | undefined
   if (body.restart !== false) {
     try {
-      services.harness.restart(harnessId, 'quick')
+      services.harness.restart(harnessId, 'quick', { who: actorName(request) })
       restarted = true
     } catch (err) {
       restartError = err instanceof Error ? err.message : 'Restart failed'

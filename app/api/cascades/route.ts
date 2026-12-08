@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
 import { CascadeLibraryError } from '@/lib/services/cascades'
+import { actorName } from '@/lib/auth/identity'
 
 // Named cascade library — collection.
 //   GET  /api/cascades                       → CascadeRecord[]
@@ -31,7 +32,7 @@ export async function POST(request: Request) {
   try {
     const record = services.cascades.save(
       { name: body.name ?? '', chain: body.chain ?? body.entries ?? [], sourceHarness: body.sourceHarness },
-      { overwrite: body.overwrite === true }
+      { overwrite: body.overwrite === true, who: actorName(request) }
     )
     return NextResponse.json(record, { status: 201 })
   } catch (err) {

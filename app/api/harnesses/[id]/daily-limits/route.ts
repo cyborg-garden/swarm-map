@@ -7,6 +7,7 @@ import {
   type DailyLimits,
 } from '@/lib/services/daily-limits'
 import { invalidHarnessId, refuseDoorAgent, requireHarness } from '@/lib/harness-ref'
+import { actorName } from '@/lib/auth/identity'
 
 /**
  * GET /api/harnesses/:id/daily-limits
@@ -76,7 +77,7 @@ export async function PUT(
   if (!body || typeof body.values !== 'object' || body.values === null || Array.isArray(body.values)) {
     return NextResponse.json({ error: 'Body must include values' }, { status: 400 })
   }
-  const r = applyDailyLimitsToHarness(harness, body.values, { who: 'api', expected: body.expected })
+  const r = applyDailyLimitsToHarness(harness, body.values, { who: actorName(request), expected: body.expected })
   if (!r.ok) return NextResponse.json({ error: r.error }, { status: r.status })
   return NextResponse.json({ success: true, unchanged: r.unchanged, saved: r.saved })
 }

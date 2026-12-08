@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { applyModelUpdate } from '@/lib/services/model-update-scheduler'
 import { requireHarness } from '@/lib/harness-ref'
+import { actorName } from '@/lib/auth/identity'
 
 // POST /api/fleet/model-updates/apply { harnessId, from, to, provider? }
 //
@@ -24,7 +25,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'model ids must not contain newlines' }, { status: 400 })
   }
   try {
-    const result = await applyModelUpdate({ harnessId, from, to, provider })
+    const result = await applyModelUpdate({ harnessId, from, to, provider, who: actorName(request) })
     if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status })
     return NextResponse.json(result)
   } catch (err) {

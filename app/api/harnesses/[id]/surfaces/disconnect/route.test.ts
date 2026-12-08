@@ -46,7 +46,7 @@ describe('surface disconnect — applies removal by recreating the container', (
 
     expect(res.status).toBe(200)
     expect(body.ok).toBe(true)
-    expect(restartMock).toHaveBeenCalledWith('h_sentinel', 'recreate')
+    expect(restartMock).toHaveBeenCalledWith('h_sentinel', 'recreate', { who: 'unknown' })
   })
 
   it('recreates the container after stripping the discord env', async () => {
@@ -74,7 +74,7 @@ describe('surface disconnect — applies removal by recreating the container', (
 
     expect(res.status).toBe(200)
     expect(body.ok).toBe(true)
-    expect(restartMock).toHaveBeenCalledWith('h_sentinel', 'recreate')
+    expect(restartMock).toHaveBeenCalledWith('h_sentinel', 'recreate', { who: 'unknown' })
 
     // Credentials and identity-bound lists are stripped — ids are meaningless
     // outside the disconnected guild and must not leak into a future connect.
@@ -105,7 +105,7 @@ describe('surface disconnect — applies removal by recreating the container', (
 
     expect(res.status).toBe(200)
     expect(body.ok).toBe(true)
-    expect(restartMock).toHaveBeenCalledWith('h_sentinel', 'recreate')
+    expect(restartMock).toHaveBeenCalledWith('h_sentinel', 'recreate', { who: 'unknown' })
   })
 })
 

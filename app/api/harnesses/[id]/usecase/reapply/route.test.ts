@@ -29,7 +29,7 @@ describe('POST /api/harnesses/:id/usecase/reapply', () => {
     const res = await POST(makeRequest({ templateId: 'matilde' }), makeParams('h_matilde'))
     expect(res.status).toBe(200)
     expect(await res.json()).toMatchObject({ ok: true, pluginsEnabled: ['matilde'], restarted: true })
-    expect(services.harness.reapplyUseCaseTemplate).toHaveBeenCalledWith('h_matilde', 'matilde')
+    expect(services.harness.reapplyUseCaseTemplate).toHaveBeenCalledWith('h_matilde', 'matilde', { who: 'unknown' })
   })
 
   it('returns 400 when templateId is missing', async () => {

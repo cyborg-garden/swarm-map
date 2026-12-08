@@ -1,5 +1,6 @@
 import crypto from 'crypto'
 import type { KeysService } from './keys'
+import type { ActorOpts } from './audit'
 
 type PinResult = { success: true } | { success: false; error: string }
 
@@ -65,7 +66,7 @@ export class SignalPinService {
     )
   }
 
-  async setPin(phone: string, pin: string, harnessId: string): Promise<PinResult> {
+  async setPin(phone: string, pin: string, harnessId: string, opts: ActorOpts = {}): Promise<PinResult> {
     try {
       await this.rpc('setPin', { account: phone, pin })
     } catch (err) {
@@ -74,19 +75,19 @@ export class SignalPinService {
 
     const existing = this.findPinKey(phone)
     if (existing) {
-      this.keys.remove(existing.id)
+      this.keys.remove(existing.id, opts)
     }
     this.keys.add({
       provider: 'signal-pin',
       name: this.pinKeyName(phone),
       value: pin,
       assignedTo: [harnessId],
-    })
+    }, opts)
 
     return { success: true }
   }
 
-  async removePin(phone: string): Promise<PinResult> {
+  async removePin(phone: string, opts: ActorOpts = {}): Promise<PinResult> {
     try {
       await this.rpc('removePin', { account: phone })
     } catch (err) {
@@ -95,7 +96,7 @@ export class SignalPinService {
 
     const existing = this.findPinKey(phone)
     if (existing) {
-      this.keys.remove(existing.id)
+      this.keys.remove(existing.id, opts)
     }
 
     return { success: true }
@@ -147,7 +148,8 @@ export class SignalPinService {
 
   async bulkSet(
     registeredAccounts: string[],
-    phoneToHarness: Record<string, string>
+    phoneToHarness: Record<string, string>,
+    opts: ActorOpts = {},
   ): Promise<BulkSetResult> {
     const result: BulkSetResult = { locked: [], alreadyLocked: [], failed: [] }
 
@@ -160,7 +162,7 @@ export class SignalPinService {
 
       const pin = SignalPinService.generatePin()
       const harnessId = phoneToHarness[phone] || 'unknown'
-      const setResult = await this.setPin(phone, pin, harnessId)
+      const setResult = await this.setPin(phone, pin, harnessId, opts)
 
       if (setResult.success) {
         result.locked.push(phone)

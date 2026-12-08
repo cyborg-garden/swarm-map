@@ -403,7 +403,7 @@ export interface KeyAssignmentResult {
   previous?: string[]
 }
 
-type KeyStore = { list(): Key[]; setAssignment(id: string, assignedTo: string[]): string[] }
+type KeyStore = { list(): Key[]; setAssignment(id: string, assignedTo: string[], opts?: { who?: string }): string[] }
 
 /**
  * Pick the store key for a provider: one already assigned to this harness, or
@@ -427,7 +427,7 @@ export function assignBasePackageKeys(
   keys: KeyStore,
   harnessId: string,
   pkg: BasePackage,
-  opts: { dryRun?: boolean; includeVision?: boolean; skipProviders?: string[] } = {},
+  opts: { dryRun?: boolean; includeVision?: boolean; skipProviders?: string[]; who?: string } = {},
 ): KeyAssignmentResult[] {
   const providers = pkg.research.requiredKeys.map((k) => k.provider).filter((p) => !(opts.skipProviders ?? []).includes(p))
   if (opts.includeVision && pkg.research.vision) providers.push(pkg.research.vision.keyProvider)
@@ -439,7 +439,7 @@ export function assignBasePackageKeys(
     const assigned = key.assignedTo ?? []
     if (assigned.includes(harnessId)) { out.push({ provider, keyId: key.id, action: 'already' }); continue }
     if (opts.dryRun) { out.push({ provider, keyId: key.id, action: 'planned' }); continue }
-    keys.setAssignment(key.id, [...assigned, harnessId])
+    keys.setAssignment(key.id, [...assigned, harnessId], { who: opts.who })
     out.push({ provider, keyId: key.id, action: 'assigned', previous: assigned })
   }
   return out
