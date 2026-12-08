@@ -71,20 +71,45 @@ if (kept.length === 0) {
 // installer format, and a Windows junction is an absolute path into the build
 // machine. Replace each with a real package that re-exports its target.
 const aliasDir = path.join(out, '.next', 'node_modules')
+const stagedModules = path.join(out, 'node_modules')
 const aliases = []
-for (const entry of fs.existsSync(aliasDir) ? fs.readdirSync(aliasDir, { withFileTypes: true }) : []) {
-  const full = path.join(aliasDir, entry.name)
-  if (!fs.lstatSync(full).isSymbolicLink()) continue
-  const target = path.basename(fs.readlinkSync(full).replace(/[\\/]+$/, ''))
-  if (!fs.existsSync(path.join(out, 'node_modules', target))) {
-    console.error(`Alias ${entry.name} points at ${target}, which is not staged.`)
+const shim = (full, name) => {
+  // The link is relative to its own directory; a scoped target keeps its scope.
+  const target = path
+    .relative(stagedModules, path.resolve(path.dirname(full), fs.readlinkSync(full)))
+    .split(path.sep)
+    .join('/')
+  if (target.startsWith('..') || !fs.existsSync(path.join(stagedModules, target))) {
+    console.error(`Alias ${name} points at ${target}, which is not staged.`)
     process.exit(1)
   }
+  const up = path.relative(full, stagedModules).split(path.sep).join('/')
   fs.rmSync(full, { recursive: true, force: true })
   fs.mkdirSync(full)
-  fs.writeFileSync(path.join(full, 'package.json'), `${JSON.stringify({ name: entry.name, main: 'index.js' })}\n`)
-  fs.writeFileSync(path.join(full, 'index.js'), `module.exports = require(${JSON.stringify(`../../../node_modules/${target}`)})\n`)
-  aliases.push(`${entry.name} -> ${target}`)
+  fs.writeFileSync(path.join(full, 'package.json'), `${JSON.stringify({ name, main: 'index.js' })}\n`)
+  fs.writeFileSync(path.join(full, 'index.js'), `module.exports = require(${JSON.stringify(`${up}/${target}`)})\n`)
+  aliases.push(`${name} -> ${target}`)
+}
+const shimAll = (dir, scope = '') => {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    if (fs.lstatSync(full).isSymbolicLink()) shim(full, `${scope}${entry.name}`)
+    else if (!scope && entry.name.startsWith('@') && entry.isDirectory()) shimAll(full, `${entry.name}/`)
+  }
+}
+if (fs.existsSync(aliasDir)) shimAll(aliasDir)
+const strayLinks = []
+const findLinks = (dir) => {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    if (fs.lstatSync(full).isSymbolicLink()) strayLinks.push(path.relative(out, full))
+    else if (entry.isDirectory()) findLinks(full)
+  }
+}
+if (fs.existsSync(aliasDir)) findLinks(aliasDir)
+if (strayLinks.length > 0) {
+  console.error(`Links survived staging: ${strayLinks.join(', ')}`)
+  process.exit(1)
 }
 
 // Next copies the checkout's env files into standalone output. On a developer

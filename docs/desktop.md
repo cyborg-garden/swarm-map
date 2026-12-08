@@ -39,8 +39,11 @@ forward `host.docker.internal` to the host's loopback, so agents still reach
 their policy endpoint.
 
 On Linux with Docker Engine it listens on the address of the default Docker
-bridge (`docker0`, usually `172.17.0.1`), which containers and the host can
-reach and other machines cannot. Without that bridge it listens on `127.0.0.1`.
+bridge (`docker0`, usually `172.17.0.1`), which containers and the host reach
+and which no other machine is routed to by default. Linux answers for a local
+address on any interface, so a machine on the same network that adds its own
+route to the bridge address can still reach it: keep a host firewall on an
+untrusted network. Without that bridge the server listens on `127.0.0.1`.
 
 Set `SWARM_MAP_DESKTOP_HOST` to choose the address yourself. On any address
 other machines can reach, the few routes agents call without a session (their

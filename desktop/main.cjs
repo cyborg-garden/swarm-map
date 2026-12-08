@@ -7,6 +7,7 @@
 'use strict'
 
 const { app, BrowserWindow, dialog, shell, session, utilityProcess } = require('electron')
+const { execFileSync } = require('child_process')
 const fs = require('fs')
 const net = require('net')
 const os = require('os')
@@ -18,6 +19,7 @@ const {
   choosePort,
   connectHost,
   ensureOperatorToken,
+  parseBridgeAddress,
   parseEnvFile,
   readJson,
   writeJson,
@@ -44,36 +46,53 @@ function serverDir() {
 }
 
 /**
- * A port is free when nothing answers on it and it can be bound. Binding alone
- * is not enough: macOS lets a loopback bind succeed beside a wildcard listener,
- * which is exactly how a server install (`next start` on every interface)
- * holds the port. Without the connect check the app would start a second
- * server over the same data directory.
+ * A port is free when nothing answers on the address the server will use and
+ * that address can be bound. Binding alone is not enough: macOS lets a loopback
+ * bind succeed beside a wildcard listener, which is exactly how a server
+ * install (`next start` on every interface) holds the port. Without the
+ * connect check the app would start a second server over the same data.
+ *
+ * A bind that fails for any reason other than the port being taken is a bad
+ * address, and is reported as that instead of as a busy port.
  */
 function isPortFree(host) {
-  const answers = (port, target) =>
+  const target = connectHost(host).replace(/^\[|\]$/g, '')
+  const answers = (port) =>
     new Promise((resolve) => {
       const socket = net.connect({ port, host: target })
       const done = (value) => {
         socket.destroy()
         resolve(value)
       }
-      socket.setTimeout(1000, () => done(false))
+      socket.setTimeout(300, () => done(false))
       socket.once('connect', () => done(true))
       socket.once('error', () => done(false))
     })
   const binds = (port) =>
-    new Promise((resolve) => {
+    new Promise((resolve, reject) => {
       const probe = net.createServer()
-      probe.once('error', () => resolve(false))
+      probe.once('error', (err) => {
+        if (err.code === 'EADDRINUSE' || err.code === 'EACCES') return resolve(false)
+        reject(new Error(`Cannot listen on ${host}: ${err.code || err.message}. Check SWARM_MAP_DESKTOP_HOST.`))
+      })
       probe.once('listening', () => probe.close(() => resolve(true)))
       probe.listen(port, host)
     })
-  return async (port) => {
-    if (await answers(port, '127.0.0.1')) return false
-    const own = connectHost(host).replace(/^\[|\]$/g, '')
-    if (own !== '127.0.0.1' && (await answers(port, own))) return false
-    return binds(port)
+  return async (port) => !(await answers(port)) && binds(port)
+}
+
+/** The default Docker bridge's address on Linux, or null. */
+function dockerBridgeAddress(env) {
+  if (process.platform !== 'linux') return null
+  try {
+    const out = execFileSync('ip', ['-4', '-o', 'addr', 'show', 'dev', 'docker0'], {
+      env,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+    })
+    return parseBridgeAddress(out.toString())
+  } catch {
+    return null
   }
 }
 
@@ -271,7 +290,7 @@ async function start() {
     return fail('Swarm Map is incomplete', `The server is missing from this build:\n${entry}`)
   }
 
-  const host = bindHost(process.platform, merged, os.networkInterfaces())
+  const host = bindHost(process.platform, merged, dockerBridgeAddress(merged))
   let port
   try {
     port = await choosePort({ pinned: merged.SWARM_MAP_DESKTOP_PORT, saved: settings.port, isFree: isPortFree(host) })
@@ -283,7 +302,7 @@ async function start() {
           `agents are configured to call back on it.\n\nIf another copy of Swarm Map is running, stop it and try again.`,
       )
     }
-    throw err
+    return fail('Swarm Map cannot start', err.message)
   }
   if (settings.port !== port) writeJson(settingsFile, { ...settings, port })
 

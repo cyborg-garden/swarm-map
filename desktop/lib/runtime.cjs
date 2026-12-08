@@ -140,6 +140,22 @@ async function choosePort({ pinned, saved, isFree, start = DEFAULT_PORT, width =
 }
 
 /**
+ * The IPv4 address in the output of `ip -4 -o addr show dev <name>`, or null.
+ *
+ * The bridge address is read this way rather than from os.networkInterfaces(),
+ * which leaves out an interface with no carrier: `docker0` has none whenever no
+ * container sits on the default bridge, which is the usual state of a host
+ * whose agents all run on compose networks.
+ *
+ * @param {string} output
+ * @returns {string | null}
+ */
+function parseBridgeAddress(output) {
+  const match = /\binet\s+(\d{1,3}(?:\.\d{1,3}){3})(?:\/\d+)?\b/.exec(String(output))
+  return match ? match[1] : null
+}
+
+/**
  * The address the server binds.
  *
  * Loopback wherever agents can reach it. Docker Desktop and OrbStack forward
@@ -147,22 +163,19 @@ async function choosePort({ pinned, saved, isFree, start = DEFAULT_PORT, width =
  * 127.0.0.1 and the dashboard is never offered to the local network.
  *
  * Docker Engine on Linux has no such forwarding: containers reach the host at
- * the default bridge's address. When that bridge (`docker0`) exists the server
- * binds its address, which containers and the host itself can reach but other
- * machines on the network cannot.
+ * the default bridge's address. When that bridge exists the server binds its
+ * address, which containers and the host reach and which no other machine is
+ * routed to by default.
  *
  * @param {string} platform
  * @param {Record<string, string | undefined>} [env]
- * @param {Record<string, Array<{ family: string | number, address: string, internal: boolean }> | undefined>} [interfaces]
+ * @param {string | null} [bridgeAddress] the default Docker bridge's address, if any
  * @returns {string}
  */
-function bindHost(platform, env = {}, interfaces = {}) {
+function bindHost(platform, env = {}, bridgeAddress = null) {
   const override = (env.SWARM_MAP_DESKTOP_HOST || '').trim()
   if (override) return override
-  if (platform === 'linux') {
-    const bridge = (interfaces.docker0 || []).find((a) => a.family === 'IPv4' || a.family === 4)
-    if (bridge) return bridge.address
-  }
+  if (platform === 'linux' && bridgeAddress) return bridgeAddress
   return '127.0.0.1'
 }
 
@@ -230,6 +243,7 @@ module.exports = {
   choosePort,
   connectHost,
   ensureOperatorToken,
+  parseBridgeAddress,
   parseEnvFile,
   readJson,
   writeJson,

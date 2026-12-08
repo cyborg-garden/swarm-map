@@ -5,7 +5,7 @@ import os from 'os'
 import path from 'path'
 import runtime from './runtime.cjs'
 
-const { augmentPath, bindHost, buildServerEnv, choosePort, connectHost, ensureOperatorToken, parseEnvFile, PortBusyError } = runtime
+const { augmentPath, bindHost, buildServerEnv, choosePort, connectHost, ensureOperatorToken, parseBridgeAddress, parseEnvFile, PortBusyError } = runtime
 
 describe('augmentPath', () => {
   it('adds the macOS Docker install locations after the existing PATH', () => {
@@ -109,27 +109,31 @@ describe('bindHost', () => {
   })
 
   it('binds the Docker bridge address on Linux, where agents arrive over it', () => {
-    const interfaces = {
-      lo: [{ family: 'IPv4', address: '127.0.0.1', internal: true }],
-      docker0: [
-        { family: 'IPv6', address: 'fe80::1', internal: false },
-        { family: 'IPv4', address: '172.17.0.1', internal: false },
-      ],
-    }
-    expect(bindHost('linux', {}, interfaces)).toBe('172.17.0.1')
+    expect(bindHost('linux', {}, '172.17.0.1')).toBe('172.17.0.1')
   })
 
   it('stays on loopback on Linux when there is no Docker bridge', () => {
-    expect(bindHost('linux', {}, { lo: [{ family: 'IPv4', address: '127.0.0.1', internal: true }] })).toBe('127.0.0.1')
+    expect(bindHost('linux', {}, null)).toBe('127.0.0.1')
   })
 
   it('ignores a Docker bridge on other platforms', () => {
-    const interfaces = { docker0: [{ family: 'IPv4', address: '172.17.0.1', internal: false }] }
-    expect(bindHost('darwin', {}, interfaces)).toBe('127.0.0.1')
+    expect(bindHost('darwin', {}, '172.17.0.1')).toBe('127.0.0.1')
   })
 
   it('honours an explicit override', () => {
     expect(bindHost('darwin', { SWARM_MAP_DESKTOP_HOST: '0.0.0.0' })).toBe('0.0.0.0')
+  })
+})
+
+describe('parseBridgeAddress', () => {
+  it('reads the address of a bridge that has no carrier', () => {
+    const out = '3: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\\       valid_lft forever preferred_lft forever\n'
+    expect(parseBridgeAddress(out)).toBe('172.17.0.1')
+  })
+
+  it('returns null when the device is missing or has no IPv4 address', () => {
+    expect(parseBridgeAddress('')).toBeNull()
+    expect(parseBridgeAddress('Device "docker0" does not exist.')).toBeNull()
   })
 })
 
