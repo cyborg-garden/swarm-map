@@ -1875,11 +1875,10 @@ describe('Colibri connector: a repo read whole, and what can still be approved',
   it('[log started over] a whole read that does not add up says so in status(), and one of a writer no longer listed is forgotten', async () => {
     const bench = colibriBench()
     const inner = bench.fake.transport()
-    // The server leaves one record out of every whole read, for as long as `short` is set.
-    let short = true
+    // The server leaves one record out of every whole read.
     const transport: ColibriTransport = { ...inner, xrpc: async (req) => {
       const res = await inner.xrpc(req)
-      if (short && req.nsid.endsWith('listRecords') && res.ok && req.params?.repo === bench.alice) (res.body.records as unknown[]).pop()
+      if (req.nsid.endsWith('listRecords') && res.ok && req.params?.repo === bench.alice) (res.body.records as unknown[]).pop()
       return res
     } }
     const b = await start({ bench, transport })
