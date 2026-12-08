@@ -142,3 +142,16 @@ describe('a pending restart in the fleet table', () => {
     expect(within(beta).getByText('$1.00 / $10.00 cap')).toBeInTheDocument()
   })
 })
+
+describe('a fleet list that cannot be loaded', () => {
+  it('shows what the server said, so the operator knows which file to repair', async () => {
+    const message = 'harnesses.json is damaged: it is not valid JSON. A copy is kept beside it as harnesses.json.corrupt-1.'
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/harnesses'
+      ? { ok: false, status: 500, statusText: 'Internal Server Error', json: async () => ({ error: message, harnesses: [] }) }
+      : { ok: true, status: 200, statusText: 'OK', json: async () => ({}) }))
+    render(<HarnessesPage />)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('The agent list could not be loaded.')
+    expect(alert).toHaveTextContent(`500 Internal Server Error: ${message}`)
+  })
+})

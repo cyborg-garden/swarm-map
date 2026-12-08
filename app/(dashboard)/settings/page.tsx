@@ -10,7 +10,7 @@ import { Shield, Loader2 } from 'lucide-react'
 import type { Settings } from '@/lib/types'
 
 export default function SettingsPage() {
-  const { data: settings, loading: sLoading, refetch } = useApi<Settings>('/api/settings')
+  const { data: settings, loading: sLoading, error: settingsError, refetch } = useApi<Settings>('/api/settings')
   const modelAutoUpdate = useModelAutoUpdate()
   const [saving, setSaving] = useState(false)
 
@@ -105,6 +105,12 @@ export default function SettingsPage() {
       <section>
         <h3 className="text-base font-medium mb-3">Runtime Info</h3>
         {sLoading && <p className="text-muted-foreground">Loading...</p>}
+        {settingsError && (
+          <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/10 p-4">
+            <p className="text-sm font-semibold text-destructive">Settings could not be loaded.</p>
+            <p className="text-sm text-muted-foreground">{settingsError}</p>
+          </div>
+        )}
         {!sLoading && settings && (
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3 text-sm">
             <Row label="Hermes directory" value={settings.hermesDir} mono />

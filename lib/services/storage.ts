@@ -55,21 +55,23 @@ export class Storage {
    */
   read<T>(filename: string, defaultValue: T, opts: ReadOptions = {}): T {
     const filePath = this.resolve(filename)
-    let raw: string
+    let bytes: Buffer
     try {
-      raw = fs.readFileSync(filePath, 'utf-8')
+      bytes = fs.readFileSync(filePath)
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return defaultValue
       throw err
     }
     try {
-      return JSON.parse(raw) as T
+      // Editors on some platforms save JSON with a byte order mark; it is not damage.
+      const text = bytes.toString('utf-8')
+      return JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text) as T
     } catch (err) {
       if (opts.ifDamaged === 'default') {
         console.warn(`[storage] ${filename} is not valid JSON; using the default`)
         return defaultValue
       }
-      throw new StoreCorruptError(filename, filePath, preserveDamaged(filePath, raw), { cause: err })
+      throw new StoreCorruptError(filename, filePath, preserveDamaged(filePath, bytes), { cause: err })
     }
   }
 
@@ -77,12 +79,31 @@ export class Storage {
    * Replace the file in one step: the JSON goes to a temporary file in the same
    * directory and is renamed over the target, so a crash or a full disk leaves
    * either the old content or the new, never a partial file.
+   *
+   * A file this process may not write is refused, as a plain write refuses it.
+   * Where the file is writable but cannot be replaced by a rename (its directory
+   * is read-only, or the file is a mount of its own), the write goes into the
+   * file in place, which is not crash-safe, and says so once per file.
    */
   write<T>(filename: string, data: T): void {
     const filePath = this.resolve(filename)
     fs.mkdirSync(path.dirname(filePath), { recursive: true })
-    // A new file gets the mode a plain write gives it; an existing one keeps its own.
-    writeFileAtomic(realTarget(filePath), JSON.stringify(data, null, 2), { mode: 0o666 & ~process.umask() })
+    const target = realTarget(filePath)
+    const json = JSON.stringify(data, null, 2)
+    const exists = fs.existsSync(target)
+    // A rename needs only the directory, so it would replace a read-only file.
+    if (exists) fs.accessSync(target, fs.constants.W_OK)
+    try {
+      // A new file gets the mode a plain write gives it; an existing one keeps its own.
+      writeFileAtomic(target, json, { mode: 0o666 & ~process.umask() })
+    } catch (err) {
+      if (!exists || !cannotReplaceByRename(err)) throw err
+      if (!warnedInPlace.has(target)) {
+        warnedInPlace.add(target)
+        console.warn(`[storage] ${filename} cannot be replaced by a rename (${(err as NodeJS.ErrnoException).code}); writing it in place, which a crash can cut short`)
+      }
+      fs.writeFileSync(target, json, 'utf-8')
+    }
   }
 
   appendLine<T>(filename: string, entry: T): void {
@@ -105,21 +126,43 @@ export class Storage {
   }
 }
 
-/** A symlinked store file is written through, to the file it points at. */
-function realTarget(filePath: string): string {
-  try {
-    return fs.realpathSync(filePath)
-  } catch {
-    return filePath
-  }
+/** Store files already reported as written in place, so each is reported once. */
+const warnedInPlace = new Set<string>()
+
+/**
+ * Whether an atomic write failed because the temporary file could not be made
+ * beside the target or could not be renamed over it, as opposed to a failure
+ * an in-place write would share (a full disk, a read-only file system).
+ */
+function cannotReplaceByRename(err: unknown): boolean {
+  const e = err as NodeJS.ErrnoException
+  if (e?.syscall === 'open') return e.code === 'EACCES' || e.code === 'EPERM'
+  if (e?.syscall === 'rename') return e.code === 'EBUSY' || e.code === 'EXDEV' || e.code === 'EACCES' || e.code === 'EPERM'
+  return false
 }
 
 /**
- * Keep a copy of a damaged file as `<name>.corrupt-<n>` beside it and return
- * the copy's name. Content that already has a copy is not copied again, so
- * repeated reads of one damaged file leave one copy. Never throws.
+ * A symlinked store file is written through, to the file it points at. A link
+ * whose target does not exist yet resolves to that target, so the write
+ * creates it.
  */
-function preserveDamaged(filePath: string, raw: string): string | null {
+function realTarget(filePath: string, hops = 0): string {
+  try {
+    return fs.realpathSync(filePath)
+  } catch {}
+  try {
+    const link = fs.readlinkSync(filePath)
+    if (hops < 16) return realTarget(path.resolve(path.dirname(filePath), link), hops + 1)
+  } catch {}
+  return filePath
+}
+
+/**
+ * Keep a byte-for-byte copy of a damaged file as `<name>.corrupt-<n>` beside
+ * it and return the copy's name. Content that already has a copy is not copied
+ * again, so repeated reads of one damaged file leave one copy. Never throws.
+ */
+function preserveDamaged(filePath: string, bytes: Buffer): string | null {
   try {
     const dir = path.dirname(filePath)
     const prefix = `${path.basename(filePath)}.corrupt-`
@@ -130,11 +173,11 @@ function preserveDamaged(filePath: string, raw: string): string | null {
       if (!Number.isInteger(n) || n < 1) continue
       highest = Math.max(highest, n)
       try {
-        if (fs.readFileSync(path.join(dir, name), 'utf-8') === raw) return name
+        if (fs.readFileSync(path.join(dir, name)).equals(bytes)) return name
       } catch {}
     }
     const name = `${prefix}${highest + 1}`
-    fs.writeFileSync(path.join(dir, name), raw, { encoding: 'utf-8', flag: 'wx', mode: 0o600 })
+    fs.writeFileSync(path.join(dir, name), bytes, { flag: 'wx', mode: 0o600 })
     return name
   } catch {
     return null

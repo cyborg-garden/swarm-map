@@ -114,11 +114,27 @@ describe('Storage', () => {
       expect(fs.readdirSync(tmpDir)).toEqual(['cache.json'])
     })
 
+    it('keeps the copy byte for byte when the damage is not text', () => {
+      const bytes = Buffer.from([0x7b, 0xff, 0xfe, 0x80, 0x22])
+      fs.writeFileSync(file(), bytes)
+      expect(() => storage.read('harnesses.json', [])).toThrow(StoreCorruptError)
+      expect(fs.readFileSync(path.join(tmpDir, 'harnesses.json.corrupt-1')).equals(bytes)).toBe(true)
+      // The same bytes again leave the one copy.
+      expect(() => storage.read('harnesses.json', [])).toThrow(StoreCorruptError)
+      expect(fs.readdirSync(tmpDir).filter((n) => n.includes('.corrupt-'))).toEqual(['harnesses.json.corrupt-1'])
+    })
+
     it('can be replaced outright by a write', () => {
       fs.writeFileSync(file(), TRUNCATED)
       storage.write('harnesses.json', [{ id: 'h_new' }])
       expect(storage.read('harnesses.json', [])).toEqual([{ id: 'h_new' }])
     })
+  })
+
+  it('reads a file saved with a byte order mark', () => {
+    fs.writeFileSync(path.join(tmpDir, 'settings.json'), '\ufeff{"theme":"dark"}')
+    expect(storage.read('settings.json', {})).toEqual({ theme: 'dark' })
+    expect(fs.readdirSync(tmpDir)).toEqual(['settings.json'])
   })
 
   it('raises a read failure that is not a missing file', () => {
@@ -170,6 +186,61 @@ describe('Storage', () => {
 
       expect(fs.lstatSync(path.join(tmpDir, 'settings.json')).isSymbolicLink()).toBe(true)
       expect(JSON.parse(fs.readFileSync(real, 'utf-8'))).toEqual({ theme: 'dark' })
+    })
+
+    it('creates the target of a symlink that points at a file not made yet', () => {
+      const real = path.join(tmpDir, 'elsewhere', 'real-settings.json')
+      fs.mkdirSync(path.dirname(real))
+      fs.symlinkSync(path.join('elsewhere', 'real-settings.json'), path.join(tmpDir, 'settings.json'))
+      expect(storage.read('settings.json', { theme: 'light' })).toEqual({ theme: 'light' })
+
+      storage.write('settings.json', { theme: 'dark' })
+
+      expect(fs.lstatSync(path.join(tmpDir, 'settings.json')).isSymbolicLink()).toBe(true)
+      expect(JSON.parse(fs.readFileSync(real, 'utf-8'))).toEqual({ theme: 'dark' })
+      expect(storage.read('settings.json', {})).toEqual({ theme: 'dark' })
+    })
+
+    // Root may write anything, so the two permission cases only mean something for another user.
+    const asUser = process.getuid?.() === 0 ? it.skip : it
+
+    asUser('refuses a file that is read-only, and leaves it as it is', () => {
+      const ro = path.join(tmpDir, 'ro.json')
+      fs.writeFileSync(ro, '{"locked":true}', { mode: 0o444 })
+      expect(() => storage.write('ro.json', {})).toThrow(/EACCES/)
+      expect(fs.readFileSync(ro, 'utf-8')).toBe('{"locked":true}')
+      expect(fs.readdirSync(tmpDir)).toEqual(['ro.json'])
+    })
+
+    asUser('writes in place, and says so once, when the directory does not allow a new file', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const sub = path.join(tmpDir, 'locked')
+      fs.mkdirSync(sub)
+      fs.writeFileSync(path.join(sub, 'f.json'), '{"n":0}')
+      fs.chmodSync(sub, 0o555)
+      try {
+        storage.write('locked/f.json', { n: 1 })
+        storage.write('locked/f.json', { n: 2 })
+        expect(storage.read('locked/f.json', {})).toEqual({ n: 2 })
+        expect(warn).toHaveBeenCalledTimes(1)
+        expect(String(warn.mock.calls[0][0])).toContain('locked/f.json')
+        // A file that does not exist yet cannot be made there, as before.
+        expect(() => storage.write('locked/new.json', {})).toThrow(/EACCES/)
+      } finally {
+        fs.chmodSync(sub, 0o755)
+      }
+    })
+
+    it('does not write in place when the failure is one an in-place write shares', () => {
+      storage.write('harnesses.json', [{ id: 'h_one' }])
+      const inPlace = vi.spyOn(fs, 'writeFileSync')
+      vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+        throw Object.assign(new Error('no space left'), { code: 'ENOSPC', syscall: 'rename' })
+      })
+      expect(() => storage.write('harnesses.json', [])).toThrow(/no space left/)
+      expect(inPlace).not.toHaveBeenCalled()
+      vi.restoreAllMocks()
+      expect(storage.read('harnesses.json', [])).toEqual([{ id: 'h_one' }])
     })
   })
 })
