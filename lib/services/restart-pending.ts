@@ -1,4 +1,4 @@
-import type { Storage } from './storage'
+import { StoreCorruptError, type Storage } from './storage'
 
 /**
  * Agents whose daily-limits change waits on a restart, kept in Swarm Map's
@@ -40,17 +40,39 @@ function isEntry(e: unknown): e is Entry {
 }
 
 // Only arrays of known entries survive; anything else in the file is dropped.
+// Throws when the file exists but cannot be read or is not JSON.
+function loadStore(storage: Storage): Store {
+  const data = storage.read<unknown>(FILE, {})
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return {}
+  const out: Store = {}
+  for (const [id, entries] of Object.entries(data)) {
+    if (Array.isArray(entries)) out[id] = entries.filter(isEntry)
+  }
+  return out
+}
+
+/** The store for a reader: a file that cannot be read shows nothing pending. */
 function readStore(storage: Storage): Store {
   try {
-    const data = storage.read<unknown>(FILE, {})
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return {}
-    const out: Store = {}
-    for (const [id, entries] of Object.entries(data)) {
-      if (Array.isArray(entries)) out[id] = entries.filter(isEntry)
-    }
-    return out
+    return loadStore(storage)
   } catch (err) {
     console.warn('[restart-pending] could not read the marker store:', err instanceof Error ? err.message : err)
+    return {}
+  }
+}
+
+/**
+ * The store for a writer. Markers are advisory and resolve themselves, so a
+ * damaged file is started again once its bytes are kept beside it; a new
+ * warning then still reaches the operator. Without a kept copy, or on any
+ * other read failure, this throws and nothing is written.
+ */
+function loadStoreForWrite(storage: Storage): Store {
+  try {
+    return loadStore(storage)
+  } catch (err) {
+    if (!(err instanceof StoreCorruptError) || !err.preservedAs) throw err
+    console.warn(`[restart-pending] ${FILE} is damaged; starting it again. Its content is kept as ${err.preservedAs}`)
     return {}
   }
 }
@@ -76,7 +98,7 @@ export function readRestartPending(storage: Storage, id: string, times: Containe
 export function markRestartPending(storage: Storage, id: string, reasons: RestartPendingReason[], now = Date.now()): void {
   if (reasons.length === 0) return
   try {
-    const all = readStore(storage)
+    const all = loadStoreForWrite(storage)
     const kept = (all[id] ?? []).filter((e) => !reasons.includes(e.reason))
     all[id] = [...kept, ...reasons.map((reason) => ({
       reason,

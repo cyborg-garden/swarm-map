@@ -3,7 +3,12 @@ import { services } from '@/lib/services'
 import { syncFleetDiscordAllowedBotRoles } from '@/lib/services/discord-allowed-bot-roles-fleet'
 
 export async function GET() {
-  return NextResponse.json(services.config.getSettings())
+  try {
+    return NextResponse.json(services.config.getSettings())
+  } catch (err) {
+    // A settings file that cannot be read: the message names the file to repair.
+    return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 })
+  }
 }
 
 export async function PUT(request: Request) {

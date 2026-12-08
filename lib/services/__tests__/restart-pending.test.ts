@@ -94,6 +94,26 @@ describe('restart-pending marker', () => {
     expect(readRestartPending(storage, 'h_a', null, T)).toEqual(['cleared'])
   })
 
+  it('keeps the bytes of a damaged store beside it before starting it again', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const damaged = '{"h_b":[{"reason":"cleared","markedAt":17'
+    fs.writeFileSync(file(), damaged)
+    markRestartPending(storage, 'h_a', ['paused'], T)
+    expect(readRestartPending(storage, 'h_a', null, T)).toEqual(['paused'])
+    expect(fs.readFileSync(`${file()}.corrupt-1`, 'utf-8')).toBe(damaged)
+    expect(warn.mock.calls.map((c) => String(c[0])).join('\n')).toContain('daily-limits-restart.json.corrupt-1')
+  })
+
+  it('does not write over a damaged store whose bytes could not be kept', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const damaged = '{"h_b":[{"reason":"cleared","markedAt":17'
+    fs.writeFileSync(file(), damaged)
+    vi.spyOn(fs, 'readdirSync').mockImplementation(() => { throw Object.assign(new Error('denied'), { code: 'EACCES' }) })
+    expect(() => markRestartPending(storage, 'h_a', ['paused'], T)).not.toThrow()
+    vi.restoreAllMocks()
+    expect(fs.readFileSync(file(), 'utf-8')).toBe(damaged)
+  })
+
   it('keeps the known entries of a partly corrupt store', () => {
     fs.writeFileSync(file(), JSON.stringify({ h_a: [{ reason: 'reboot', markedAt: T }, { reason: 'cleared', markedAt: T }] }))
     expect(readRestartPending(storage, 'h_a', null, T)).toEqual(['cleared'])

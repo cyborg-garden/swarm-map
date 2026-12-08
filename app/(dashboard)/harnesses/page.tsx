@@ -121,7 +121,7 @@ type FleetDbHealth = {
 
 export default function HarnessesPage() {
   const router = useRouter()
-  const { data: harnesses, loading, refetch } = useApi<Harness[]>('/api/harnesses', 5000)
+  const { data: harnesses, loading, error: listError, refetch } = useApi<Harness[]>('/api/harnesses', 5000)
   // DB integrity + write-failure signals (#204) — cached server-side, so a
   // slower poll is plenty.
   const { data: dbHealth } = useApi<FleetDbHealth>('/api/integrity', 30000)
@@ -350,6 +350,13 @@ export default function HarnessesPage() {
       </div>
 
       <DriftBanner agents={drift?.agents} />
+
+      {listError && (
+        <div role="alert" className="mb-6 rounded-xl border border-destructive/30 bg-destructive/10 p-4">
+          <p className="text-sm font-semibold text-destructive">The agent list could not be loaded.</p>
+          <p className="text-sm text-muted-foreground">{listError}</p>
+        </div>
+      )}
 
       {loading && <p className="text-muted-foreground">Loading...</p>}
 

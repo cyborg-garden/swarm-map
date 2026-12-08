@@ -119,7 +119,7 @@ export type SchedulerDeps = {
   freshness: { fetchLiveModels(provider: LiveProvider): Promise<LiveModelList | null>; isRetired(id: string, live: LiveModelList | null, today?: string): boolean }
   config: { getModelAutoUpdate(): ModelAutoUpdateSettings }
   audit: { append(input: { who: string; what: string; target: string; meta?: Record<string, unknown> }): void }
-  storage: { write<T>(file: string, data: T): void; read<T>(file: string, def: T): T }
+  storage: { write<T>(file: string, data: T): void; read<T>(file: string, def: T, opts?: { ifDamaged?: 'throw' | 'default' }): T }
   dataDirFor: (h: Harness) => string
   isRestarting: (id: string) => boolean
   today?: string
@@ -500,7 +500,8 @@ export async function checkModelUpdates(
 }
 
 export function readModelUpdateReport(storage: SchedulerDeps['storage']): ModelUpdateReport | null {
-  return storage.read<ModelUpdateReport | null>(MODEL_UPDATES_FILE, null)
+  // The report is rebuilt by the next check, so a damaged one reads as absent.
+  return storage.read<ModelUpdateReport | null>(MODEL_UPDATES_FILE, null, { ifDamaged: 'default' })
 }
 
 /**

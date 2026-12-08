@@ -3,7 +3,7 @@ import path from 'path'
 import os from 'os'
 import crypto from 'crypto'
 import type { Key, KeyInput } from '@/lib/types'
-import type { Storage } from './storage'
+import type { ReadOptions, Storage } from './storage'
 import { SYSTEM_ACTOR, type ActorOpts, type AuditService } from './audit'
 import { Encryption } from './encryption'
 import { assertNoNewline } from '@/lib/env-helpers'
@@ -341,8 +341,8 @@ export class KeysService {
   // Every harness name key discovery should scan: the built-in defaults PLUS any
   // harness the operator created via the app (persisted in harnesses.json). D2:
   // without the overlay names, UI-created harnesses showed zero keys forever.
-  private allHarnessNames(): string[] {
-    const overlays = this.storage.read<Array<{ name?: string }>>('harnesses.json', [])
+  private allHarnessNames(read: ReadOptions = {}): string[] {
+    const overlays = this.storage.read<Array<{ name?: string }>>('harnesses.json', [], read)
     const overlayNames = overlays
       .map((o) => o.name)
       .filter((n): n is string => typeof n === 'string' && n.length > 0)
@@ -360,8 +360,8 @@ export class KeysService {
     return map
   }
 
-  list(harnessNames?: string[]): Key[] {
-    const names = harnessNames ?? this.allHarnessNames()
+  list(harnessNames?: string[], opts: { agentRows?: ReadOptions } = {}): Key[] {
+    const names = harnessNames ?? this.allHarnessNames(opts.agentRows)
     const registry = discoverKeys(names, this.encryption)
     const storedAll = this.storage.read<StoredKey[]>(KEYS_FILE, [])
 

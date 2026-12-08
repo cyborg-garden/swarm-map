@@ -3,6 +3,7 @@ import fs from 'fs'
 import path from 'path'
 import { getCostMonth } from '@/lib/services/usage'
 import { services } from '@/lib/services'
+import { StoreCorruptError } from '@/lib/services/storage'
 // Group/channel allowlist map, derived from the surface registry (lib/surfaces)
 // — the same map surface-admins uses.
 import { GROUPS_VARS as GROUP_VARS } from '@/lib/surfaces/derive'
@@ -97,8 +98,19 @@ export async function GET(
 function handleBudgetCheck(harnessId: string) {
   const costMonth = getCostMonth(harnessId)
 
-  // Sum budgets from all keys assigned to this harness
-  const allKeys = services.keys.list()
+  // Sum budgets from all keys assigned to this harness. Budgets are stored in
+  // keys.json; when it cannot be read there is no budget to enforce, and the
+  // agent keeps working. A damaged harnesses.json only shortens the list of
+  // agents whose .env files are scanned for keys, so a budget on a key stored
+  // with its value is still enforced.
+  let allKeys: ReturnType<typeof services.keys.list>
+  try {
+    allKeys = services.keys.list(undefined, { agentRows: { ifDamaged: 'default' } })
+  } catch (err) {
+    if (!(err instanceof StoreCorruptError) || err.filename !== 'keys.json') throw err
+    console.error(`[policy] budget check skipped: ${err.message}`)
+    return NextResponse.json({ budget: null, exceeded: false })
+  }
   const assignedKeys = allKeys.filter(k => k.assignedTo.includes(harnessId))
   const totalBudget = assignedKeys.reduce((sum, k) => sum + (k.budgetUsd ?? 0), 0)
 

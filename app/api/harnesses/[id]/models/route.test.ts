@@ -10,6 +10,10 @@
  * uncertainty so a valid config is never blocked.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { readStoreAsAbsentUnderFsStub } from '@/lib/services/__tests__/store-under-fs-stub'
+
+// fs.readFileSync is stubbed for every path in this file, the store files included.
+beforeEach(readStoreAsAbsentUnderFsStub)
 import fs from 'fs'
 
 vi.mock('@/lib/services', () => ({

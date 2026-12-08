@@ -2,7 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import os from 'os'
 import type { Harness } from '@/lib/types'
-import type { Storage } from './storage'
+import { StoreCorruptError, type ReadOptions, type Storage } from './storage'
 import { AGENT_ACTOR, SYSTEM_ACTOR, type ActorOpts, type AuditService } from './audit'
 import { isSurfaceSlug, surfaceSpec } from '@/lib/surfaces/registry'
 import { DISCORD_DM_USERS_VAR, SIGNAL_DENY_ALL_USERS, discordDmAfterAdminSet, discordDmRefusedWarning, setEnvLine } from '@/lib/surfaces/dm-allowlist'
@@ -174,8 +174,8 @@ export class SurfaceAdminService {
   // Read the raw persisted overlays directly (NOT via HarnessService.list(),
   // which shells out to Docker discovery — far too heavy for the per-message
   // is-admin hot path).
-  private readOverlays(): Partial<Harness>[] {
-    return this.storage.read<Partial<Harness>[]>(HARNESSES_FILE, [])
+  private readOverlays(opts: ReadOptions = {}): Partial<Harness>[] {
+    return this.storage.read<Partial<Harness>[]>(HARNESSES_FILE, [], opts)
   }
 
   // Resolve a caller-supplied id to ONE agent, or to nothing.
@@ -484,7 +484,10 @@ export class SurfaceAdminService {
     const varName = GROUP_ALLOWED_VARS[platform]
     if (!varName) return false
     try {
-      const target = this.resolve(harnessId)
+      // The answer is in the agent's .env. The stored rows only settle which
+      // agent an id names, so a damaged harnesses.json reads as no rows here
+      // and the agent keeps its groups.
+      const target = this.resolve(harnessId, this.readOverlays({ ifDamaged: 'default' }))
       if (!target) return false
       const env = parseEnvFile(path.join(agentDataDir(target.id), '.env'))
       const raw = env[varName]
@@ -542,12 +545,27 @@ export class SurfaceAdminService {
       return { ok: false, status: 400, error: 'addedByUserId is required (max 128 chars)' }
     }
 
-    const target = this.resolve(harnessId)
+    // The stored rows say who is an admin and whether the id names an agent
+    // the app lists. When they cannot be read the invite is turned down, with
+    // the reason, and nothing is written.
+    let unreadable: StoreCorruptError | undefined
+    let target: Target | undefined
+    try {
+      target = this.resolve(harnessId)
+    } catch (err) {
+      if (!(err instanceof StoreCorruptError)) throw err
+      unreadable = err
+      target = this.resolve(harnessId, [])
+    }
     if (!target) return { ok: false, status: 404, error: UNKNOWN_AGENT }
 
     const envPath = path.join(agentDataDir(target.id), '.env')
     if (!fs.existsSync(envPath)) {
       return { ok: false, status: 400, error: 'Agent .env not found' }
+    }
+    if (unreadable) {
+      console.error(`[surface-admins] group invite turned down: ${unreadable.message}`)
+      return { ok: true, approved: false, reason: 'the stored agent list cannot be read' }
     }
     const env = parseEnvFile(envPath)
 

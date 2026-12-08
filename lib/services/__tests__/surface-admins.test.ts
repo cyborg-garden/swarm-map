@@ -911,3 +911,41 @@ describe('SurfaceAdminService.approveGroupInvite — a directory with no agent',
     expect(get).not.toHaveBeenCalled()
   })
 })
+
+describe('with a damaged harnesses.json', () => {
+  beforeEach(() => {
+    writeAgentEnv('sentinel', 'TELEGRAM_ALLOWED_USERS=111\nTELEGRAM_GROUP_ALLOWED_CHATS=-100777\n')
+    fs.writeFileSync(path.join(dataDir, 'harnesses.json'), '[{"id": "h_sentin')
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  it('an agent keeps its groups: the answer is in its own .env', () => {
+    expect(svc.isGroupAllowed('h_sentinel', 'telegram', '-100777')).toBe(true)
+    expect(svc.isGroupAllowed('sentinel', 'telegram', '-100777')).toBe(true)
+    expect(svc.isGroupAllowed('h_sentinel', 'telegram', '-100999')).toBe(false)
+  })
+
+  it('nobody reads as an admin, since the admin lists cannot be read', () => {
+    expect(svc.isAdmin('h_sentinel', 'telegram', '111')).toBe(false)
+  })
+
+  it('a group invite is turned down with the reason, and the .env is not written', () => {
+    const envPath = path.join(home, '.hermes-sentinel', '.env')
+    const before = fs.readFileSync(envPath, 'utf-8')
+    const res = svc.approveGroupInvite('h_sentinel', 'telegram', '-100888', '111')
+    expect(res).toMatchObject({ ok: true, approved: false })
+    expect((res as { reason: string }).reason).toMatch(/cannot be read/)
+    expect(fs.readFileSync(envPath, 'utf-8')).toBe(before)
+  })
+
+  it('an id with no agent .env behind it is still a 400, as on a readable store', () => {
+    expect(svc.approveGroupInvite('h_nobody', 'telegram', '-100888', '111')).toEqual({ ok: false, status: 400, error: 'Agent .env not found' })
+  })
+
+  it('leaves the damaged file as it is', () => {
+    svc.isGroupAllowed('h_sentinel', 'telegram', '-100777')
+    svc.approveGroupInvite('h_sentinel', 'telegram', '-100888', '111')
+    expect(fs.readFileSync(path.join(dataDir, 'harnesses.json'), 'utf-8')).toBe('[{"id": "h_sentin')
+  })
+})
