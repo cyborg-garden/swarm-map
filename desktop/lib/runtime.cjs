@@ -146,7 +146,7 @@ class BadPortError extends Error {
 
 function validPort(value) {
   // Digits only: `0x10` and `1e3` are numbers to JavaScript and typos to an operator.
-  if (typeof value === 'string' && !/^\d+$/.test(value.trim())) return null
+  if (typeof value === 'string' ? !/^\d+$/.test(value.trim()) : typeof value !== 'number') return null
   const n = Number(value)
   return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : null
 }

@@ -135,8 +135,8 @@ the absolute path of your checkout in the server's configuration.
 
 Build each OS on that OS. The [`desktop` workflow](../.github/workflows/desktop.yml)
 does this on every push to `main` and every `v*` tag, and uploads the
-installers as workflow artifacts, which GitHub keeps for 14 days. A tag build
-takes its version from the tag. Nothing is published to a release page.
+installers as workflow artifacts, which GitHub keeps for 14 days. A tag shaped
+like `v1.2.3` sets the installers' version. Nothing is published to a release page.
 
 ### Smoke test
 

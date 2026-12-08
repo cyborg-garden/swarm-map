@@ -26,9 +26,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-${{ github.ref }}
-  # A newer push replaces a pull request's run. Each commit on main and each
-  # tag keeps its own result.
+  # A newer push replaces a pull request's run. Every other run is grouped by
+  # its commit, so each commit on main and each tag keeps its own result.
+  group: desktop-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -90,7 +90,7 @@ jobs:
           # string and not an array: the macOS runner's bash 3.2 treats an
           # empty array as unset under `set -u`.
           version=""
-          if [[ "$GITHUB_REF" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+          if [[ "$GITHUB_REF" =~ ^refs/tags/v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?)$ ]]; then
             version="-c.extraMetadata.version=${BASH_REMATCH[1]}"
           fi
           npx electron-builder ${{ matrix.build }} $version --publish never

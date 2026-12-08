@@ -29,6 +29,8 @@ const {
 
 const STARTUP_TIMEOUT_MS = 90_000
 const LOG_ROTATE_BYTES = 5 * 1024 * 1024
+// The health route runs two Docker commands with 5 s each before it answers.
+const HEALTH_TIMEOUT_MS = 12_000
 
 // Smoke mode starts the server, proves the packaged pieces work, and exits
 // without opening a window. CI runs it against the built app on every OS.
@@ -85,14 +87,15 @@ function isPortFree(host) {
 
 /**
  * Whether the thing holding a port is a Swarm Map server: its public health
- * route answers with the shape only that route has. The wait is bounded, since
- * it runs before any window exists, once per busy port of a first run.
+ * route answers with the shape only that route has. It runs before any window
+ * exists, once per busy port of a first run, and waits as long as that route
+ * can take: a Swarm Map whose Docker engine hangs is still a Swarm Map.
  */
 function isSwarmMapOn(host) {
   const base = `http://${connectHost(host)}`
   return async (port) => {
     try {
-      const res = await fetch(`${base}:${port}/api/health/docker`, { signal: AbortSignal.timeout(5000) })
+      const res = await fetch(`${base}:${port}/api/health/docker`, { signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) })
       const body = await res.json()
       return typeof body?.available === 'boolean'
     } catch {
@@ -313,12 +316,14 @@ function createWindow(base) {
  * stops using one.
  */
 async function reachDirectly(base) {
+  let route = 'DIRECT'
   try {
-    const route = await session.defaultSession.resolveProxy(base)
-    if (route.trim().toUpperCase() !== 'DIRECT') await session.defaultSession.setProxy({ mode: 'direct' })
+    route = await session.defaultSession.resolveProxy(base)
   } catch {
-    // Proxy lookup failed: the window loads with whatever the session has.
+    // The lookup itself failed, so no proxy is known: load as the session stands.
   }
+  // A failure to go direct is not swallowed: the window must not load through a proxy.
+  if (route.trim().toUpperCase() !== 'DIRECT') await session.defaultSession.setProxy({ mode: 'direct' })
 }
 
 function fail(title, detail) {

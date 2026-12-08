@@ -156,6 +156,12 @@ describe('choosePort', () => {
     expect(await choosePort({ pinned: ' 4001 ', isFree: freeExcept() })).toBe(4001)
   })
 
+  it('reads a saved value that is not a number as no saved port', async () => {
+    for (const saved of [true, [3005], {}, null]) {
+      expect(await choosePort({ saved, isFree: freeExcept() })).toBe(3002)
+    }
+  })
+
   it('treats an empty pin as no pin', async () => {
     expect(await choosePort({ pinned: ' ', saved: 3005, isFree: freeExcept() })).toBe(3005)
   })
