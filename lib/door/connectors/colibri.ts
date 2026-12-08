@@ -1401,12 +1401,13 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       const says = e.kind === 'reaction' ? readReaction(e.emoji) : e.kind === 'inbound' ? readAnswer(e.text) : undefined
       return on !== undefined && says !== undefined && sent.has(on) ? [on, says] : undefined
     }
-    const first = new Map<string, number>()
-    for (let i = base; i < out.length; i++) {
-      const [on, says] = read(out[i]) ?? []
+    // One request at a time, with places found afresh each time: a refusal moves to just before that
+    // request's first answer, and to nowhere else.
+    for (const on of new Set(out.slice(base).map((e) => read(e)?.[0]))) {
       if (on === undefined) continue
-      const at = first.get(on)
-      if (at === undefined) { if (says === 'approve') first.set(on, i); else first.set(on, -1) } else if (at >= 0 && says === 'deny') { out.splice(at, 0, ...out.splice(i, 1)); first.set(on, -1) }
+      const mine = out.map((e, i) => [i, read(e)] as const).filter(([i, r]) => i >= base && r?.[0] === on)
+      const no = mine.find(([, r]) => r?.[1] === 'deny')
+      if (no && mine[0][1]?.[1] === 'approve') out.splice(mine[0][0], 0, ...out.splice(no[0], 1))
     }
   }
 

@@ -446,11 +446,11 @@ describe('Colibri HTTP transport: sign-in and ending a grant', () => {
     const t = w.transport({ timeoutMs: 60 })
     await t.refresh('GRANT-1')
     servers[servers.length - 1].on('connection', (socket) => socket.once('close', () => { closed++ }))
-    const ac = new AbortController()
-    setTimeout(() => ac.abort(), 20)
     // With a time limit far off, what gives it up is the signal: the message says which it was.
     const patient = w.transport({ timeoutMs: 10_000 })
     await patient.refresh('GRANT-1')
+    const ac = new AbortController()
+    setTimeout(() => ac.abort(), 20)
     await expect(patient.revokeGrant?.('GRANT-2', { signal: ac.signal })).rejects.toThrow('colibri http: the request was given up')
     await expect(t.revokeGrant?.('GRANT-2')).rejects.toThrow('colibri http: the server did not answer in time')
     await sleep(20)

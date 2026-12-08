@@ -930,6 +930,24 @@ describe('Colibri connector: reactions as answers', () => {
     expect(await run((b) => { const m = b.fake.say(b.root, b.room, 'a question'); const at = { did: b.root, rkey: m.rkey }; b.fake.say(b.root, b.room, { text: 'yes', replyTo: at }); b.fake.say(b.root, b.room, { text: 'no', replyTo: at }) })).toEqual(['a question', 'yes', 'no'])
   })
 
+  it('[answers] a refusal moves only to just before the same request\'s first answer: with two requests, nothing else changes place', async () => {
+    const b = await start()
+    const one = await b.connector.send(home(b), { text: 'Approval needed: one.' })
+    const two = await b.connector.send(home(b), { text: 'Approval needed: two.' })
+    await b.connector.pollNow()
+    b.events.length = 0
+    const at = (id: string) => ({ did: b.agent, rkey: id.slice(id.lastIndexOf('/') + 1) })
+    b.fake.react(b.root, b.room, at(one.id), '✅')
+    b.fake.say(b.root, b.room, 'a word between')
+    b.fake.react(b.root, b.room, at(two.id), '✅')
+    b.fake.react(b.root, b.room, at(one.id), '❌')
+    b.fake.say(b.root, b.room, { text: 'deny', replyTo: at(two.id) })
+    for (let i = 0; i < 2; i++) await b.connector.pollNow()
+    expect(b.events.map((e) => (e.kind === 'reaction' ? [e.emoji, e.messageId] : e.kind === 'inbound' ? [e.text, e.replyTo] : e.kind))).toEqual([
+      ['❌', one.id], ['✅', one.id], ['a word between', undefined], ['deny', two.id], ['✅', two.id],
+    ])
+  })
+
   it('[answers] the digest of a waiting batch tells apart batches that differ in any field, however the fields are written', () => {
     const op = (rev: string, collection: string, rkey: string, cid: string | null) => ({ rev, collection, rkey, cid })
     expect(batchDigest([op('r', 'c', 'k', 'cid-a')])).not.toBe(batchDigest([op('r', 'c', 'k', 'cid-b')]))
