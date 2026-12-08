@@ -54,4 +54,8 @@ describe('org-public memory tier', () => {
     expect(scopeTier('agent-a')).toBe('orgpublic')
     expect(scopeTier('agent-b')).toBe('team')
   })
+
+  it('reads no tier from a name prefix', () => {
+    expect(scopeTier('scout-alpha')).toBe('team')
+  })
 })

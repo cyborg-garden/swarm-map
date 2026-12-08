@@ -86,7 +86,7 @@ export function assertVpnGroup(group: unknown): string {
   return group
 }
 
-/** The gluetun container a group's agents join. Must NOT start with hermes-/seraph- (discovery). */
+/** The gluetun container a group's agents join. Must NOT start with hermes- (discovery). */
 export function vpnContainerName(group: string): string {
   return `gluetun-${assertVpnGroup(group)}`
 }

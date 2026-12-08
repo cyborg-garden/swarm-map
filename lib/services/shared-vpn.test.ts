@@ -308,8 +308,8 @@ describe('generateSharedVpnCompose (the ONE gluetun container)', () => {
     expect(out).not.toMatch(/ports:/)
   })
 
-  it('names nothing hermes-* or seraph-* (discovery would claim it as a phantom agent)', () => {
-    expect(vpnContainerName('private')).not.toMatch(/^(hermes|sentinel)-/)
+  it('names nothing hermes-* (discovery would claim it as a phantom agent)', () => {
+    expect(vpnContainerName('private')).not.toMatch(/^hermes-/)
     expect(out).not.toMatch(/command: gateway|\/opt\/data/)
   })
 
