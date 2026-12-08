@@ -59,7 +59,7 @@ interface Account { did: string; server: string; takenDown: boolean }
 interface Member { read: boolean; write: boolean }
 interface Op { rev: string; collection: string; rkey: string; cid: string | null; prev: string | null; value: unknown }
 interface Repo { records: Map<string, { cid: string; value: unknown }>; ops: Op[] }
-interface Space { uri: string; authority: string; members: Map<string, Member>; writers: Map<string, string>; rev: string }
+interface Space { uri: string; authority: string; members: Map<string, Member>; writers: Map<string, string>; rev: string; listedAt: Map<string, string>; removedAt: Map<string, string> }
 interface Session { did: string; kind: 'oauth' | 'password'; scope: string; exp: number }
 interface Credential { space: string; did: string; exp: number; jti: string; key: string }
 
@@ -82,6 +82,8 @@ export interface FakeColibri {
   setRoles(authority: string, did: string, roles: string[]): void
   /** A scoped grant for an account, as an owner's consent would leave it. Returns the refresh token. */
   grant(did: string, scope: string): string
+  /** How many grants of this account the server would still honour. */
+  liveGrants(did: string): number
   /** A plain password session. It carries no scope. */
   passwordSession(did: string): { accessJwt: string; refreshJwt: string }
   /** Take an account down on its own server. */
@@ -108,6 +110,16 @@ export interface FakeColibri {
   hold(nsid: string, repo?: string): () => void
   /** Make calls to `nsid` fail as an unreachable server would, until switched off. */
   down: Set<string>
+  /** Accounts whose server cannot be reached: every call to it fails, until switched off. */
+  downHosts: Set<string>
+  /** Accounts whose server takes the call and never answers. */
+  silentHosts: Set<string>
+  /** Answer `times` calls to `nsid` with this refusal instead of doing them, after letting `skip` calls through. */
+  failNext(nsid: string, status: number, error: string, times?: number, skip?: number): void
+  /** How many ops or writers one page holds when the caller names no limit. */
+  pageSize: number
+  /** Write several messages in one commit: they share a revision. */
+  sayMany(did: string, space: string, texts: string[]): Written[]
   now(): number
   advance(ms: number): void
   /** Whether a credential string would still be honoured for its space. */
@@ -131,6 +143,7 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
   const credentials = new Map<string, Credential>()
   const revoked = new Set<string>()
   const held = new Map<string, Promise<void>>()
+  const failing = new Map<string, { status: number; error: string; times: number; skip: number }>()
   let clock = opts.start ?? Date.now()
   let counter = 0
   let serial = 0
@@ -182,12 +195,12 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
     return false
   }
 
-  function write(did: string, space: string, collection: string, rkey: string, value: unknown | null): Written {
+  function write(did: string, space: string, collection: string, rkey: string, value: unknown | null, sameRev?: string): Written {
     const repo = repoOf(space, did)
     const key = `${collection}/${rkey}`
     const prev = repo.records.get(key)?.cid ?? null
     const cid = value === null ? null : cidOf(value)
-    const rev = tid()
+    const rev = sameRev ?? tid()
     // The op that is replaced keeps its place in the log and loses its body.
     for (const op of repo.ops) if (op.collection === collection && op.rkey === rkey) op.value = null
     repo.ops.push({ rev, collection, rkey, cid, prev, value })
@@ -195,7 +208,7 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
     else repo.records.set(key, { cid, value })
     const sp = spaces.get(space)
     // Listed only where the room's owner gave this account write access. The write is stored either way.
-    if (sp?.members.get(did)?.write) { sp.writers.set(did, rev); sp.rev = tid() }
+    if (sp?.members.get(did)?.write) { sp.writers.set(did, rev); sp.rev = tid(); sp.listedAt.set(did, sp.rev); sp.removedAt.delete(did) }
     return { uri: `${space}/${did}/${collection}/${rkey}`, cid: cid ?? '', rkey }
   }
 
@@ -279,7 +292,14 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
         if ('ok' in c) return c
         const sp = spaces.get(space)
         if (!sp || req.host !== sp.authority) return refuse(400, 'SpaceNotFound')
-        return good({ repos: [...sp.writers].map(([repo, repoRev]) => ({ $type: 'com.atproto.space.defs#repoWrite', repo, repoRev })) })
+        // In the order the room last heard of each account, a page at a time. An account that was
+        // taken off the list is still named, as removed and with no revision.
+        const rows = [
+          ...[...sp.writers].map(([repo, repoRev]) => ({ $type: 'com.atproto.space.defs#repoWrite', repo, repoRev, spaceRev: sp.listedAt.get(repo) ?? '' })),
+          ...[...sp.removedAt].map(([repo, spaceRev]) => ({ $type: 'com.atproto.space.defs#repoRemoved', repo, spaceRev })),
+        ].sort((a, b) => (a.spaceRev < b.spaceRev ? -1 : 1)).filter((r) => r.spaceRev > (typeof p.cursor === 'string' ? p.cursor : ''))
+        const page = rows.slice(0, Number(p.limit) || fake.pageSize)
+        return good({ repos: page, ...(page.length > 0 ? { cursor: page[page.length - 1].spaceRev } : {}) })
       }
       case 'com.atproto.space.listRepoOps': {
         const space = String(p.space ?? ''); const repo = String(p.repo ?? '')
@@ -289,8 +309,17 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
         if (serverOf(req.host) === undefined || serverOf(req.host) !== serverOf(repo)) return refuse(400, 'RepoNotFound')
         const since = typeof p.since === 'string' ? p.since : ''
         // Any repo asked for by name is served, listed as a writer or not. Asking only for listed ones is the reader's job.
-        const ops = (repos.get(`${space}|${repo}`)?.ops ?? []).filter((o) => o.rev > since)
-        return good({ ops: ops.map((o) => ({ rev: o.rev, collection: o.collection, rkey: o.rkey, cid: o.cid, prev: o.prev, value: o.value })) })
+        const all = repos.get(`${space}|${repo}`)?.ops ?? []
+        // A page at a time. A full page carries a cursor, which names the last op by revision and place.
+        const from = typeof p.cursor === 'string' ? Number(p.cursor.split('/')[1]) + 1 : 0
+        const limit = Number(p.limit) || fake.pageSize
+        const ops = all.map((o, idx) => ({ o, idx })).filter(({ o, idx }) => o.rev > since && idx >= from)
+        const page = ops.slice(0, limit)
+        const last = page[page.length - 1]
+        return good({
+          ops: page.map(({ o }) => ({ rev: o.rev, collection: o.collection, rkey: o.rkey, cid: o.cid, prev: o.prev, value: o.value })),
+          ...(last && page.length === limit ? { cursor: `${last.o.rev}/${last.idx}` } : {}),
+        })
       }
       default: return refuse(501, 'MethodNotImplemented')
     }
@@ -298,7 +327,12 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
 
   const issued: string[] = []
   const fake: FakeColibri = {
-    nonce, calls: [], forgotten: 0, down: new Set(), issued, accessTokenSeconds: 300,
+    nonce, calls: [], forgotten: 0, down: new Set(), downHosts: new Set(), silentHosts: new Set(), pageSize: 100, issued, accessTokenSeconds: 300,
+    failNext(nsid, status, error, times = 1, skip = 0) { failing.set(nsid, { status, error, times, skip }) },
+    sayMany(did, space, texts) {
+      const rev = tid()
+      return texts.map((text) => write(account(did).did, space, MESSAGE, tid(), messageRecord(text), rev))
+    },
     addAccount(name, server = 'garden') {
       const did = `${FAKE_DID}${name}`
       accounts.set(did, { did, server, takenDown: false })
@@ -307,13 +341,13 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
     createSpace(authority, skey, type = 'social.colibri.beta.channel.text') {
       account(authority)
       const uri = `at:space/${authority}/${type}/${skey}`
-      spaces.set(uri, { uri, authority, members: new Map(), writers: new Map(), rev: tid() })
+      spaces.set(uri, { uri, authority, members: new Map(), writers: new Map(), rev: tid(), listedAt: new Map(), removedAt: new Map() })
       return uri
     },
     membersSpace(authority) {
       const uri = `at:space/${authority}/${MEMBERS_SPACE_TYPE}/self`
       if (!spaces.has(uri)) {
-        spaces.set(uri, { uri, authority, members: new Map([[authority, { read: true, write: true }]]), writers: new Map(), rev: tid() })
+        spaces.set(uri, { uri, authority, members: new Map([[authority, { read: true, write: true }]]), writers: new Map(), rev: tid(), listedAt: new Map(), removedAt: new Map() })
       }
       return uri
     },
@@ -321,12 +355,12 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
       const sp = spaces.get(space)
       if (!sp) throw new Error('fake colibri: no such space')
       sp.members.set(did, { read: true, write: true, ...access })
-      if (!sp.members.get(did)?.write) sp.writers.delete(did)
+      if (!sp.members.get(did)?.write && sp.writers.delete(did)) { sp.rev = tid(); sp.removedAt.set(did, sp.rev) }
     },
     removeMember(space, did) {
       const sp = spaces.get(space)
       sp?.members.delete(did)
-      sp?.writers.delete(did)
+      if (sp?.writers.delete(did)) { sp.rev = tid(); sp.removedAt.set(did, sp.rev) }
     },
     setRoles(authority, did, roles) {
       const space = fake.membersSpace(authority)
@@ -338,6 +372,7 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
       grants.set(token, { did, scope })
       return token
     },
+    liveGrants: (did) => [...grants.values()].filter((g) => g.did === did).length,
     passwordSession(did) {
       account(did)
       const accessJwt = secret('pwa')
@@ -376,6 +411,8 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
           if (!refreshToken.startsWith(`${prefix}-`)) throw new RefusingFakeColibri('the grant is not the fake one minted for this run (value not shown)')
           fake.calls.push({ host: 'oauth', nsid: 'oauth.token', auth: 'none' })
           if (fake.down.has('oauth.token')) throw new Error('fake colibri: unreachable')
+          const late = held.get('oauth.token ')
+          const answer = ((): Grant => {
           const g = grants.get(refreshToken)
           if (!g || account(g.did).takenDown) return { ok: false, error: 'invalid_grant' }
           // One use each: the answer carries the token for next time.
@@ -387,8 +424,14 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
           const accessToken = secret('a')
           sessions.set(accessToken, { did: g.did, kind: 'oauth', scope: g.scope, exp: clock + fake.accessTokenSeconds * 1000 })
           return { ok: true, tokenType: 'DPoP', accessToken, refreshToken: next, scope: g.scope, sub: g.did, expiresInSec: fake.accessTokenSeconds }
+          })()
+          // A held sign-in is done at the server already: it is the answer that is late.
+          if (late) { held.delete('oauth.token '); await late }
+          return answer
         },
         async revokeGrant(refreshToken) {
+          // Ending a grant is a signed request: it cannot be made once the keys are forgotten.
+          if (key === undefined) throw new Error('fake colibri: no key to sign with')
           fake.calls.push({ host: 'oauth', nsid: 'oauth.revoke', auth: 'none' })
           grants.delete(refreshToken)
         },
@@ -404,7 +447,13 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
             ...(typeof (p.repo ?? b.repo) === 'string' ? { repo: String(p.repo ?? b.repo) } : {}),
             ...(typeof (p.space ?? b.space) === 'string' ? { space: String(p.space ?? b.space) } : {}),
           })
-          if (fake.down.has(req.nsid)) throw new Error('fake colibri: unreachable')
+          if (fake.down.has(req.nsid) || fake.downHosts.has(req.host)) throw new Error('fake colibri: unreachable')
+          if (fake.silentHosts.has(req.host)) return new Promise<XrpcResponse>(() => {})
+          const fail = failing.get(req.nsid)
+          if (fail && fail.skip-- <= 0) {
+            if (--fail.times <= 0) failing.delete(req.nsid)
+            return refuse(fail.status, fail.error)
+          }
           // A request under a credential is signed with the key the credential was issued to.
           const res = req.auth.kind === 'credential' && !key ? refuse(401, 'InvalidCredential') : handle(req, key ?? '')
           // A held call has its answer already: it is the answer that is late.
@@ -412,6 +461,8 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
             const wait = held.get(name)
             if (wait) { held.delete(name); await wait; break }
           }
+          // An answer longer than the caller will take is not handed over.
+          if (req.maxBytes !== undefined && JSON.stringify(res.body).length > req.maxBytes) throw new Error('fake colibri: the answer is longer than the caller takes')
           return res
         },
         forget() { key = undefined; fake.forgotten++ },

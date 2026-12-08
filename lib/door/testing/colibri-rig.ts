@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto'
 import { applyPatch, loadFixturePolicy } from '../../../conformance/scenarios/load.ts'
 import { withHash } from '../../core/policy/canonical.ts'
 import type { PolicyRecord } from '../../core/policy/types.ts'
+import type { ConnectorEvent } from '../connector.ts'
 import { createColibriConnector, MEMBERS_SPACE_TYPE, type ColibriConnector, type ColibriOptions } from '../connectors/colibri.ts'
 import { createDoor, type Door, type DoorOptions } from '../door.ts'
 import type { Capabilities } from '../protocol.ts'
@@ -55,6 +56,8 @@ export function colibriBench(env: Record<string, string | undefined> = process.e
   const room = fake.createSpace(org, 'garden')
   const other = fake.createSpace(org, 'greenhouse')
   for (const did of [agent, root, alice, bob, otherBot]) fake.setMember(room, did)
+  // Everyone but the agent has spoken here before, so the room lists them as writers from the start.
+  for (const did of [root, alice, bob, otherBot]) fake.say(did, room, 'said before the agent came')
   fake.setMember(other, alice)
   const members = fake.membersSpace(org)
   fake.setMember(members, agent, { write: false })
@@ -102,7 +105,7 @@ export async function startColibriRig(opts: {
   const b = colibriBench(opts.env)
   const logs: string[] = []
   const connector = createColibriConnector({
-    transport: b.fake.transport(), space: b.room, did: b.agent, botRoster: [b.otherBot],
+    transport: b.fake.transport(), space: b.room, did: b.agent, botRoster: [b.otherBot], mentionNames: ['agent'],
     pollMs: 3_600_000, now: b.fake.now, log: (line) => logs.push(line), ...opts.connector,
   })
   const receipts = createReceiptLog()
@@ -119,4 +122,31 @@ export async function startColibriRig(opts: {
     async settle() { await connector.pollNow(); await door.idle() },
     close: async () => { shim.close(); await door.close() },
   }
+}
+
+export interface ConnectorBench extends ColibriBench {
+  connector: ColibriConnector
+  events: ConnectorEvent[]
+  logs: string[]
+  fatal: string[]
+  /** Every grant the connector handed back for safe keeping, newest last. */
+  grants: string[]
+}
+
+/**
+ * The connector on its own, on a fresh bench or a given one. It is connected first and listened to
+ * after, in the order the door does it. `connect: false` leaves it unconnected, and listened to.
+ */
+export async function startConnector(opts: Partial<ColibriOptions> & { connect?: boolean; bench?: ColibriBench; token?: string } = {}): Promise<ConnectorBench> {
+  const { connect = true, bench, token, ...rest } = opts
+  const base = bench ?? colibriBench()
+  const b: ConnectorBench = { ...base, events: [], logs: [], fatal: [], grants: [], connector: undefined as never }
+  b.connector = createColibriConnector({
+    transport: base.fake.transport(), space: base.room, did: base.agent, botRoster: [base.otherBot], mentionNames: ['agent'],
+    pollMs: 3_600_000, now: base.fake.now, log: (l) => b.logs.push(l), onFatal: (why) => b.fatal.push(why),
+    onGrantRotated: (g) => b.grants.push(g), ...rest,
+  })
+  if (connect) await b.connector.connect({ token: token ?? base.token })
+  b.connector.onEvent((e) => b.events.push(e))
+  return b
 }

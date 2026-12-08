@@ -7,17 +7,16 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { armTripwire, tripwireAttempts } from '../../../conformance/guards/tripwire.ts'
 import { decide } from '../../core/decide.ts'
-import type { ConnectorEvent, ConnectorInbound, NoticeEvent, ReactionEvent } from '../connector.ts'
+import type { ConnectorInbound, NoticeEvent, ReactionEvent } from '../connector.ts'
 import {
   createColibriConnector, isBotAccount, MEMBERS_SPACE_TYPE, MENTION, MESSAGE, parseRecordId, parseSpace, REACTION, recordId, scopeProblem, toInbound,
-  type ColibriConnector, type ColibriCursor, type ColibriOptions, type ColibriTransport,
+  type ColibriCursor, type ColibriTransport,
 } from '../connectors/colibri.ts'
-import { colibriBench, colibriPolicy, startColibriRig, STAFF_ROLE, type ColibriBench, type ColibriRig } from '../testing/colibri-rig.ts'
-import { assertFakeColibri, CREDENTIAL_SECONDS, fakeColibriToken } from '../testing/fake-colibri.ts'
+import { colibriBench, colibriPolicy, startColibriRig, startConnector, STAFF_ROLE, type ColibriBench, type ColibriRig, type ConnectorBench } from '../testing/colibri-rig.ts'
+import { fakeColibriToken } from '../testing/fake-colibri.ts'
 
 armTripwire()
 
-interface Bench extends ColibriBench { connector: ColibriConnector; events: ConnectorEvent[]; logs: string[]; fatal: string[]; grants: string[] }
 const open: { close(): Promise<void> }[] = []
 afterEach(async () => {
   for (const c of open.splice(0)) await c.close()
@@ -25,20 +24,10 @@ afterEach(async () => {
 })
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
-
-/** A connector on a fresh bench. `connect: false` leaves it unconnected. */
-async function start(opts: Partial<ColibriOptions> & { connect?: boolean; bench?: ColibriBench; token?: string } = {}): Promise<Bench> {
-  const { connect = true, bench, token, ...rest } = opts
-  const base = bench ?? colibriBench()
-  const b: Bench = { ...base, events: [], logs: [], fatal: [], grants: [], connector: undefined as never }
-  b.connector = createColibriConnector({
-    transport: base.fake.transport(), space: base.room, did: base.agent, botRoster: [base.otherBot],
-    pollMs: 3_600_000, now: base.fake.now, log: (l) => b.logs.push(l), onFatal: (why) => b.fatal.push(why),
-    onGrantRotated: (g) => b.grants.push(g), ...rest,
-  })
-  b.connector.onEvent((e) => b.events.push(e))
+type Bench = ConnectorBench
+const start = async (opts: Parameters<typeof startConnector>[0] = {}): Promise<Bench> => {
+  const b = await startConnector(opts)
   open.push(b.connector)
-  if (connect) await b.connector.connect({ token: token ?? base.token })
   return b
 }
 const inbound = (b: Bench): ConnectorInbound[] => b.events.filter((e): e is ConnectorInbound => e.kind === 'inbound')
@@ -47,52 +36,20 @@ const reactions = (b: Bench): ReactionEvent[] => b.events.filter((e): e is React
 const home = (b: ColibriBench) => ({ id: b.room, kind: 'channel' as const })
 const reads = (b: ColibriBench, from = 0) => b.fake.calls.slice(from).filter((c) => c.auth === 'credential')
 
-describe('fake Colibri: it has to prove it is a fake, and it behaves as the reference servers do', () => {
-  it('refuses a grant from another run, an account that is not a fake one, and a shell with a credential in it', () => {
-    const nonce = '0badf00d'
-    const good = { token: `${fakeColibriToken(nonce)}-r1`, nonce, did: 'did:plc:fakeagent' }
-    expect(() => assertFakeColibri(good, {})).not.toThrow()
-    expect(() => assertFakeColibri({ ...good, token: `${fakeColibriToken('deadbeef')}-r1` }, {})).toThrow(/REFUSING TO RUN: F7/)
-    expect(() => assertFakeColibri({ ...good, did: 'did:plc:abc234' }, {})).toThrow(/not a fake account/)
-    const err = (() => { try { assertFakeColibri(good, { COLIBRI_APP_PASSWORD: 'hunter2-value' }) } catch (e) { return e as Error } })()
-    expect(err?.message).toMatch(/COLIBRI_APP_PASSWORD/)
+describe('Colibri rig: it has to prove it runs on the fake', () => {
+  it('the bench refuses to start in a shell with a credential in it, and never shows the value', () => {
+    expect(() => colibriBench({})).not.toThrow()
+    const err = (() => { try { colibriBench({ COLIBRI_APP_PASSWORD: 'hunter2-value' }) } catch (e) { return e as Error } })()
+    expect(err?.message).toMatch(/REFUSING TO RUN: F7 .*COLIBRI_APP_PASSWORD/)
     expect(err?.message).not.toContain('hunter2-value')
   })
 
-  it('a fake transport takes no grant but its own run\'s', async () => {
-    const b = colibriBench()
-    await expect(b.fake.transport().refresh('some-other-grant')).rejects.toThrow(/REFUSING TO RUN: F7/)
-  })
-
-  it('stores a password session\'s write wherever it is aimed, and tells only a scoped session no', async () => {
-    const b = colibriBench()
-    const t = b.fake.transport()
-    const record = { $type: MESSAGE, text: 'hello', createdAt: 'now' }
-    const pw = b.fake.passwordSession(b.agent)
-    const viaPassword = await t.xrpc({ host: b.agent, method: 'POST', nsid: 'com.atproto.space.createRecord', auth: { kind: 'session', accessToken: pw.accessJwt }, body: { space: b.other, repo: b.agent, collection: MESSAGE, record } })
-    // Answered with success, stored in the agent's own repo, and never listed in the room.
-    expect(viaPassword).toMatchObject({ ok: true, status: 200 })
-    expect(b.fake.records(b.agent, b.other)).toHaveLength(1)
-    expect(b.fake.writers(b.other)).toEqual([])
-    const g = await t.refresh(b.token)
-    if (!g.ok) throw new Error('no grant')
-    const viaScope = await t.xrpc({ host: b.agent, method: 'POST', nsid: 'com.atproto.space.createRecord', auth: { kind: 'session', accessToken: g.accessToken }, body: { space: b.other, repo: b.agent, collection: MESSAGE, record } })
-    expect(viaScope).toMatchObject({ ok: false, status: 403, error: 'ScopeMissingError' })
-    expect(b.fake.records(b.agent, b.other)).toHaveLength(1)
-    // Nobody writes into another account's repo, under any session.
-    const forged = await t.xrpc({ host: b.agent, method: 'POST', nsid: 'com.atproto.space.createRecord', auth: { kind: 'session', accessToken: pw.accessJwt }, body: { space: b.room, repo: b.alice, collection: MESSAGE, record } })
-    expect(forged).toMatchObject({ ok: false, status: 403, error: 'Forbidden' })
-  })
-
-  it('a credential is for one room and ten minutes: removal stops a new one at once and the old one only when it runs out', async () => {
-    const b = await start()
-    const held = b.fake.issued[0]
-    b.fake.removeMember(b.room, b.agent)
-    expect(b.fake.credentialGood(held)).toBe(true)
-    b.fake.advance((CREDENTIAL_SECONDS - 1) * 1000)
-    expect(b.fake.credentialGood(held)).toBe(true)
-    b.fake.advance(2000)
-    expect(b.fake.credentialGood(held)).toBe(false)
+  it('a connector on the fake cannot be started with a grant from anywhere else', async () => {
+    const b = await start({ connect: false })
+    await expect(b.connector.connect({ token: `${fakeColibriToken('deadbeef')}-r1` })).rejects.toThrow('colibri: the room could not be reached')
+    await expect(b.connector.connect({ token: 'a-grant-from-a-real-server' })).rejects.toThrow('colibri: the room could not be reached')
+    expect(b.fake.calls).toEqual([])
+    expect(b.connector.status()).toEqual({ state: 'idle', holding: false })
   })
 })
 
@@ -144,7 +101,7 @@ describe('Colibri connector: pure rules', () => {
   })
 
   it('[mapping] the sender is the repo the record was read from, whatever the record says', () => {
-    const ctx = { space: room, self: 'did:plc:agent', isBot: () => false, rolesOf: (d: string) => (d === 'did:plc:alice' ? ['r1'] : []) }
+    const ctx = { space: room, self: 'did:plc:agent', isBot: () => false, rolesOf: (d: string) => (d === 'did:plc:alice' ? ['r1'] : []), isOwnMessage: (rkey: string) => rkey === '3parent', mentionNames: ['agent'] }
     const e = toInbound('did:plc:alice', '3abc', {
       $type: MESSAGE, text: '@agent héllo', createdAt: 'x',
       // None of these is where the sender comes from.
@@ -163,7 +120,7 @@ describe('Colibri connector: pure rules', () => {
   })
 
   it('[mapping] a mention is a facet that names the agent; a reply alone is not one', () => {
-    const ctx = { space: room, self: 'did:plc:agent', isBot: () => false, rolesOf: () => [] }
+    const ctx = { space: room, self: 'did:plc:agent', isBot: () => false, rolesOf: () => [], isOwnMessage: (rkey: string) => rkey === '9', mentionNames: ['x'] }
     const facet = (did: string, byteStart: number, byteEnd: number, type = MENTION) => ({ index: { byteStart, byteEnd }, features: [{ $type: type, did }] })
     const of = (v: Record<string, unknown>) => { const e = toInbound('did:plc:alice', '1', { text: 'hi @x', ...v }, ctx); return e && [e.mention, e.inlineMention, e.replyToAgent] }
     expect(of({})).toEqual([false, false, false])
@@ -173,11 +130,25 @@ describe('Colibri connector: pure rules', () => {
     // A facet that covers no real text pings the agent and is not its name written out.
     expect(of({ facets: [facet('did:plc:agent', 0, 0)] })).toEqual([true, false, false])
     expect(of({ facets: [facet('did:plc:agent', 3, 500)] })).toEqual([true, false, false])
+    // [finding 10] Nor is one laid over some other stretch of the text: the words under it have to be the agent's name.
+    expect(of({ facets: [facet('did:plc:agent', 0, 2)] })).toEqual([true, false, false])
+    expect(of({ facets: [facet('did:plc:agent', 2, 5)] })).toEqual([true, false, false])
+    expect(of({ text: 'hi @did:plc:agent', facets: [facet('did:plc:agent', 3, 17)] })).toEqual([true, true, false])
+    expect(of({ text: 'hi @X', facets: [facet('did:plc:agent', 3, 5)] })).toEqual([true, true, false])
     expect(of({ parent: { did: 'did:plc:agent', rkey: '9' } })).toEqual([false, false, true])
+    // [finding 10] A reply has to name a message of the agent's that is there. Naming its account is not enough.
+    expect(of({ parent: { did: 'did:plc:agent', rkey: 'never-existed' } })).toEqual([false, false, false])
     expect(of({ parent: { did: 'did:plc:other', rkey: '9' } })).toEqual([false, false, false])
     // The text of the message is not read for names.
     expect(of({ text: 'did:plc:agent please' })).toEqual([false, false, false])
     expect(toInbound('did:plc:alice', '1', { text: 5 }, ctx)).toBeUndefined()
+    // [finding 11] A message that is only attachments is handed on, with no text.
+    const picture = { name: 'cat.png', blob: { ref: { $link: 'bafk1' }, size: 12 } }
+    expect(toInbound('did:plc:alice', '1', { attachments: [picture] }, ctx)).toMatchObject({ text: '', attachments: [{ id: 'bafk1', name: 'cat.png', bytes: 12 }] })
+    // [finding 6] What a record may carry is bounded: text is cut, and attachments beyond the limit are left off.
+    const big = toInbound('did:plc:alice', '1', { text: 'x'.repeat(500_000), attachments: Array.from({ length: 50 }, () => picture) }, { ...ctx, maxChars: 1000, maxAttachments: 3 })
+    expect([big?.text.length, big?.attachments.length]).toEqual([1000, 3])
+    expect(toInbound('did:plc:alice', '1', { text: 'x'.repeat(500_000) }, ctx)?.text.length).toBe(16_000)
     expect(toInbound('did:plc:alice', '1', 'text', ctx)).toBeUndefined()
   })
 })
@@ -398,7 +369,7 @@ describe('Colibri connector: what a record becomes', () => {
 
 describe('Colibri connector: posting', () => {
   it('[outbound] posts text with the reply it answers and a mention facet for a listed writer it names', async () => {
-    const b = await start()
+    const b = await start({ maxOutboundMentions: 5 })
     const m = b.fake.say(b.alice, b.room, { text: '@agent hi', mention: [b.agent] })
     await b.connector.pollNow()
     const text = `héllo @${b.alice}, not @${b.mallory} and not @${b.alice}x`
@@ -745,14 +716,17 @@ describe('Colibri connector: polling', () => {
   it('[polling] a replayed log delivers nothing twice', async () => {
     let saved: ColibriCursor | undefined
     const b = await start({ cursor: { load: () => saved, save: (c) => { saved = structuredClone(c) } } })
+    const earlier = structuredClone(saved) as ColibriCursor
     b.fake.say(b.alice, b.room, 'one')
     await b.connector.pollNow()
     await b.connector.close()
-    // The cursor lost its place for alice, as after a crash between reading and saving.
-    const rewound: ColibriCursor = { ...(saved as ColibriCursor), revs: {} }
+    expect((saved as ColibriCursor).revs[b.alice]).not.toBe(earlier.revs[b.alice])
+    // The cursor lost its place for alice and kept what it knows, as after a save that was only half written.
+    const rewound: ColibriCursor = { ...(saved as ColibriCursor), revs: earlier.revs }
     const b2 = await start({ bench: b, cursor: { load: () => rewound, save: () => {} }, token: b.grants[b.grants.length - 1] })
     await b2.connector.pollNow()
     expect(inbound(b2)).toEqual([])
+    expect(b.fake.calls.filter((c) => c.nsid.endsWith('listRepoOps') && c.repo === b.alice).length).toBe(2)
   })
 })
 

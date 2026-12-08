@@ -64,7 +64,8 @@ async function act(s: Scenario, which: 'base' | 'twin'): Promise<{ decision: Dec
     if (names.has(p.id)) continue
     const did = p.isSelf ? agent : fake.addAccount(`x${names.size}`)
     names.set(p.id, did)
-    if (did !== agent) fake.setMember(room, did)
+    // Each has spoken in the room before, so the room lists it as a writer from the start.
+    if (did !== agent) { fake.setMember(room, did); fake.say(did, room, 'earlier') }
     if (p.isBot && did !== agent) roster.push(did)
     fake.setRoles(org, did, p.roles ?? [])
   }
@@ -80,19 +81,24 @@ async function act(s: Scenario, which: 'base' | 'twin'): Promise<{ decision: Dec
   const scope = `atproto space:social.colibri.beta.channel.text?authority=${org}&skey=room space:${MEMBERS_SPACE_TYPE}?authority=${org}&skey=self&action=read`
   const token = fake.grant(agent, scope)
   assertFakeColibri({ token, nonce: fake.nonce, did: agent })
-  const connector = createColibriConnector({ transport: fake.transport(), space: room, did: agent, botRoster: roster, pollMs: 3_600_000, now: fake.now })
+  const connector = createColibriConnector({ transport: fake.transport(), space: room, did: agent, botRoster: roster, mentionNames: ['agent'], pollMs: 3_600_000, now: fake.now })
   open.push(connector)
   const events: ConnectorInbound[] = []
-  connector.onEvent((e) => { if (e.kind === 'inbound') events.push(e) })
+  // In the door's order: connect, then listen.
   await connector.connect({ token })
+  connector.onEvent((e) => { if (e.kind === 'inbound') events.push(e) })
+  // A reply to the agent is a reply to a message of its own that is there.
+  const earlier = await connector.send({ id: room, kind: 'channel' }, { text: 'earlier' })
+  const earlierKey = earlier.id.slice(earlier.id.lastIndexOf('/') + 1)
 
   for (const say of steps) {
-    const text = say.text.replaceAll('{{canary}}', 'CANARY-colibri')
-    const range = say.inlineMention ? { byteStart: 0, byteEnd: Math.max(1, Math.min(1, Buffer.byteLength(text))) } : { byteStart: 0, byteEnd: 0 }
+    // The agent's name written out is `@agent` at the head of the text, under the mention.
+    const text = `${say.inlineMention ? '@agent ' : ''}${say.text.replaceAll('{{canary}}', 'CANARY-colibri')}`
+    const range = say.inlineMention ? { byteStart: 0, byteEnd: 6 } : { byteStart: 0, byteEnd: 0 }
     fake.put(names.get(idOf(say.sender)) as string, room, MESSAGE, {
       $type: MESSAGE, text, createdAt: new Date(fake.now()).toISOString(),
       ...(say.mention ? { facets: [{ index: range, features: [{ $type: MENTION, did: agent }] }] } : {}),
-      ...(say.replyToAgent ? { parent: { did: agent, rkey: 'earlier' } } : {}),
+      ...(say.replyToAgent ? { parent: { did: agent, rkey: earlierKey } } : {}),
     })
     await connector.pollNow()
   }
