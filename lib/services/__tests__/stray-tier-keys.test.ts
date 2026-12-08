@@ -12,6 +12,7 @@ import { ToolsService } from '../tools'
 import { Storage } from '../storage'
 import { DockerService } from '../docker'
 import { AuditService } from '../audit'
+import { ConfigService } from '../config'
 
 vi.mock('../docker')
 
@@ -48,6 +49,29 @@ describe('a harnesses.json row with a tier key', () => {
     expect(service.get('h_heron')).toMatchObject({ name: 'heron', platform: 'discord', persona: 'A heron' })
   })
 
+  it('is not part of a running agent either', () => {
+    const composeFile = path.join(tmpDir, 'docker-compose.yml')
+    fs.writeFileSync(composeFile, 'services: {}\n')
+    storage.write('settings.json', { hermesDir: home, dataDir: tmpDir, theme: 'light', composeFiles: [composeFile] })
+    storage.write('harnesses.json', ROWS)
+    const docker = new DockerService()
+    vi.mocked(docker.isAvailable).mockReturnValue(true)
+    vi.mocked(docker.listComposeProjects).mockReturnValue([{ name: 'heron', status: 'running', configFiles: [composeFile] }])
+    vi.mocked(docker.inspectContainers).mockReturnValue([
+      { name: 'hermes-heron', service: 'hermes-heron', state: 'running', status: 'Up 3 days', ports: [], composeFile },
+    ])
+    vi.mocked(docker.getAllContainerStats).mockReturnValue({})
+    vi.mocked(docker.listContainers).mockReturnValue([])
+    const service = new HarnessService(storage, docker, new AuditService(storage), new ConfigService(storage))
+
+    // 'running' shows this row is built from the live container, and the
+    // platform shows the stored row was merged onto it.
+    const heron = service.get('h_heron')
+    expect(heron).toMatchObject({ status: 'running', platform: 'discord' })
+    expect(heron).not.toHaveProperty('tier')
+    for (const h of service.list()) expect(h).not.toHaveProperty('tier')
+  })
+
   it('stays editable, and an edit leaves the key where it is on disk', () => {
     storage.write('harnesses.json', ROWS)
     const service = new HarnessService(storage, new DockerService(), new AuditService(storage))
@@ -57,7 +81,7 @@ describe('a harnesses.json row with a tier key', () => {
 })
 
 describe('a tools.json row with an allowedTiers key', () => {
-  it('loads, applies its risk and reviewed values, and adds no allowedTiers to the tool', () => {
+  it('loads, applies the risk and reviewed values it has, and adds no allowedTiers to the tool', () => {
     const agentDir = path.join(home, '.hermes-heron')
     fs.mkdirSync(agentDir, { recursive: true })
     fs.writeFileSync(path.join(agentDir, 'config.yaml'), 'mcp_servers:\n  github:\n    command: fake\n')
@@ -72,6 +96,15 @@ describe('a tools.json row with an allowedTiers key', () => {
     const [loaded] = tools.list(['heron'])
     expect(loaded).toMatchObject({ id: found.id, name: 'mcp:github', risk: 4, reviewed: false })
     expect(loaded).not.toHaveProperty('allowedTiers')
+
+    // A row with neither field leaves the discovered values in place.
+    storage.write('tools.json', [{ id: found.id, allowedTiers: ['org'] }])
+    const [bare] = tools.list(['heron'])
+    expect(bare).toStrictEqual(found)
+
+    // A row with one field applies that one.
+    storage.write('tools.json', [{ id: found.id, reviewed: false }])
+    expect(tools.list(['heron'])[0]).toStrictEqual({ ...found, reviewed: false })
 
     const updated = tools.update(found.id, { risk: 3, reviewed: true })
     expect(updated).toMatchObject({ risk: 3, reviewed: true })

@@ -10,6 +10,8 @@ const TOOLS_FILE = 'tools.json'
 
 // Tool overrides stored by user (risk level, reviewed flag)
 type ToolOverride = Pick<Tool, 'id' | 'risk' | 'reviewed'>
+// A stored row as read back: a hand-edited row may leave out risk or reviewed.
+type ToolOverrideRow = Pick<Tool, 'id'> & Partial<ToolOverride>
 
 // Agent data directory: ~/.hermes-{name}/ or ~/.hermes/ for "personal"
 function agentDataDir(harnessName: string): string {
@@ -197,13 +199,19 @@ export class ToolsService {
   constructor(private storage: Storage) {}
 
   // Load user overrides for specific tool IDs
-  private loadOverrides(): Map<string, ToolOverride> {
+  private loadOverrides(): Map<string, ToolOverrideRow> {
     const stored = this.storage.read<ToolOverride[]>(TOOLS_FILE, [])
-    const map = new Map<string, ToolOverride>()
+    const map = new Map<string, ToolOverrideRow>()
     // Pick the known fields: a tools.json row may carry keys this version
     // has no use for (such as `allowedTiers`), and those are not part of a Tool.
-    for (const { id, risk, reviewed } of stored) {
-      map.set(id, { id, risk, reviewed })
+    // A field the row leaves out stays out, so the discovered value stands.
+    for (const { id, risk, reviewed } of stored as Partial<ToolOverride>[]) {
+      if (typeof id !== 'string') continue
+      map.set(id, {
+        id,
+        ...(risk !== undefined ? { risk } : {}),
+        ...(reviewed !== undefined ? { reviewed } : {}),
+      })
     }
     return map
   }
