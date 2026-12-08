@@ -5,8 +5,11 @@
 // Erasable-only TypeScript (no enums, no parameter properties) with explicit
 // `.ts` imports, so plain Node 24 can run this tree with no build step.
 
-/** 'fake' is the scripted test room. validatePolicy() rejects it unless `testing` is set. */
-export type SurfaceId = 'discord' | 'signal' | 'slack' | 'telegram' | 'mattermost' | 'fake'
+/**
+ * 'fake' is the scripted test room. validatePolicy() rejects it unless `testing` is set.
+ * 'colibri' is a Colibri channel: a room id there is the channel's space reference.
+ */
+export type SurfaceId = 'discord' | 'signal' | 'slack' | 'telegram' | 'mattermost' | 'colibri' | 'fake'
 export type Posture = 'private' | 'team' | 'public'
 export type PrincipalRef = { kind: 'user' | 'role'; id: string }
 export type ToolClass =
