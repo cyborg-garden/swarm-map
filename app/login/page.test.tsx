@@ -37,7 +37,7 @@ afterEach(() => {
 async function signIn(next: string | null): Promise<string | undefined> {
   nextParam = next
   render(<LoginPage />)
-  fireEvent.change(await screen.findByPlaceholderText('Operator token'), { target: { value: 't' } })
+  fireEvent.change(await screen.findByPlaceholderText('Sign-in code or operator token'), { target: { value: 't' } })
   fireEvent.click(screen.getByRole('button', { name: /sign in/i }))
   await waitFor(() => expect(assigned).toBeDefined())
   return assigned

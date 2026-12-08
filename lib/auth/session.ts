@@ -92,3 +92,89 @@ export async function verifySession(
   const expected = await computeSessionValue(expectedToken)
   return timingSafeEqual(cookieValue, expected)
 }
+
+// ---------------------------------------------------------------------------
+// Account sessions
+//
+// The operator cookie above names nobody. An account session is a signed
+// statement of who the browser is: `u1.<claims>.<signature>`, where claims is
+// base64url JSON and the signature is HMAC-SHA256 keyed by HSM_OPERATOR_TOKEN
+// over a message no operator cookie can share. Still stateless: the proxy
+// checks the signature and expiry here, then checks the account's revocation
+// counter against the accounts file (lib/auth/identity.ts).
+// ---------------------------------------------------------------------------
+
+const USER_SESSION_VERSION = 'u1'
+const USER_SESSION_MESSAGE_PREFIX = 'hsm-account-v1.'
+
+/** How long an account session lasts. */
+export const USER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
+
+export interface UserSessionClaims {
+  /** Account id. */
+  uid: string
+  /** The account's revocation counter when the session was issued. */
+  epoch: number
+  /** Expiry, in milliseconds since the Unix epoch. */
+  exp: number
+}
+
+function toBase64Url(text: string): string {
+  const bytes = new TextEncoder().encode(text)
+  let binary = ''
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i])
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+function fromBase64Url(encoded: string): string | null {
+  if (!/^[A-Za-z0-9_-]+$/.test(encoded)) return null
+  try {
+    const binary = atob(encoded.replace(/-/g, '+').replace(/_/g, '/'))
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    return null
+  }
+}
+
+/** The cookie value for an account session. */
+export async function signUserSession(token: string, claims: UserSessionClaims): Promise<string> {
+  const body = toBase64Url(JSON.stringify({ uid: claims.uid, epoch: claims.epoch, exp: claims.exp }))
+  const signature = await hmacHex(token, USER_SESSION_MESSAGE_PREFIX + body)
+  return `${USER_SESSION_VERSION}.${body}.${signature}`
+}
+
+/**
+ * The claims of a well-signed, unexpired account session, or null. This says
+ * the cookie is one this server issued. It does not say the account still
+ * exists or still holds that epoch: the caller checks that.
+ */
+export async function readUserSession(
+  cookieValue: string | undefined,
+  token: string,
+  now: number,
+): Promise<UserSessionClaims | null> {
+  if (!cookieValue) return null
+  const parts = cookieValue.split('.')
+  if (parts.length !== 3 || parts[0] !== USER_SESSION_VERSION) return null
+  const [, body, signature] = parts
+  const expected = await hmacHex(token, USER_SESSION_MESSAGE_PREFIX + body)
+  if (!timingSafeEqual(signature, expected)) return null
+
+  const json = fromBase64Url(body)
+  if (json === null) return null
+  let claims: unknown
+  try {
+    claims = JSON.parse(json)
+  } catch {
+    return null
+  }
+  if (typeof claims !== 'object' || claims === null) return null
+  const { uid, epoch, exp } = claims as Record<string, unknown>
+  if (typeof uid !== 'string' || !uid) return null
+  if (typeof epoch !== 'number' || !Number.isInteger(epoch)) return null
+  if (typeof exp !== 'number' || !Number.isFinite(exp)) return null
+  if (exp <= now) return null
+  return { uid, epoch, exp }
+}

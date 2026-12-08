@@ -1,6 +1,12 @@
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
-import { SESSION_COOKIE, verifySession } from '@/lib/auth/session'
+import { SESSION_COOKIE } from '@/lib/auth/session'
+import {
+  applyIdentityHeaders,
+  resolveIdentity,
+  stripIdentityHeaders,
+  type Identity,
+} from '@/lib/auth/identity'
 
 /**
  * Auth gate for mutating API routes.
@@ -9,8 +15,17 @@ import { SESSION_COOKIE, verifySession } from '@/lib/auth/session'
  * container engine's network (Docker Desktop, OrbStack), so an agent-container
  * request arrives with no reliable marker distinguishing it from a dashboard
  * request — the only viable separator is a credential the agent cannot obtain.
- * This gate requires a valid operator-session cookie (a stateless HMAC of
- * HSM_OPERATOR_TOKEN) on every state-changing request.
+ * This gate requires a valid session cookie on every state-changing request:
+ * the operator cookie (a stateless HMAC of HSM_OPERATOR_TOKEN) or a named
+ * account's signed session (lib/auth/accounts.ts).
+ *
+ * WHO: the gate also says who the request is from. It removes any identity
+ * headers the client sent and, for a signed-in request, sets its own. Route
+ * handlers read them with identityFromHeaders. Requests that pass ungated
+ * carry no identity.
+ *
+ * ROLES: an owner may do everything. An admin may do everything except manage
+ * accounts (OWNER_ONLY_PATHS), which answers 403.
  *
  * BEHAVIOR:
  *  - POST / PUT / PATCH / DELETE: require a valid hsm_session cookie.
@@ -83,18 +98,32 @@ function requiresAuth(method: string, pathname: string): boolean {
   return false // OPTIONS and other non-mutating verbs
 }
 
+// Managing who may sign in is the owner's alone, for reads as well as writes.
+const OWNER_ONLY_PATHS: RegExp[] = [/^\/api\/accounts(\/|$)/]
+
+/**
+ * Pass the request on. Identity headers from the client are always removed,
+ * so a handler can only ever see the ones this gate set.
+ */
+function pass(request: NextRequest, identity?: Identity): NextResponse {
+  const headers = new Headers(request.headers)
+  stripIdentityHeaders(headers)
+  if (identity) applyIdentityHeaders(headers, identity)
+  return NextResponse.next({ request: { headers } })
+}
+
 export async function proxy(request: NextRequest): Promise<NextResponse> {
   const method = request.method.toUpperCase()
   const pathname = request.nextUrl.pathname
 
   // Auth endpoints establish/clear the session; never gate them.
   if (EXCLUDED_PATHS.has(pathname)) {
-    return NextResponse.next()
+    return pass(request)
   }
 
   // Ordinary reads (agents' policy/is-admin reads, dashboard reads) pass ungated.
   if (!requiresAuth(method, pathname)) {
-    return NextResponse.next()
+    return pass(request)
   }
 
   const token = process.env.HSM_OPERATOR_TOKEN
@@ -104,11 +133,16 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   }
 
   const cookie = request.cookies.get(SESSION_COOKIE)?.value
-  if (await verifySession(cookie, token)) {
-    return NextResponse.next()
+  const identity = await resolveIdentity(cookie, token)
+  if (!identity) {
+    return NextResponse.json({ error: 'auth required' }, { status: 401 })
   }
 
-  return NextResponse.json({ error: 'auth required' }, { status: 401 })
+  if (identity.role !== 'owner' && OWNER_ONLY_PATHS.some((re) => re.test(pathname))) {
+    return NextResponse.json({ error: 'owner only' }, { status: 403 })
+  }
+
+  return pass(request, identity)
 }
 
 export const config = {
