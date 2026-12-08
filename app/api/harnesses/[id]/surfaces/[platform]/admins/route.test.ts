@@ -18,6 +18,10 @@ vi.mock('@/lib/services', () => ({
 }))
 
 import { services } from '@/lib/services'
+import { applyIdentityHeaders } from '@/lib/auth/identity'
+
+const signedIn = new Headers({ 'Content-Type': 'application/json' })
+applyIdentityHeaders(signedIn, { id: 'acct_bbbbbbbbbbbb', name: 'Rowan', role: 'admin', kind: 'account' })
 
 const listAdmins = services.surfaceAdmins.listAdmins as ReturnType<typeof vi.fn>
 const setAdmins = services.surfaceAdmins.setAdmins as ReturnType<typeof vi.fn>
@@ -51,13 +55,14 @@ describe('PUT admins', () => {
     setAdmins.mockReturnValue({ ok: true, harnessId: 'h_sentinel', admins: ['+64222'] })
     const req = new Request('http://x', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ admins: ['+64222'], actor: '+64111' }),
+      headers: signedIn,
+      body: JSON.stringify({ admins: ['+64222'], actor: '+64111', who: 'Mallory' }),
     })
     const res = await PUT(req, makeParams('h_sentinel', 'signal'))
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ success: true, admins: ['+64222'] })
-    expect(setAdmins).toHaveBeenCalledWith('h_sentinel', 'signal', ['+64222'], '+64111')
+    // The audit name is the signed-in person, never the chat id or a body field.
+    expect(setAdmins).toHaveBeenCalledWith('h_sentinel', 'signal', ['+64222'], '+64111', { who: 'Rowan' })
   })
 
   const putDiscord = () => PUT(new Request('http://x', {
@@ -151,6 +156,6 @@ describe('PUT admins', () => {
     })
     const res = await PUT(req, makeParams('h_sentinel', 'signal'))
     expect(res.status).toBe(400)
-    expect(setAdmins).toHaveBeenCalledWith('h_sentinel', 'signal', ['+64222'], '')
+    expect(setAdmins).toHaveBeenCalledWith('h_sentinel', 'signal', ['+64222'], '', { who: 'unknown' })
   })
 })

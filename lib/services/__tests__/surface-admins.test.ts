@@ -207,14 +207,21 @@ describe('SurfaceAdminService.isAdmin — fail closed', () => {
 describe('SurfaceAdminService.setAdmins — authz + validation', () => {
   it('lets a bootstrap admin set the explicit list, and persists it', () => {
     writeAgentEnv('sentinel', 'SIGNAL_ALLOWED_USERS=+64111\n')
-    const res = svc.setAdmins('h_sentinel', 'signal', ['+64222', '+64333'], '+64111')
+    const res = svc.setAdmins('h_sentinel', 'signal', ['+64222', '+64333'], '+64111', { who: 'Rowan' })
     expect(res.ok).toBe(true)
     if (res.ok) expect(res.admins).toEqual(['+64222', '+64333'])
     const stored = storage.read<Array<{ id: string; surfaceAdmins?: Record<string, string[]> }>>('harnesses.json', [])
     expect(stored.find((h) => h.id === 'h_sentinel')?.surfaceAdmins?.signal).toEqual(['+64222', '+64333'])
-    expect(audit.append).toHaveBeenCalledWith(
-      expect.objectContaining({ who: '+64111', what: 'surface-admins:set:signal', target: 'h_sentinel' }),
-    )
+    // Named for the signed-in person; the chat id they acted as is a detail.
+    expect(audit.append).toHaveBeenCalledWith({
+      who: 'Rowan', what: 'surface-admins:set:signal', target: 'h_sentinel', meta: { count: 2, actor: '+64111' },
+    })
+  })
+
+  it('names the change `system` when no signed-in person is given', () => {
+    writeAgentEnv('sentinel', 'SIGNAL_ALLOWED_USERS=+64111\n')
+    svc.setAdmins('h_sentinel', 'signal', ['+64222'], '+64111')
+    expect(audit.append).toHaveBeenCalledWith(expect.objectContaining({ who: 'system', meta: { count: 1, actor: '+64111' } }))
   })
 
   it('rejects a non-admin actor with 403 (no self-escalation) and does not write', () => {
@@ -326,9 +333,17 @@ describe('SurfaceAdminService.approveGroupInvite — policy × admin matrix', ()
     expect(res).toEqual({ ok: true, approved: true, updated: true, harnessId: 'h_sentinel' })
     expect(agentEnvContent('sentinel')).toContain('TELEGRAM_GROUP_ALLOWED_CHATS=-100777')
     expect(svc.isGroupAllowed('h_sentinel', 'telegram', '-100777')).toBe(true)
-    expect(audit.append).toHaveBeenCalledWith(
-      expect.objectContaining({ who: '111', what: 'surface-groups:approve:telegram', target: 'h_sentinel' }),
-    )
+    // No sign-in on this path: the entry says an agent did it, and keeps the
+    // id the agent reported as a detail.
+    expect(audit.append).toHaveBeenCalledWith({
+      who: 'agent', what: 'surface-groups:approve:telegram', target: 'h_sentinel', meta: { groupId: '-100777', addedBy: '111' },
+    })
+  })
+
+  it('never lets the reported id become the audit name, even with every invite allowed', () => {
+    writeAgentEnv('sentinel', 'TELEGRAM_GROUP_INVITE_POLICY=allow-all\nTELEGRAM_GROUP_ALLOWED_CHATS=\n')
+    svc.approveGroupInvite('h_sentinel', 'telegram', '-100778', 'operator')
+    expect(audit.append).toHaveBeenCalledWith(expect.objectContaining({ who: 'agent', meta: { groupId: '-100778', addedBy: 'operator' } }))
   })
 
   it('rejects (approved: false, no write) when the adder is not an admin', () => {

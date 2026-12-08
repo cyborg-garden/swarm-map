@@ -61,7 +61,7 @@ export async function POST(request: Request) {
     // drift endpoint reports a missing research key.
     let keys: { provider: string; keyId?: string; action: string }[] = []
     try {
-      if (result.id) keys = assignBasePackageKeys(services.keys, result.id, pkg).map(({ provider, keyId, action }) => ({ provider, keyId, action }))
+      if (result.id) keys = assignBasePackageKeys(services.keys, result.id, pkg, { who: actorName(request) }).map(({ provider, keyId, action }) => ({ provider, keyId, action }))
     } catch (e) {
       console.error('[create] base-package key assignment failed:', e)
     }

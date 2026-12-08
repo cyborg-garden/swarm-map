@@ -47,7 +47,7 @@ export async function POST(request: Request) {
     const result = await services.harness.importFromDir(dataDir, name.trim(), selection, { who: actorName(request) })
     let keys: { provider: string; keyId?: string; action: string }[] = []
     try {
-      if (result.id) keys = assignBasePackageKeys(services.keys, result.id, pkg).map(({ provider, keyId, action }) => ({ provider, keyId, action }))
+      if (result.id) keys = assignBasePackageKeys(services.keys, result.id, pkg, { who: actorName(request) }).map(({ provider, keyId, action }) => ({ provider, keyId, action }))
     } catch (e) {
       console.error('[import] base-package key assignment failed:', e)
     }

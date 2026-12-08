@@ -19,6 +19,9 @@ type AuditQuery = {
 /** Who an entry names when no signed-in person caused it (startup work, internal chains). */
 export const SYSTEM_ACTOR = 'system'
 
+/** Who an entry names when an agent's own call caused it, on a path with no sign-in. */
+export const AGENT_ACTOR = 'agent'
+
 /**
  * Trailing option on every service method that audits. A route passes
  * actorName(request); background work passes its own fixed name.

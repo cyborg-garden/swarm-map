@@ -59,7 +59,7 @@ export async function PUT(
   }
 
   const actor = typeof body.actor === 'string' ? body.actor : ''
-  const result = services.surfaceAdmins.setAdmins(id, platform, body.admins, actor)
+  const result = services.surfaceAdmins.setAdmins(id, platform, body.admins, actor, { who: actorName(request) })
 
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: result.status })
