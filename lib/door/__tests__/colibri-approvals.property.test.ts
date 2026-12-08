@@ -43,7 +43,8 @@ function keyAt(ms: number): string {
 /** A post as handed to the door: its id, the keys of its pieces, and what each piece held then. */
 interface Post { id: string; pieces: string[]; handed: string; step: number; instance: number }
 /** An answer someone made: a reaction or a reply, on which piece, when, and whether the post was as handed over then. */
-interface Answer { by: string; piece: string; step: number; rkey: string; polled: boolean; takenBackUnread: boolean; sound: boolean }
+/** `before` says there was no such post yet; `ahead` that its writer's server dated it ahead of time, so nothing it says of when can be held against the connector. */
+interface Answer { by: string; piece: string; step: number; rkey: string; polled: boolean; takenBackUnread: boolean; sound: boolean; before: boolean; ahead: boolean }
 interface Run { passed: number; steps: string[] }
 
 async function history(seed: number, steps: number): Promise<Run> {
@@ -65,8 +66,10 @@ async function history(seed: number, steps: number): Promise<Run> {
   let landing: { at: number; what: () => void } | undefined
   /** The posts as they stood when the agent's own repo was last read from. */
   let asRead = new Map<string, string>()
-  /** Accounts whose server has dated records ahead of time: what such a server says of when is worth nothing. */
-  const ahead = new Set<string>()
+  /** How far each account's server dates its records from the true time. */
+  const skew = new Map<string, number>()
+  /** How often each reply was delivered, with its reference or without. */
+  const heard = new Map<string, number>()
 
   const pieceNow = (rkey: string): string => JSON.stringify(fake.records(bench.agent, room).find((x) => x.collection === MESSAGE && x.rkey === rkey)?.value ?? null)
   const now = (p: Post): string => p.pieces.map(pieceNow).join('|')
@@ -91,10 +94,12 @@ async function history(seed: number, steps: number): Promise<Run> {
   const judge = (e: ConnectorEvent): void => {
     const target = e.kind === 'reaction' ? e.messageId : e.kind === 'inbound' ? e.replyTo : undefined
     const post = posts.find((p) => p.id === target)
+    const no = (what: string): void => { wrong.push(`seed ${seed}: ${what}, after: ${run.steps.join(' · ')}`) }
+    // A reply is delivered once at most, whatever becomes of its reference.
+    if (e.kind === 'inbound' && answers.has(e.text)) { heard.set(e.text, (heard.get(e.text) ?? 0) + 1); if (heard.get(e.text) !== 1) no('a reply delivered twice') }
     if ((e.kind !== 'reaction' && e.kind !== 'inbound') || (e.kind === 'inbound' && !post)) return
     run.passed++
     const made = answers.get(e.kind === 'reaction' ? e.emoji : e.text)
-    const no = (what: string): void => { wrong.push(`seed ${seed}: ${what}, after: ${run.steps.join(' · ')}`) }
     // On a post this very connector handed to the door, and no other record.
     if (!post || post.instance !== instance) return no('an answer on something that is not a post of this connector\'s')
     // Which was, byte for byte, what was handed over when the agent's repo was last read.
@@ -102,10 +107,8 @@ async function history(seed: number, steps: number): Promise<Run> {
     // By the one who made it, on a piece of that post, and not taken back before anyone could read it.
     if (!made || made.by !== e.sender.id || !post.pieces.includes(made.piece)) return no('an answer nobody made on that post')
     if (made.takenBackUnread) return no('an answer that was taken back before it was read')
-    if (ahead.has(made.by)) return
-    // Made after the post existed, and while it still was what was handed over.
-    if (made.step <= post.step) return no('an answer made before the post')
-    if (!made.sound) return no('an answer made when the post was not what was handed over')
+    // Made while the post was what was handed over. One made before the post was there counts only against a server that dated it truly or early.
+    if (made.before || made.step <= post.step) { if (!made.ahead) no('an answer made before the post') } else if (!made.sound) no('an answer made when the post was not what was handed over')
   }
   const start = async (): Promise<void> => {
     b = await startConnector({ bench, transport: transport(), cursor, token: grant, maxMessageChars: 40, ...small })
@@ -129,16 +132,19 @@ async function history(seed: number, steps: number): Promise<Run> {
       return p
     } catch { return undefined }
   }
-  const soundAt = (piece: string): boolean => { const p = posts.find((x) => x.pieces.includes(piece)); return p !== undefined && now(p) === p.handed }
+  const made = (by: string, piece: string, rkey: string): Answer => {
+    const p = posts.find((x) => x.pieces.includes(piece))
+    return { by, piece, step, rkey, polled: false, takenBackUnread: false, sound: p !== undefined && now(p) === p.handed, before: p === undefined, ahead: (skew.get(by) ?? 0) > 0 }
+  }
   const react = (by: string, rkey: string, did = bench.agent): void => {
     const emoji = `e${++n}`
     const w = fake.react(by, room, { did, rkey }, emoji)
-    answers.set(emoji, { by, piece: rkey, step, rkey: w.rkey, polled: false, takenBackUnread: false, sound: soundAt(rkey) })
+    answers.set(emoji, made(by, rkey, w.rkey))
   }
   const reply = (by: string, rkey: string): void => {
     const text = `approve ${++n}`
     const w = fake.say(by, room, { text, replyTo: { did: bench.agent, rkey } })
-    answers.set(text, { by, piece: rkey, step, rkey: w.rkey, polled: false, takenBackUnread: false, sound: soundAt(rkey) })
+    answers.set(text, made(by, rkey, w.rkey))
   }
   const change = (p: Post): void => {
     const piece = rnd.pick(p.pieces) as string
@@ -169,8 +175,9 @@ async function history(seed: number, steps: number): Promise<Run> {
     // A reaction made on the key a post is about to get, before the post is there.
     ['react early', () => { const by = rnd.pick(reactors) as string; for (let k = 0; k < 6; k++) react(by, keyAt(fake.now() + 12 - k)) }],
     // A member's server that dates its records an hour early, or an hour late.
-    ['a clock runs behind', () => fake.skew(bench.alice, -3_600_000)],
-    ['a clock runs ahead', () => { fake.skew(bench.alice, 3_600_000); ahead.add(bench.alice) }],
+    ['a clock runs behind', () => { fake.skew(bench.alice, -3_600_000); skew.set(bench.alice, -1) }],
+    ['a clock runs ahead', () => { fake.skew(bench.alice, 3_600_000); skew.set(bench.alice, 1) }],
+    ['a clock runs true', () => { fake.skew(bench.alice, 0); skew.set(bench.alice, 0) }],
     // The ordinary course: a request, a read, an answer, a read. What comes after may still attack it.
     ['ask and answer', async () => { const p = await post(rnd.int(3) === 0); await poll(1); step++; if (p) { if (rnd.int(2)) react(rnd.pick(reactors) as string, rnd.pick(p.pieces) as string); else reply(bench.root, p.pieces.at(-1) as string) } await poll(1) }],
     ['ask, then answer after a change', async () => { const p = await post(rnd.int(3) === 0); step++; if (p) { react(bench.root, p.pieces.at(-1) as string); change(p); react(bench.alice, p.pieces[0]); reply(bench.root, p.pieces[0]) } await poll(2) }],
@@ -210,9 +217,11 @@ async function history(seed: number, steps: number): Promise<Run> {
   step++
   const before = run.passed
   react(bench.root, last!.pieces[0])
+  reply(bench.root, last!.pieces[0])
+  const said = [...answers.keys()].at(-1) as string
   // Long enough for the reactor's repo to be read, whole if its log started over.
   for (let i = 0; i < 40 && run.passed === before; i++) { fake.advance(6000); await poll(1) }
-  expect(run.passed - before, `seed ${seed}: a plain request could not be answered after: ${run.steps.join(' · ')}`).toBe(1)
+  expect([run.passed - before, heard.get(said)], `seed ${seed}: a plain request could not be answered, by a tick and by a reply, each once, after: ${run.steps.join(' · ')}`).toEqual([2, 1])
   await b.connector.close()
   return run
 }
@@ -227,7 +236,7 @@ describe('Colibri connector: answers, with random histories', () => {
       for (const s of run.steps) used.add(s)
     }
     // The generator is not blind: every kind of step was taken, and answers were passed on inside the histories too.
-    expect(used.size).toBe(26)
-    expect(passed).toBeGreaterThan(400 + 200)
+    expect(used.size).toBe(27)
+    expect(passed).toBeGreaterThan(800 + 200)
   }, 240_000)
 })
