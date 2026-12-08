@@ -33,6 +33,7 @@
 //
 // No library, and no network code of its own: every request goes through the
 // transport it is given, which is where request signing and the keys live.
+import { createHash } from 'node:crypto'
 import type { Facts, RoomRef } from '../../core/events.ts'
 import type { ConnectorEvent, ConnectorInbound, OutboundMessage, SendReceipt, SurfaceConnector } from '../connector.ts'
 import { cidOf, SetHash } from './colibri-verify.ts'
@@ -223,7 +224,7 @@ export interface ColibriStatus {
   /** Whether any token or credential is in memory here. Never true once closed, stopped or revoked. */
   holding: boolean
   /** Records that were not handed on: of a writer new to the list, older than the last look (`byFloor`) or beyond its newest few; of any writer, beyond what is held while its repo is read (`byCap`). */
-  dropped: { byFloor: number; byCap: number; reactions: number; replies: number; early: number }
+  dropped: { byFloor: number; byCap: number; reactions: number; replies: number; early: number; unjudged: number }
   /** Whether the room listed the agent as a writer at the last look. While it does not, no post can be answered. */
   listed: boolean
   /** How often a whole read that keeps starting again was held back from being said out loud. */
@@ -513,7 +514,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   const benched = new Map<string, number>()
   let pollNo = 0
   const MEMBERS_KEY = '\nmembers'
-  const dropped = { byFloor: 0, byCap: 0, reactions: 0, replies: 0, early: 0 }
+  const dropped = { byFloor: 0, byCap: 0, reactions: 0, replies: 0, early: 0, unjudged: 0 }
   /** Reads of the agent's own repo: how many were begun, and which of them was the last to be checked and used. */
   let ownStarts = 0
   let ownApplied = 0
@@ -527,8 +528,8 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   /** When the list was last looked at. A writer new to the list is read from then on. */
   let seenAt: number | undefined
   /** Reactions whose message has not been read yet. Each waits a few reads, in memory only. */
-  /** Per writer whose batch is held back for an answer in it: how many reads of the room it has waited, how many reads of the agent's repo had begun when it was last added to, and the newest revision in it. */
-  const stalled = new Map<string, { reads: number; after: number; top: string }>()
+  /** Per writer whose batch is held back for an answer in it: how many reads of the room it has waited, how many reads of the agent's repo had begun when it was last added to, and a digest of what it held then. */
+  const stalled = new Map<string, { reads: number; after: number; sum: string }>()
   /** Records the agent tried to write and could not confirm. They are never handed back as heard. */
   const ownWrites = new Set<string>()
   let lastOwnMicros = 0
@@ -1301,10 +1302,17 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   function apply(repo: string, ops: Op[], out: ConnectorEvent[], after = Infinity): void {
     const fresh = new Map<string, Op>()
     // The request an op answers. Anything else is counted, where there was a request to answer, and is undefined.
+    // A reaction is judged and presented as its record stands at the end of what is handed on: an op
+    // that a later one in the batch replaced or took back is not.
+    const stands = new Map<string, Op>()
+    for (const op of ops) if (op.collection === REACTION) stands.set(op.rkey, op)
     const judge = (op: Op, target: string, kind: 'reactions' | 'replies'): string | undefined => {
-      if (requestOf(target) === undefined) return undefined
+      // What the agent's own account wrote is never an answer, and nothing is counted for it.
+      if (repo === self || requestOf(target) === undefined) return undefined
       const request = approvable(target, op.rev, after)
       if (request === 'early') { dropped.early++; log('colibri: an answer dated by its writer\'s server before the post it is on was not counted as one'); return undefined }
+      // A request that stands unchanged, and still nothing to show it by: the agent's own repo was not read in time.
+      if (request === undefined && !sent.get(requestOf(target) as string)?.changed) { dropped.unjudged++; log('colibri: the agent\'s own repo could not be read to judge an answer, so it was not counted as one'); return undefined }
       if (request === undefined) { dropped[kind]++; log(kind === 'reactions' ? 'colibri: a reaction that could not be shown to be on a post as it was made was not passed on' : 'colibri: a reply that could not be shown to be under a post as it was made was passed on without its reference') }
       return request
     }
@@ -1332,7 +1340,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       if (op.collection === REACTION) {
         const v = op.value as Raw | null
         // A reaction that was taken off again has no body left, and is nothing.
-        if (op.cid === null || reactionsSeen.has(id) || !v) continue
+        if (op.cid === null || reactionsSeen.has(id) || !v || stands.get(op.rkey) !== op) continue
         sawReaction(id)
         if (!short(v.emoji) || v.emoji.length > 64) continue
         // A reaction is only ever an answer to a post this connector made. On anything else it is nothing.
@@ -1519,7 +1527,8 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
         ready.set(repo, a.read.whole ? a.read.ops : [...a.read.next.held, ...a.read.ops.filter((o) => place === undefined || o.rev > place)])
       }
       let count = 0
-      for (const repo of moved) {
+      // A writer whose batch waits for an answer to be judged comes last here, so it takes none of the others' room.
+      for (const repo of [...moved].sort((a, b) => Number(stalled.has(a)) - Number(stalled.has(b)))) {
         const ops = ready.get(repo)
         if (!ops) continue
         // Past the limit for one read, the rest waits its turn.
@@ -1551,8 +1560,8 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       for (const repo of aside) {
         // What is new in it was read now: an answer in it is judged against a read of the agent's repo begun after this.
         const was = stalled.get(repo)
-        const top = (ready.get(repo) as Op[]).reduce((t, o) => (o.rev > t ? o.rev : t), '')
-        stalled.set(repo, { reads: was?.reads ?? 0, after: was && was.top >= top ? was.after : ownStarts, top })
+        const sum = createHash('sha256').update((ready.get(repo) as Op[]).map((o) => `${o.rev} ${o.collection} ${o.rkey} ${o.cid}`).join('\n')).digest('hex')
+        stalled.set(repo, { reads: was?.reads ?? 0, after: was && was.sum === sum ? was.after : ownStarts, sum })
       }
       pass([...ready.keys()].filter((repo) => !aside.includes(repo)), Infinity)
       if (aside.length === 0) return

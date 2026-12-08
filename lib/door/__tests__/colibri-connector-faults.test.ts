@@ -872,6 +872,67 @@ describe('Colibri connector: stopping, limits and what is held', () => {
     expect([await of(b.bob), await of(b.alice)]).toEqual([undefined, [STAFF_ROLE]])
   })
 
+  it('[approvals] a writer read whole does not wait for an answer in it: it is handed on when the whole read is done', async () => {
+    const run = async (ownDown: boolean): Promise<{ polls: number; b: Awaited<ReturnType<typeof start>> }> => {
+      const bench = colibriBench()
+      const inner = bench.fake.transport()
+      let down = false
+      const transport: ColibriTransport = { ...inner, xrpc: async (req) => {
+        if (down && req.nsid.endsWith('listRepoOps') && req.params?.repo === bench.agent) throw new Error('down')
+        return inner.xrpc(req)
+      } }
+      const b = await start({ bench, transport })
+      const req = await b.connector.send(home(b), { text: 'Approval needed.' })
+      b.fake.say(b.root, b.room, 'warm-up')
+      await b.connector.pollNow()
+      down = ownDown
+      b.fake.react(b.root, b.room, { did: b.agent, rkey: rkeyOf(req.id) }, '✅')
+      b.fake.say(b.root, b.room, 'with the tick')
+      b.fake.clearLog(b.root, b.room)
+      let polls = 0
+      while (!texts(b).includes('with the tick') && polls < 12) { await b.connector.pollNow(); polls++ }
+      return { polls, b }
+    }
+    const plain = await run(false)
+    const waiting = await run(true)
+    expect(plain.polls).toBeLessThan(12)
+    expect(reactions(plain.b).map((r) => r.emoji)).toEqual(['✅'])
+    // With the agent's repo unreadable the tick is no answer, and what came with it takes not one read of the room longer.
+    expect(waiting.polls).toBe(plain.polls)
+    expect(reactions(waiting.b)).toEqual([])
+    expect(waiting.b.connector.status().dropped.unjudged).toBe(1)
+  })
+
+  it('[approvals] a writer whose records wait for an answer to be judged takes none of the room the others have in a read', async () => {
+    const bench = colibriBench()
+    const inner = bench.fake.transport()
+    let down = false
+    const transport: ColibriTransport = { ...inner, xrpc: async (req) => {
+      if (down && req.nsid.endsWith('listRepoOps') && req.params?.repo === bench.agent) throw new Error('down')
+      return inner.xrpc(req)
+    } }
+    const b = await start({ bench, transport, pageSize: 4, maxOpsPerTick: 8 })
+    const req = await b.connector.send(home(b), { text: 'Approval needed.' })
+    b.fake.say(b.root, b.room, 'warm-up'); b.fake.say(b.alice, b.room, 'warm-up')
+    for (let i = 0; i < 4; i++) await b.connector.pollNow()
+    b.events.length = 0
+    down = true
+    b.fake.react(b.root, b.room, { did: b.agent, rkey: rkeyOf(req.id) }, '✅')
+    for (let i = 0; i < 6; i++) b.fake.say(b.root, b.room, `root ${i}`)
+    // Two reads of the room bring all seven of root's records in.
+    for (let i = 0; i < 2; i++) await b.connector.pollNow()
+    expect(texts(b)).toEqual([])
+    // Root's seven records wait. Each read of the room meanwhile hands on what the other wrote since the last.
+    const heard: string[][] = []
+    for (let i = 0; i < 3; i++) {
+      for (let k = 0; k < 3; k++) b.fake.say(b.alice, b.room, `alice ${i}.${k}`)
+      const before = texts(b).length
+      await b.connector.pollNow()
+      heard.push(texts(b).slice(before))
+    }
+    expect(heard).toEqual([0, 1, 2].map((i) => [0, 1, 2].map((k) => `alice ${i}.${k}`)))
+  })
+
   it('[approvals] a reaction on the door\'s post waits a few reads for the agent\'s own repo to be read, and is then let go of and counted', async () => {
     const bench = colibriBench()
     const inner = bench.fake.transport()
@@ -897,12 +958,16 @@ describe('Colibri connector: stopping, limits and what is held', () => {
     const second = await b.connector.send(home(b), { text: 'Approval needed: two' })
     down = true
     b.fake.react(b.root, b.room, { did: b.agent, rkey: rkeyOf(second.id) }, '✅')
+    const from = b.fake.calls.length
     for (let i = 0; i < 6; i++) await b.connector.pollNow()
+    // Read four times: three waiting and the one it is let go of in. Its writer's place moves then, and it is not read a fifth time.
+    expect(b.fake.calls.slice(from).filter((c) => c.nsid.endsWith('listRepoOps') && c.repo === b.root)).toHaveLength(4)
     down = false
     for (let i = 0; i < 3; i++) await b.connector.pollNow()
     expect(reactions(b)).toHaveLength(1)
-    expect(b.connector.status().dropped.reactions).toBe(1)
-    expect(b.logs.filter((l) => l === 'colibri: a reaction that could not be shown to be on a post as it was made was not passed on')).toHaveLength(1)
+    // Counted and logged under its own cause, apart from answers on posts that changed.
+    expect(b.connector.status().dropped).toMatchObject({ unjudged: 1, reactions: 0 })
+    expect(b.logs.filter((l) => l === 'colibri: the agent\'s own repo could not be read to judge an answer, so it was not counted as one')).toHaveLength(1)
   })
 
   it('[status] a connect that fails leaves the connector closed; one that stopped for good does not connect again', async () => {

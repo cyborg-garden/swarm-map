@@ -129,6 +129,10 @@ export interface FakeColibri {
   failNext(nsid: string, status: number, error: string, times?: number, skip?: number): void
   /** How many ops or writers one page holds when the caller names no limit. */
   pageSize: number
+  /** A server that goes on showing the body of an op that a later one replaced. Off unless set. */
+  keepBodies: boolean
+  /** One more reaction by an account, dated at the very revision its repo already stands at. */
+  reactSame(did: string, space: string, target: { did: string; rkey: string }, emoji: string): Written
   /** Write several messages in one commit: they share a revision. */
   sayMany(did: string, space: string, texts: string[]): Written[]
   now(): number
@@ -226,7 +230,7 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
     const cid = value === null ? null : cidOf(value)
     const rev = sameRev ?? tid(did)
     // The op that is replaced keeps its place in the log and loses its body.
-    for (const op of repo.ops) if (op.collection === collection && op.rkey === rkey) op.value = null
+    if (!fake.keepBodies) for (const op of repo.ops) if (op.collection === collection && op.rkey === rkey) op.value = null
     repo.ops.push({ rev, collection, rkey, cid, prev, value })
     repo.rev = rev
     repo.hash.applyOp({ collection, rkey, cid, prev })
@@ -401,7 +405,7 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
 
   const issued: string[] = []
   const fake: FakeColibri = {
-    nonce, calls: [], grantedScopes: [], givenUp: [], forgotten: 0, down: new Set(), downHosts: new Set(), silentHosts: new Set(), pageSize: 100, issued, accessTokenSeconds: 300,
+    nonce, calls: [], grantedScopes: [], givenUp: [], forgotten: 0, down: new Set(), downHosts: new Set(), silentHosts: new Set(), pageSize: 100, keepBodies: false, issued, accessTokenSeconds: 300,
     failNext(nsid, status, error, times = 1, skip = 0) { failing.set(nsid, { status, error, times, skip }) },
     sayMany(did, space, texts) {
       const rev = tid()
@@ -466,6 +470,7 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
     edit: (did, space, rkey, msg) => write(did, space, MESSAGE, rkey, { ...messageRecord(msg), updatedAt: new Date(clock).toISOString() }),
     remove(did, space, rkey, collection = MESSAGE) { write(did, space, collection, rkey, null) },
     react: (did, space, target, emoji) => write(account(did).did, space, REACTION, tid(), { $type: REACTION, emoji, target }),
+    reactSame: (did, space, target, emoji) => write(account(did).did, space, REACTION, tid(), { $type: REACTION, emoji, target }, repoOf(space, did).rev),
     put: (did, space, collection, value, rkey) => write(account(did).did, space, collection, rkey ?? tid(), value),
     records(did, space) {
       return [...(repos.get(`${space}|${did}`)?.records ?? [])].map(([key, r]) => {
