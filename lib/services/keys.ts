@@ -225,7 +225,7 @@ function nameToId(name: string): string {
   return 'h_' + name.replace(/-/g, '_')
 }
 
-// Convert harness ID back to name (h_seraph_alpha → seraph-alpha)
+// Convert harness ID back to name (h_scout_alpha → scout-alpha)
 function idToName(id: string): string {
   return id.replace(/^h_/, '').replace(/_/g, '-')
 }

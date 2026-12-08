@@ -2,7 +2,7 @@
  * ContainerRuntimeAdapter — the container-runtime seam.
  *
  * HSM's discovery/detail code currently hardcodes Hermes assumptions inline
- * (the `hermes-`/`seraph-` name gate, `~/.hermes*` data dir, the SOUL/model
+ * (the `hermes-` name gate, `~/.hermes*` data dir, the SOUL/model
  * readers). This interface factors those out so `HarnessService.discover()`
  * dispatches on a runtime adapter instead of branching on string prefixes —
  * making room for `claude-code-proxy`/`custom` later.

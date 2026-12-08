@@ -57,6 +57,15 @@ describe('adapterForRuntime (overlay-fallback selection)', () => {
     }
   })
 
+  it('claims a container by the hermes- prefix and by no other name', () => {
+    expect(hermesAdapter.matches('hermes-research')).toBe(true)
+    expect(pickContainerAdapter('hermes-research')).toBe(hermesAdapter)
+    // Any other name is an agent only through its harnesses.json row.
+    expect(hermesAdapter.matches('scout-alpha')).toBe(false)
+    expect(pickContainerAdapter('scout-alpha')).toBeUndefined()
+    expect(pickContainerAdapter('gluetun-private')).toBeUndefined()
+  })
+
   it('a newly registered runtime stops being unknown', () => {
     const tag = 'test-runtime-registered-here'
     expect(unsupportedRowReason({ runtime: tag })).toMatchObject({ reason: 'unknown' })

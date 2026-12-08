@@ -52,8 +52,8 @@ describe('GET /api/harnesses/:id/policy', () => {
     expect(await res.json()).toEqual({ error: 'Invalid harness id' })
   })
   it('still answers for a real id and a bare slug', async () => {
-    writeEnv('seraph-alpha', 'TELEGRAM_GROUP_ALLOWED_CHATS=-100,-200\n')
-    for (const id of ['h_seraph_alpha', 'seraph-alpha']) {
+    writeEnv('scout-alpha', 'TELEGRAM_GROUP_ALLOWED_CHATS=-100,-200\n')
+    for (const id of ['h_scout_alpha', 'scout-alpha']) {
       const res = await GET(new Request('http://x/p?platform=telegram&chatId=-200'), ctx(id))
       expect(await res.json()).toEqual({ allowed: true })
     }

@@ -111,7 +111,7 @@ export async function GET() {
         const [name, configFile] = line.split('\t')
         if (!name || !configFile) continue
         // Check if this looks like a hermes container (has gateway in command or hermes in name)
-        if (name.includes('hermes') || name.includes('seraph')) {
+        if (name.includes('hermes')) {
           // configFile might be comma-separated
           for (const cf of configFile.split(',')) {
             const trimmed = cf.trim()

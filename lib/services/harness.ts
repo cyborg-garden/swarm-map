@@ -418,7 +418,7 @@ function resolveImageOrBuild(settings?: { useLocalBuild?: boolean; hermesDir?: s
 }
 
 function containerNameToHarnessName(containerName: string): string {
-  // hermes-personal → personal, seraph-beta → seraph-beta
+  // hermes-personal → personal; a name without the prefix is kept as it is
   return containerName.replace(/^hermes-/, '')
 }
 
@@ -880,7 +880,7 @@ function getComposeFilesForDir(hermesDir: string): string[] {
 export function guessDataDir(serviceName: string, containerName: string): string {
   // hermes-personal → ~/.hermes (the default/personal instance)
   // hermes-research → ~/.hermes-research
-  // seraph-beta → ~/.hermes-seraph-beta
+  // any other service → ~/.hermes-<service>
   const home = os.homedir()
   if (containerName === 'hermes-personal' || serviceName === 'hermes-personal') {
     return path.join(home, '.hermes')
@@ -891,10 +891,6 @@ export function guessDataDir(serviceName: string, containerName: string): string
   if (serviceName.startsWith('hermes-')) {
     return path.join(home, '.' + serviceName)
   }
-  // seraph-* agents
-  if (serviceName.startsWith('seraph-')) {
-    return path.join(home, '.hermes-' + serviceName)
-  }
   return path.join(home, '.hermes-' + serviceName)
 }
 
@@ -902,13 +898,13 @@ export function guessDataDir(serviceName: string, containerName: string): string
 // The Hermes adapter is a behavior-preserving wrapper around the module
 // functions discover() already calls inline. Extracting them behind
 // ContainerRuntimeAdapter lets discover() dispatch on runtime instead of
-// hardcoding the `hermes-`/`seraph-` prefix. readSoul/guessDataDir/
+// hardcoding the `hermes-` prefix. readSoul/guessDataDir/
 // readModelConfig are module-local, so this delegates with ZERO behavior change.
 export const hermesAdapter: ContainerRuntimeAdapter = {
   runtime: 'hermes',
-  // Preserves the exact gate from discover(): hermes-* and seraph-* containers.
-  matches: (containerName) =>
-    containerName.startsWith('hermes-') || containerName.startsWith('seraph-'),
+  // The discovery gate: `hermes-*` containers. A container under any other
+  // name is an agent only once harnesses.json records it.
+  matches: (containerName) => containerName.startsWith('hermes-'),
   dataDir: (serviceName, containerName) => guessDataDir(serviceName, containerName),
   readPersona: (dataDir) => readSoul(dataDir),
   readModels: (dataDir) => readModelConfig(dataDir),
@@ -1302,13 +1298,7 @@ export class HarnessService {
       harnesses.push(harness)
     }
 
-    // Sort: hermes-* first, then seraph-*
-    harnesses.sort((a, b) => {
-      const aIsSeraph = a.name.startsWith('seraph-') ? 1 : 0
-      const bIsSeraph = b.name.startsWith('seraph-') ? 1 : 0
-      if (aIsSeraph !== bIsSeraph) return aIsSeraph - bIsSeraph
-      return a.name.localeCompare(b.name)
-    })
+    harnesses.sort((a, b) => a.name.localeCompare(b.name))
 
     return { harnesses }
   }

@@ -6,7 +6,7 @@ import crypto from 'crypto'
 import type { MemoryScope, HabitatTier } from '@/lib/types'
 import type { Storage } from './storage'
 import { resolveStateDbPath } from './db-path'
-import { defaultHarnessNames, harnessNamesFromEnv, ORG_PUBLIC_HARNESSES_ENV } from './default-harness-names'
+import { defaultHarnessNames, harnessNamesFromEnv, ORG_HARNESSES_ENV, ORG_PUBLIC_HARNESSES_ENV } from './default-harness-names'
 
 const MEMORY_FILE = 'memory-scopes.json'
 
@@ -21,7 +21,7 @@ function agentDataDir(harnessName: string): string {
 // Heuristically map harness name to tier
 function inferTier(harnessName: string): HabitatTier {
   if (harnessName === 'personal') return 'individual'
-  if (harnessName.startsWith('seraph-')) return 'org'
+  if (harnessNamesFromEnv(ORG_HARNESSES_ENV).includes(harnessName)) return 'org'
   if (harnessNamesFromEnv(ORG_PUBLIC_HARNESSES_ENV).includes(harnessName)) return 'orgpublic'
   return 'team'
 }

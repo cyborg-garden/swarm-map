@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { defaultHarnessNames, harnessNamesFromEnv, DEFAULT_HARNESSES_ENV, ORG_PUBLIC_HARNESSES_ENV } from '../default-harness-names'
+import { defaultHarnessNames, harnessNamesFromEnv, DEFAULT_HARNESSES_ENV, ORG_HARNESSES_ENV, ORG_PUBLIC_HARNESSES_ENV } from '../default-harness-names'
 import { MemoryService } from '../memory'
 import { Storage } from '../storage'
 
@@ -52,6 +52,14 @@ describe('org-public memory tier', () => {
     expect(scopeTier('agent-a')).toBe('team')
     vi.stubEnv(ORG_PUBLIC_HARNESSES_ENV, 'agent-a')
     expect(scopeTier('agent-a')).toBe('orgpublic')
+    expect(scopeTier('agent-b')).toBe('team')
+  })
+
+  it('marks an agent org-managed only when the environment names it', () => {
+    // No name carries a tier on its own: a prefix means nothing.
+    expect(scopeTier('scout-alpha')).toBe('team')
+    vi.stubEnv(ORG_HARNESSES_ENV, 'scout-alpha')
+    expect(scopeTier('scout-alpha')).toBe('org')
     expect(scopeTier('agent-b')).toBe('team')
   })
 })

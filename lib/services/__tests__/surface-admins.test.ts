@@ -140,28 +140,28 @@ describe('SurfaceAdminService.listAdmins — default to allowlist (no regression
   })
 
   it('finds the explicit list when called with the bare agent slug', () => {
-    // Agents call with HERMES_AGENT_NAME (e.g. "seraph-alpha"), not "h_seraph_alpha".
+    // Agents call with HERMES_AGENT_NAME (e.g. "scout-alpha"), not "h_scout_alpha".
     // Before id normalization the overlay lookup missed every explicit list for
     // agent-side calls and silently fell back to the allowlist bootstrap.
     storage.write('harnesses.json', [
-      { id: 'h_seraph_alpha', surfaceAdmins: { signal: ['+64777'] } },
+      { id: 'h_scout_alpha', surfaceAdmins: { signal: ['+64777'] } },
     ])
-    const list = svc.listAdmins('seraph-alpha', 'signal')
+    const list = svc.listAdmins('scout-alpha', 'signal')
     expect(list.source).toBe('explicit')
     expect(list.admins).toEqual(['+64777'])
   })
 
   it('a slug-keyed write lands on the h_ overlay, not a ghost entry', () => {
     // Writes must normalize like reads: before this, a setAdmins under a bare
-    // slug created a NEW {id: 'seraph-alpha'} overlay invisible to every
+    // slug created a NEW {id: 'scout-alpha'} overlay invisible to every
     // normalized read — the read/write drift class the registry exists to kill.
-    writeAgentEnv('seraph-alpha', 'SIGNAL_ALLOWED_USERS=+64111\n')
-    storage.write('harnesses.json', [{ id: 'h_seraph_alpha' }])
-    const res = svc.setAdmins('seraph-alpha', 'signal', ['+64111'], '+64111')
+    writeAgentEnv('scout-alpha', 'SIGNAL_ALLOWED_USERS=+64111\n')
+    storage.write('harnesses.json', [{ id: 'h_scout_alpha' }])
+    const res = svc.setAdmins('scout-alpha', 'signal', ['+64111'], '+64111')
     expect(res.ok).toBe(true)
     const overlays = storage.read<Array<{ id: string; surfaceAdmins?: Record<string, string[]> }>>('harnesses.json', [])
     expect(overlays).toHaveLength(1)
-    expect(overlays[0].id).toBe('h_seraph_alpha')
+    expect(overlays[0].id).toBe('h_scout_alpha')
     expect(overlays[0].surfaceAdmins?.signal).toEqual(['+64111'])
   })
 
@@ -449,7 +449,7 @@ describe('SurfaceAdminService.isGroupAllowed', () => {
 // bare slug the policy plugin sends, and a Letta id from deploy-route tests.
 const REAL_IDS = [
   'h_personal', 'h_ember', 'h_public_bot', 'h_grey_duck', 'h_site_admin',
-  'h_seraph_alpha', 'h_swarm_map', 'seraph-alpha', 'public-bot', 'h_letta_server',
+  'h_scout_alpha', 'h_swarm_map', 'scout-alpha', 'public-bot', 'h_letta_server',
   'h_letta_agent-xyz', 'h_letta_agent-3f2b9c1e-8d4a-4b6f-9e2a-1c7d5e8f0a12',
 ]
 const TRAVERSAL_IDS = [
@@ -743,12 +743,12 @@ describe('SurfaceAdminService.setAdmins — an agent with no stored row', () => 
   const stored = () => storage.read<Array<{ id: string; surfaceAdmins?: Record<string, string[]> }>>('harnesses.json', [])
 
   it('saves through the harness directory when the app lists the agent', () => {
-    writeAgentEnv('seraph-alpha', 'SIGNAL_ALLOWED_USERS=+64111\n')
-    const res = svc.setAdmins('seraph-alpha', 'signal', ['+64222'], '+64111')
-    expect(res).toMatchObject({ ok: true, harnessId: 'h_seraph_alpha' })
-    expect(directory.updateConfig).toHaveBeenCalledWith('h_seraph_alpha', { surfaceAdmins: { signal: ['+64222'] } })
-    expect(stored().map((h) => h.id)).toEqual(['h_seraph_alpha'])
-    expect(svc.isAdmin('seraph-alpha', 'signal', '+64222')).toBe(true)
+    writeAgentEnv('scout-alpha', 'SIGNAL_ALLOWED_USERS=+64111\n')
+    const res = svc.setAdmins('scout-alpha', 'signal', ['+64222'], '+64111')
+    expect(res).toMatchObject({ ok: true, harnessId: 'h_scout_alpha' })
+    expect(directory.updateConfig).toHaveBeenCalledWith('h_scout_alpha', { surfaceAdmins: { signal: ['+64222'] } })
+    expect(stored().map((h) => h.id)).toEqual(['h_scout_alpha'])
+    expect(svc.isAdmin('scout-alpha', 'signal', '+64222')).toBe(true)
   })
 
   it('refuses an id the app does not list, and stores nothing', () => {
@@ -836,7 +836,7 @@ describe('SurfaceAdminService — every kind of agent on a fleet still resolves'
   it.each([
     ['grey-duck', 'h_grey_duck'],
     ['h_grey_duck', 'h_grey_duck'],
-    ['seraph-alpha', 'h_seraph_alpha'],
+    ['scout-alpha', 'h_scout_alpha'],
     ['egregore', 'h_egregore'],
   ])('a running agent with no stored row: %s', (id, storedId) => {
     const name = storedId.replace(/^h_/, '').replace(/_/g, '-')
