@@ -4,7 +4,7 @@
  * The operator token is one shared secret: everyone who has it is the same
  * person to Swarm Map. An account is a named person with a role and a sign-in
  * code of their own, so access can be given to one person and taken back from
- * one person, and the audit log can say who acted.
+ * one person, and a sign-in or an account change is audited under a name.
  *
  * Roles:
  *  - owner: everything, including managing accounts.
@@ -55,7 +55,7 @@ const CODE_PREFIX = 'smc_'
 const MAX_NAME_LENGTH = 64
 
 /** Names the audit log already uses for someone who is not an account. */
-const RESERVED_NAMES = new Set(['admin', 'operator', 'system', 'agent'])
+const RESERVED_NAMES = new Set(['admin', 'operator', 'system', 'agent', 'api'])
 
 export class AccountError extends Error {
   constructor(message: string, readonly status: 400 | 404 | 409 | 500) {

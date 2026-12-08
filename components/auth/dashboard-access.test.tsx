@@ -113,6 +113,12 @@ describe('DashboardAccess', () => {
     const [mine, theirs] = screen.getAllByRole('button', { name: 'Remove' })
     expect(mine).toBeDisabled()
     expect(theirs).toBeEnabled()
+    // A new code for yourself signs you out before the code can be shown.
+    const [myCode, theirCode] = screen.getAllByRole('button', { name: 'New code' })
+    expect(myCode).toBeDisabled()
+    expect(theirCode).toBeEnabled()
+    fireEvent.click(myCode)
+    expect(screen.queryByText(/Make a new code for/)).toBeNull()
     expect(screen.getByLabelText('Role for Rowan')).toBeEnabled()
     expect(screen.getByRole('switch', { name: 'Rowan can sign in' })).toBeEnabled()
   })

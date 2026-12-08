@@ -84,6 +84,7 @@ describe('accounts store', () => {
     ['lone\ud800surrogate', 400],
     ['admin', 400],
     ['Operator', 400],
+    ['API', 400],
     [42, 400],
   ])('refuses the name %j', (name, status) => {
     expect(statusOf(() => createAccount({ name, role: 'admin', createdBy: 'operator' }))).toBe(status)

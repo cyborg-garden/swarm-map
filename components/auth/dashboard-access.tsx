@@ -131,7 +131,7 @@ export function DashboardAccess() {
       <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-4 text-sm">
         <p className="text-muted-foreground">
           Signed in as <span className="font-medium text-foreground">{me.name}</span> ({me.role}).
-          {me.kind === 'operator' && ' This is the shared operator token. Give each person an account of their own, so access can be taken back from one person and the audit log can say who acted.'}
+          {me.kind === 'operator' && ' This is the shared operator token. Give each person an account of their own, so access can be taken back from one person, and sign-ins and account changes are recorded under their name.'}
           {me.role !== 'owner' && ' Only an owner can add or remove people.'}
         </p>
 
@@ -165,8 +165,9 @@ export function DashboardAccess() {
             {accounts && accounts.length > 0 && (
               <ul className="divide-y divide-[var(--border)]">
                 {accounts.map((account) => {
-                  // Your own row: a slip here signs you out and hides this list,
-                  // so another owner (or the operator token) makes those changes.
+                  // Your own row: every change here signs you out, and a new code
+                  // would be lost with the page. Another owner (or the operator
+                  // token) makes those changes.
                   const self = account.id === me.id
                   return (
                   <li key={account.id} className="flex flex-wrap items-center gap-3 py-2">
@@ -193,7 +194,7 @@ export function DashboardAccess() {
                       />
                       Can sign in
                     </label>
-                    <Button type="button" variant="outline" size="sm" onClick={() => setRecoding(account)}>
+                    <Button type="button" variant="outline" size="sm" disabled={self} onClick={() => setRecoding(account)}>
                       New code
                     </Button>
                     <Button type="button" variant="ghost" size="sm" disabled={self} onClick={() => setRemoving(account)}>
@@ -221,7 +222,7 @@ export function DashboardAccess() {
             </form>
 
             <p className="text-xs text-muted-foreground">
-              An admin can do everything except manage this list. Changing a role, switching sign-in off or making a new code signs that person out everywhere. Another owner changes your own role and access.
+              An admin can do everything except manage this list. Changing a role, switching sign-in off or making a new code signs that person out everywhere. Another owner changes your own role, access and code.
             </p>
           </>
         )}

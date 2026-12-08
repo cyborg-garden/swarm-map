@@ -6,6 +6,8 @@ import os from 'os'
 import path from 'path'
 import { SESSION_COOKIE, computeSessionValue, signUserSession } from '@/lib/auth/session'
 import { createAccount, removeAccount, updateAccount } from '@/lib/auth/accounts'
+import * as accountsRoute from '@/app/api/accounts/route'
+import * as accountRoute from '@/app/api/accounts/[id]/route'
 
 const TOKEN = 'super-secret-operator-token'
 
@@ -259,6 +261,20 @@ describe('proxy auth gate — named accounts', () => {
       if (res.status === 403) continue
       expect(passedThrough(res), spelling).toBe(true)
       expect(forwarded(res, 'x-sm-actor-role'), spelling).toBe('admin')
+
+      // The second lock: hand the account handlers exactly what the gate
+      // passed on, and they refuse.
+      const headers = new Headers({ 'Content-Type': 'application/json' })
+      for (const name of ['x-sm-actor-id', 'x-sm-actor-name', 'x-sm-actor-role']) {
+        headers.set(name, forwarded(res, name)!)
+      }
+      const at = { params: Promise.resolve({ id: 'acct_1' }) }
+      const handed = (method: string) =>
+        new Request('http://localhost:3000/api/accounts', { method, headers, body: method === 'GET' ? undefined : '{"role":"owner","name":"x"}' })
+      expect((await accountsRoute.GET(handed('GET'))).status, spelling).toBe(403)
+      expect((await accountsRoute.POST(handed('POST'))).status, spelling).toBe(403)
+      expect((await accountRoute.PATCH(handed('PATCH'), at)).status, spelling).toBe(403)
+      expect((await accountRoute.DELETE(handed('DELETE'), at)).status, spelling).toBe(403)
     }
   })
 

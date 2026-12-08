@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import { useTheme } from 'next-themes'
 import { Button } from '@/components/ui/button'
 import { Sun, Moon, LogOut } from 'lucide-react'
+import { toast } from 'sonner'
 
 export function Topbar() {
   const { theme, setTheme } = useTheme()
@@ -22,7 +23,15 @@ export function Topbar() {
   }, [])
 
   async function signOut() {
-    await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {})
+    // The cookie is cleared either way. A refusal means sessions on other
+    // devices are still open, so say that before leaving the page.
+    const res = await fetch('/api/auth/logout', { method: 'POST' }).catch(() => null)
+    if (res && !res.ok) {
+      const body = await res.json().catch(() => null)
+      toast.error(body?.error ?? 'Signed out of this browser. Sessions elsewhere could not be ended.', { duration: 6000 })
+      setTimeout(() => { window.location.href = '/login' }, 6000)
+      return
+    }
     window.location.href = '/login'
   }
 

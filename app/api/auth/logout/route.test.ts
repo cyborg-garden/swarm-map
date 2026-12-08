@@ -96,12 +96,70 @@ describe('POST /api/auth/logout', () => {
     expect(cleared(await POST(logout('anything')))).toBe(true)
   })
 
-  it('a broken accounts file does not stop a sign-out', async () => {
+  it('a broken accounts file vouches for nobody, so there is nothing to end', async () => {
     const { account } = createAccount({ name: 'Rowan', role: 'admin', createdBy: 'operator' })
     const cookie = await signUserSession(TOKEN, { uid: account.id, epoch: 1, exp: FAR() })
     fs.writeFileSync(path.join(dir, 'accounts.json'), '{ nope')
     const res = await POST(logout(cookie))
     expect(res.status).toBe(200)
     expect(cleared(res)).toBe(true)
+  })
+
+  it('when the sessions cannot be ended it says so, and still clears the cookie', async () => {
+    const { account } = createAccount({ name: 'Rowan', role: 'admin', createdBy: 'operator' })
+    const cookie = await signUserSession(TOKEN, { uid: account.id, epoch: 1, exp: FAR() })
+    fs.chmodSync(dir, 0o500) // the accounts file can be read, and not replaced
+    try {
+      const res = await POST(logout(cookie))
+      expect(res.status).toBe(500)
+      expect((await res.json()).error).toMatch(/could not be ended/)
+      expect(cleared(res)).toBe(true)
+      // The claim the 500 is there to withhold: the copy still works.
+      expect(await resolveIdentity(cookie, TOKEN)).not.toBeNull()
+    } finally {
+      fs.chmodSync(dir, 0o700)
+    }
+    expect(auditLines()).toEqual([])
+  })
+
+  it('ends the session whichever of two same-named cookies holds it', async () => {
+    for (const order of ['first', 'last'] as const) {
+      const { account } = createAccount({ name: `Rowan ${order}`, role: 'admin', createdBy: 'operator' })
+      const cookie = encodeURIComponent(await signUserSession(TOKEN, { uid: account.id, epoch: 1, exp: FAR() }))
+      const pair = order === 'first'
+        ? `${SESSION_COOKIE}=${cookie}; ${SESSION_COOKIE}=garbage`
+        : `${SESSION_COOKIE}=garbage; ${SESSION_COOKIE}=${cookie}`
+      await POST(new Request('http://localhost:3000/api/auth/logout', { method: 'POST', headers: { cookie: pair } }))
+      expect(findAccountForSession(account.id)!.epoch, order).toBe(2)
+    }
+  })
+
+  it('the same session sent twice is ended once', async () => {
+    const { account } = createAccount({ name: 'Rowan', role: 'admin', createdBy: 'operator' })
+    const cookie = encodeURIComponent(await signUserSession(TOKEN, { uid: account.id, epoch: 1, exp: FAR() }))
+    await POST(new Request('http://localhost:3000/api/auth/logout', {
+      method: 'POST', headers: { cookie: `${SESSION_COOKIE}=${cookie}; ${SESSION_COOKIE}=${cookie}` },
+    }))
+    expect(findAccountForSession(account.id)!.epoch).toBe(2)
+    expect(auditLines()).toHaveLength(1)
+  })
+
+  it.each(['same-site', 'cross-site'])('a %s page cannot sign an account out everywhere', async (site) => {
+    const { account } = createAccount({ name: 'Rowan', role: 'admin', createdBy: 'operator' })
+    const cookie = await signUserSession(TOKEN, { uid: account.id, epoch: 1, exp: FAR() })
+    const request = logout(cookie)
+    request.headers.set('sec-fetch-site', site)
+    await POST(request)
+    expect(findAccountForSession(account.id)!.epoch).toBe(1)
+    expect(await resolveIdentity(cookie, TOKEN)).not.toBeNull()
+    expect(auditLines()).toEqual([])
+  })
+
+  it.each(['same-origin', 'none'])('the dashboard itself (sec-fetch-site: %s) does', async (site) => {
+    const { account } = createAccount({ name: 'Rowan', role: 'admin', createdBy: 'operator' })
+    const request = logout(await signUserSession(TOKEN, { uid: account.id, epoch: 1, exp: FAR() }))
+    request.headers.set('sec-fetch-site', site)
+    await POST(request)
+    expect(findAccountForSession(account.id)!.epoch).toBe(2)
   })
 })
