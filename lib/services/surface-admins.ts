@@ -547,21 +547,27 @@ export class SurfaceAdminService {
       return { ok: false, status: 400, error: 'addedByUserId is required (max 128 chars)' }
     }
 
-    // Who is an admin is in the stored rows. When they cannot be read the
-    // invite is turned down, with the reason, and nothing is written.
+    // The stored rows say who is an admin and whether the id names an agent
+    // the app lists. When they cannot be read the invite is turned down, with
+    // the reason, and nothing is written.
+    let unreadable: StoreCorruptError | undefined
     let target: Target | undefined
     try {
       target = this.resolve(harnessId)
     } catch (err) {
       if (!(err instanceof StoreCorruptError)) throw err
-      console.error(`[surface-admins] group invite turned down: ${err.message}`)
-      return { ok: true, approved: false, reason: 'the stored agent list cannot be read, so admins cannot be checked' }
+      unreadable = err
+      target = this.resolve(harnessId, [])
     }
     if (!target) return { ok: false, status: 404, error: UNKNOWN_AGENT }
 
     const envPath = path.join(agentDataDir(target.id), '.env')
     if (!fs.existsSync(envPath)) {
       return { ok: false, status: 400, error: 'Agent .env not found' }
+    }
+    if (unreadable) {
+      console.error(`[surface-admins] group invite turned down: ${unreadable.message}`)
+      return { ok: true, approved: false, reason: 'the stored agent list cannot be read' }
     }
     const env = parseEnvFile(envPath)
 

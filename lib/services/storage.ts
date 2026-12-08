@@ -150,7 +150,7 @@ function replaceAtomically(target: string, json: string): void {
       return writeFileAtomic(target, json, { mode })
     } catch (err) {
       const e = err as NodeJS.ErrnoException
-      if (attempt >= attempts || e?.syscall !== 'rename') throw err
+      if (attempt >= attempts || e?.syscall !== 'rename' || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code ?? '')) throw err
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 * attempt)
     }
   }

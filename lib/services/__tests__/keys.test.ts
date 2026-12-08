@@ -34,6 +34,18 @@ describe('KeysService', () => {
     expect(github).toHaveLength(1)
   })
 
+  it('lists a stored key and its budget past a damaged harnesses.json, when asked to', () => {
+    vi.spyOn(os, 'homedir').mockReturnValue(tmpDir)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const added = keys.add({ provider: 'github', value: 'github_pat_11ABCDEFG0aBcDeFgHiJkLmnwvYN', assignedTo: ['h_badger'] })
+    keys.update(added.id, { budgetUsd: 50 })
+    fs.writeFileSync(path.join(tmpDir, 'harnesses.json'), '[{"name": "bad')
+
+    expect(() => keys.list()).toThrow(/harnesses\.json is damaged/)
+    const listed = keys.list(undefined, { agentRows: { ifDamaged: 'default' } })
+    expect(listed.find((k) => k.id === added.id)).toMatchObject({ budgetUsd: 50, assignedTo: ['h_badger'] })
+  })
+
   it('keeps the optional name on an added+assigned key (no dup, name preserved)', () => {
     vi.spyOn(os, 'homedir').mockReturnValue(tmpDir)
     const value = 'github_pat_11ABCDEFG0aBcDeFgHiJkLmnwvYN'

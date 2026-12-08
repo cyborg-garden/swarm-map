@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
 import { isValidHarnessId } from '@/lib/services/surface-admins'
-import { Storage } from '@/lib/services/storage'
+import { Storage, type ReadOptions } from '@/lib/services/storage'
 import { DATA_DIR } from '@/lib/services/data-dir'
 import { isDoorRuntime, unmanagedRowNote, unsupportedRowReason } from '@/lib/services/runtime-adapter'
 import { DoorError } from '@/lib/services/door-agents'
@@ -132,18 +132,18 @@ export function requireHarnessToRemove(id: unknown): NextResponse | undefined {
  * door agent's, else undefined. For routes that serve both kinds of agent:
  * they ask this first and fall through to requireHarness.
  */
-export function doorAgentId(id: unknown): string | undefined {
+export function doorAgentId(id: unknown, read: ReadOptions = {}): string | undefined {
   if (!isValidHarnessId(id)) return undefined
-  // A lookup that writes nothing back: damaged rows read as none, so a route
-  // an agent calls still answers from the agent's own files.
-  const rows = new Storage(DATA_DIR).read<Array<{ id?: string; runtime?: string | null }>>('harnesses.json', [], { ifDamaged: 'default' })
+  const rows = new Storage(DATA_DIR).read<Array<{ id?: string; runtime?: string | null }>>('harnesses.json', [], read)
   if (!Array.isArray(rows)) return undefined
   return isDoorRuntime(rows.find((r) => r?.id === id)?.runtime) ? id : undefined
 }
 
 /** 409 for a door agent's id, on a read that only makes sense for a Hermes agent. Else undefined. */
 export function refuseDoorAgent(id: unknown): NextResponse | undefined {
-  const door = doorAgentId(id)
+  // Damaged rows read as none here: the routes that ask are reads, some of
+  // them called by agents, and they answer from the agent's own files.
+  const door = doorAgentId(id, { ifDamaged: 'default' })
   if (!door) return undefined
   return unmanagedRowRefusal(unmanagedRow(door) as Unmanaged)
 }

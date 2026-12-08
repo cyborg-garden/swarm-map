@@ -484,6 +484,21 @@ describe('Policy API — budget-check (GET)', () => {
     expect(await res.json()).toEqual({ budget: null, exceeded: false })
   })
 
+  it('still fails when another store file is the damaged one', async () => {
+    mockedKeysList.mockImplementation(() => {
+      throw new StoreCorruptError('other.json', '/data/other.json', null)
+    })
+    const req = new Request('http://localhost/api/harnesses/h_sentinel/policy?action=budget-check')
+    await expect(GET(req, makeParams('h_sentinel'))).rejects.toThrow(StoreCorruptError)
+  })
+
+  it('asks for the key list with damaged agent rows read as none', async () => {
+    mockedGetCostMonth.mockReturnValue(1)
+    mockedKeysList.mockReturnValue([])
+    await GET(new Request('http://localhost/api/harnesses/h_sentinel/policy?action=budget-check'), makeParams('h_sentinel'))
+    expect(mockedKeysList).toHaveBeenCalledWith(undefined, { agentRows: { ifDamaged: 'default' } })
+  })
+
   it('still fails when keys cannot be listed for another reason', async () => {
     mockedKeysList.mockImplementation(() => {
       throw new Error('boom')
