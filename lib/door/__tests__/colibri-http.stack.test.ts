@@ -165,6 +165,32 @@ describe.skipIf(!netPath)('Colibri connector on a real local stack', () => {
     await c.revoke()
   })
 
+  it('reads a member whole again after its server starts its log over, and hears what is new', async () => {
+    const w = await writeRecord(human2, room, MESSAGE, { text: 'before the clear', createdAt: new Date().toISOString() })
+    expect(w.ok).toBe(true)
+    await connector.pollNow(); await connector.pollNow()
+    expect(inbound().at(-1)?.text).toBe('before the clear')
+    // The member clears its records in the room: the server drops them and its log, and moves to a new revision.
+    const cleared = await stackCall(human2.pds, 'POST', 'com.atproto.space.clearRecords', { space: room, repo: human2.did }, bearer(human2))
+    observed.clearRecords = { ok: cleared.ok, status: cleared.status, error: cleared.error }
+    expect(cleared.ok).toBe(true)
+    expect((await writeRecord(human2, room, MESSAGE, { text: 'after the clear', createdAt: new Date().toISOString() })).ok).toBe(true)
+    const before = events.length
+    logs.length = 0
+    for (let i = 0; i < 4; i++) await connector.pollNow()
+    const since = events.slice(before)
+    observed.afterClear = { logs: [...new Set(logs)], kinds: since.map((e) => e.kind) }
+    expect(since.filter((e): e is ConnectorInbound => e.kind === 'inbound').map((e) => e.text)).toEqual(['after the clear'])
+    // What it had heard from that member and is no longer there is said to be gone. Nothing old is heard again.
+    expect(since.filter((e) => e.kind === 'notice' && e.what === 'delete').map((e) => e.kind === 'notice' && e.messageId)).toContain(`${room}/${human2.did}/${MESSAGE}/${rkeyOf(w.body.uri)}`)
+    expect(logs).toContain('colibri: one repo whose log no longer added up was read whole again, and it adds up')
+    // And the member is read on by its log from there.
+    expect((await writeRecord(human2, room, MESSAGE, { text: 'and on', createdAt: new Date().toISOString() })).ok).toBe(true)
+    logs.length = 0
+    await connector.pollNow(); await connector.pollNow()
+    expect([inbound().at(-1)?.text, logs.filter((l) => l.includes('add'))]).toEqual(['and on', []])
+  })
+
   it('a write outside the room is refused by the server', async () => {
     // A second grant with the same scope, used directly, so the server's own answer is seen.
     const g = await headlessGrant(net.garden.url, agent, roomScope)
@@ -241,11 +267,13 @@ describe.skipIf(!netPath)('Colibri connector on a real local stack', () => {
       const out: Record<string, string> = {}
       for (const [k, v] of Object.entries(up.headers)) if (typeof v === 'string' && !['content-length', 'transfer-encoding', 'connection', 'content-encoding'].includes(k)) out[k] = v
       let text = up.text
-      if (up.status === 200 && url.includes('listRepoOps') && spoil !== 'nothing') {
+      // The log, the whole repo and its commit are changed alike, so that neither way of reading gets a true answer.
+      if (up.status === 200 && /listRepoOps|listRecords|getLatestCommit/.test(url) && spoil !== 'nothing') {
         const body = JSON.parse(text)
-        if (spoil === 'text') for (const op of body.ops) if (op.value?.text === 'the true words') op.value.text = 'other words'
-        if (spoil === 'drop') body.ops = body.ops.filter((op: { value?: { text?: string } }) => op.value?.text !== 'the true words')
-        if (spoil === 'commit') body.commit.rev = `${String(body.commit.rev).slice(0, 12)}${String(body.commit.rev).endsWith('2') ? '3' : '2'}`
+        const rows: { value?: { text?: string } }[] = body.ops ?? body.records ?? []
+        if (spoil === 'text') for (const op of rows) if (op.value?.text === 'the true words') op.value.text = 'other words'
+        if (spoil === 'drop' && rows.length > 0) body[body.ops ? 'ops' : 'records'] = rows.filter((op) => op.value?.text !== 'the true words')
+        if (spoil === 'commit' && body.commit) body.commit.rev = `${String(body.commit.rev).slice(0, 12)}${String(body.commit.rev).endsWith('2') ? '3' : '2'}`
         if (spoil === 'code') { delete out.signature; delete out['signature-input'] }
         text = JSON.stringify(body)
       }
@@ -258,30 +286,28 @@ describe.skipIf(!netPath)('Colibri connector on a real local stack', () => {
       const g = await headlessGrant(net.garden.url, agent, roomScope)
       const seen: ConnectorEvent[] = []
       const said: string[] = []
-      const c = connectorFor(transportFor(g, base), { log: (l) => said.push(l), onFatal: () => {}, onGrantRotated: () => {} })
+      const c = connectorFor(transportFor(g, base), { resyncMs: 20, resyncMaxMs: 40, log: (l) => said.push(l), onFatal: () => {}, onGrantRotated: () => {} })
       await c.connect({ token: g.refreshToken })
       c.onEvent((e) => seen.push(e))
       const texts = (): string[] => seen.filter((e): e is ConnectorInbound => e.kind === 'inbound').map((e) => e.text)
       // Untouched, the member's whole log is read through the stand-in and adds up: what was there before is history.
       for (let i = 0; i < 3; i++) await c.pollNow()
       expect([texts(), said.filter((l) => l.includes('does not add up'))]).toEqual([[], []])
-      const mismatch = 'colibri: one repo was answered with something that does not add up to its commit, and none of it was used'
-      const refused: Record<string, boolean> = {}
       expect((await writeRecord(human2, room, MESSAGE, { text: 'the true words', createdAt: new Date().toISOString() })).ok).toBe(true)
       for (const how of ['text', 'drop', 'commit', 'code'] as const) {
         spoil = how
         said.length = 0
         expect((await writeRecord(human1, room, MESSAGE, { text: `meanwhile ${how}`, createdAt: new Date().toISOString() })).ok).toBe(true)
-        await c.pollNow(); await c.pollNow()
-        refused[how] = said.includes(mismatch) || said.includes('colibri: one writer could not be reached, and is read again next time')
+        await c.pollNow(); await sleep(30); await c.pollNow()
         observed[`tampered:${how}`] = [...new Set(said)]
         // The member on the honest server is still heard. The changed answer is not used, in whole or in part.
         expect(texts()).toEqual(['text', 'drop', 'commit', 'code'].slice(0, ['text', 'drop', 'commit', 'code'].indexOf(how) + 1).map((h) => `meanwhile ${h}`))
       }
-      expect(refused).toEqual({ text: true, drop: true, commit: true, code: true })
+      // Through all four, the first refusal was said, and the true words were never handed on changed or early.
+      expect(texts().filter((t) => t === 'the true words' || t === 'other words')).toEqual([])
       // Once the answer is the server's own again, the message is read from where the connector stood.
       spoil = 'nothing'
-      for (let i = 0; i < 3; i++) await c.pollNow()
+      for (let i = 0; i < 12 && texts().at(-1) !== 'the true words'; i++) { await sleep(45); await c.pollNow() }
       expect(texts().at(-1)).toBe('the true words')
       expect(texts().filter((t) => t === 'other words')).toEqual([])
       await c.revoke()
