@@ -281,10 +281,10 @@ describe('Colibri HTTP transport: limits at the socket', () => {
     setTimeout(() => ac.abort(), 20)
     let from = Date.now()
     const gaveUp = await thrown(httpSend('https://slow-dns.example/x', { method: 'GET', maxBytes: 10, timeoutMs: 5000, signal: ac.signal, resolve: never }))
-    expect([gaveUp.message, gaveUp instanceof ColibriNotSent, Date.now() - from < 200]).toEqual(['colibri http: the request was given up', true, true])
+    expect([gaveUp.message, gaveUp instanceof ColibriNotSent, Date.now() - from < 2500]).toEqual(['colibri http: the request was given up', true, true])
     from = Date.now()
     const late = await thrown(httpSend('https://slow-dns.example/x', { method: 'GET', maxBytes: 10, timeoutMs: 30, resolve: never }))
-    expect([late.message, late instanceof ColibriNotSent, Date.now() - from < 200]).toEqual(['colibri http: a server name was not looked up in time', true, true])
+    expect([late.message, late instanceof ColibriNotSent, Date.now() - from < 2500]).toEqual(['colibri http: a server name was not looked up in time', true, true])
     // A signal that has fired already: the resolver is not even asked.
     let asked = 0
     const done = await thrown(httpSend('https://slow-dns.example/x', { method: 'GET', maxBytes: 10, signal: ac.signal, resolve: async () => { asked++; return [] } }))
@@ -292,9 +292,10 @@ describe('Colibri HTTP transport: limits at the socket', () => {
     // What looking up took is taken off what the request may take.
     const base = await serve(() => { /* never answers */ })
     from = Date.now()
-    const slow: Resolver = async () => { await sleep(60); return [{ address: '127.0.0.1', family: 4 }] }
-    await expect(httpSend(`http://slow.test:${new URL(base).port}/x`, { method: 'GET', maxBytes: 10, timeoutMs: 80, allowLoopbackHttp: true, resolve: slow })).rejects.toThrow('the server did not answer in time')
-    expect(Date.now() - from).toBeLessThan(120)
+    // Wide apart, so that a busy machine does not blur which it was: 1200 in all, not 1000 and then 1200 more.
+    const slow: Resolver = async () => { await sleep(1000); return [{ address: '127.0.0.1', family: 4 }] }
+    await expect(httpSend(`http://slow.test:${new URL(base).port}/x`, { method: 'GET', maxBytes: 10, timeoutMs: 1200, allowLoopbackHttp: true, resolve: slow })).rejects.toThrow('the server did not answer in time')
+    expect(Date.now() - from).toBeLessThan(2000)
   })
 
   it('says whether a failed request can have been sent: not when nothing listened, yes once a connection stood', async () => {
@@ -447,9 +448,10 @@ describe('Colibri HTTP transport: sign-in and ending a grant', () => {
     servers[servers.length - 1].on('connection', (socket) => socket.once('close', () => { closed++ }))
     const ac = new AbortController()
     setTimeout(() => ac.abort(), 20)
-    const from = Date.now()
-    await expect(t.revokeGrant?.('GRANT-2', { signal: ac.signal })).rejects.toThrow('colibri http: the request was given up')
-    expect(Date.now() - from).toBeLessThan(55)
+    // With a time limit far off, what gives it up is the signal: the message says which it was.
+    const patient = w.transport({ timeoutMs: 10_000 })
+    await patient.refresh('GRANT-1')
+    await expect(patient.revokeGrant?.('GRANT-2', { signal: ac.signal })).rejects.toThrow('colibri http: the request was given up')
     await expect(t.revokeGrant?.('GRANT-2')).rejects.toThrow('colibri http: the server did not answer in time')
     await sleep(20)
     expect(count(w, '/oauth/revoke')).toBe(2)

@@ -51,6 +51,8 @@ async function history(seed: number, steps: number): Promise<Run> {
   const rnd = seeded(seed)
   const bench: ColibriBench = colibriBench()
   const fake = bench.fake
+  // In one history in three the servers go on showing the bodies of records that were replaced.
+  fake.keepBodies = seed % 3 === 0
   const room = bench.room
   const home = { id: room, kind: 'channel' as const }
   const posts: Post[] = []
