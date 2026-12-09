@@ -378,6 +378,147 @@ describe('Colibri connector: what a record becomes', () => {
   })
 })
 
+describe('Colibri connector: members it cannot hear', () => {
+  const MEMBER = 'social.colibri.beta.member'
+  /** A member of the community that the room never lists as a writer: its records are not in a repo of its own. */
+  const hosted = (b: ColibriBench, name: string, roles: string[] = []): string => {
+    const did = b.fake.addAccount(name, 'elsewhere')
+    b.fake.setRoles(b.org, did, roles)
+    return did
+  }
+  const unheardLines = (b: Bench): string[] => b.logs.filter((l) => /cannot be read|can be read/.test(l) && /member/.test(l))
+
+  it('[unheard] with every member listed as a writer, status() counts none', async () => {
+    const b = await start()
+    await b.connector.pollNow()
+    expect(b.connector.status().unheard).toEqual({ count: 0, members: [] })
+    expect(unheardLines(b)).toEqual([])
+  })
+
+  it('[unheard] a member the room does not list as a writer is counted and named in status(), and its repo is never asked for', async () => {
+    const bench = colibriBench()
+    const pol = hosted(bench, 'pol')
+    const b = await start({ bench })
+    await b.connector.pollNow()
+    expect(b.connector.status().unheard).toEqual({ count: 1, members: [{ did: pol, why: 'not-listed' }] })
+    expect(reads(b).filter((c) => c.repo === pol)).toEqual([])
+    expect(inbound(b)).toEqual([])
+  })
+
+  it('[unheard] a member record that names no roles still makes a member', async () => {
+    const bench = colibriBench()
+    const pol = bench.fake.addAccount('pol', 'elsewhere')
+    bench.fake.put(bench.org, bench.fake.membersSpace(bench.org), MEMBER, { $type: MEMBER, subject: pol, joinedAt: '2026-01-01T00:00:00.000Z' }, 'mpol')
+    const b = await start({ bench })
+    await b.connector.pollNow()
+    expect(b.connector.status().unheard).toEqual({ count: 1, members: [{ did: pol, why: 'not-listed' }] })
+    // It gives nobody a role.
+    expect(await b.connector.facts({ principal: { id: pol, display: '', isBot: false, isSelf: false, roles: [] } })).toEqual({})
+  })
+
+  it('[unheard] the agent itself is not counted, and neither is a member once the room lists it', async () => {
+    const bench = colibriBench()
+    const late = hosted(bench, 'late')
+    bench.fake.setRoles(bench.org, bench.agent, [])
+    const b = await start({ bench })
+    await b.connector.pollNow()
+    expect(b.connector.status().unheard?.members).toEqual([{ did: late, why: 'not-listed' }])
+    b.fake.setMember(b.room, late)
+    b.fake.say(late, b.room, 'my first words here')
+    await b.connector.pollNow()
+    expect(b.connector.status().unheard).toEqual({ count: 0, members: [] })
+  })
+
+  it('[unheard] a member whose record the community deletes is no longer counted', async () => {
+    const bench = colibriBench()
+    const pol = hosted(bench, 'pol')
+    const b = await start({ bench })
+    await b.connector.pollNow()
+    expect(b.connector.status().unheard?.count).toBe(1)
+    b.fake.remove(b.org, b.fake.membersSpace(b.org), `m${pol.slice('did:plc:fake'.length)}`, MEMBER)
+    await b.connector.pollNow()
+    expect(b.connector.status().unheard).toEqual({ count: 0, members: [] })
+  })
+
+  it('[unheard] a listed writer with no key to vouch for its repo is named with that reason, is not heard, and is heard once it has one', async () => {
+    const b = await start()
+    b.fake.noKeyHosts.add(b.bob)
+    b.fake.say(b.bob, b.room, 'said with no key')
+    b.fake.say(b.alice, b.room, 'said with one')
+    await b.connector.pollNow()
+    await b.connector.pollNow()
+    expect(b.connector.status().unheard).toEqual({ count: 1, members: [{ did: b.bob, why: 'no-key' }] })
+    expect(inbound(b).map((e) => e.text)).toEqual(['said with one'])
+    b.fake.noKeyHosts.delete(b.bob)
+    for (let i = 0; i < 8 && inbound(b).length < 2; i++) await b.connector.pollNow()
+    await b.connector.pollNow()
+    expect(inbound(b).map((e) => e.text)).toEqual(['said with one', 'said with no key'])
+    expect(b.connector.status().unheard).toEqual({ count: 0, members: [] })
+  })
+
+  it('[unheard] a server that cannot be reached is not a missing key', async () => {
+    const b = await start()
+    b.fake.downHosts.add(b.bob)
+    b.fake.say(b.bob, b.room, 'said while down')
+    await b.connector.pollNow()
+    await b.connector.pollNow()
+    expect(b.connector.status().unheard).toEqual({ count: 0, members: [] })
+  })
+
+  it('[unheard] the log says so once when the set changes, with counts and no account, and not at every read', async () => {
+    const bench = colibriBench()
+    const pol = hosted(bench, 'pol')
+    const b = await start({ bench })
+    for (let i = 0; i < 4; i++) await b.connector.pollNow()
+    expect(unheardLines(b)).toEqual(['colibri: 1 member of the room cannot be read (1 not listed as a writer, 0 with no key to vouch for their repo): nothing they write is heard, and none of them can answer a request'])
+    const more = hosted(b, 'more')
+    for (let i = 0; i < 3; i++) await b.connector.pollNow()
+    expect(unheardLines(b)).toHaveLength(2)
+    expect(unheardLines(b)[1]).toMatch(/^colibri: 2 members of the room cannot be read \(2 not listed as writers, 0 with no key/)
+    for (const did of [pol, more]) { b.fake.setMember(b.room, did); b.fake.say(did, b.room, 'here now') }
+    for (let i = 0; i < 3; i++) await b.connector.pollNow()
+    expect(unheardLines(b).slice(2)).toEqual(['colibri: every member of the room can be read'])
+    expect(b.logs.join('\n')).not.toContain(pol)
+  })
+
+  it('[unheard] an approver who cannot be read cannot answer a request, and status() names them', async () => {
+    const bench = colibriBench()
+    const boss = hosted(bench, 'boss', [STAFF_ROLE])
+    const b = await start({ bench })
+    const sent = await b.connector.send(home(b), { text: 'may I?' })
+    // Written where the room does not list it: the connector never reads it.
+    b.fake.react(boss, b.room, { did: b.agent, rkey: sent.id.slice(sent.id.lastIndexOf('/') + 1) }, '✅')
+    b.fake.say(boss, b.room, { text: 'yes', replyTo: { did: b.agent, rkey: sent.id.slice(sent.id.lastIndexOf('/') + 1) } })
+    for (let i = 0; i < 5; i++) await b.connector.pollNow()
+    expect(b.events).toEqual([])
+    expect(b.connector.status().unheard).toEqual({ count: 1, members: [{ did: boss, why: 'not-listed' }] })
+    // The same answer from a listed member with the same role is one.
+    b.fake.react(b.root, b.room, { did: b.agent, rkey: sent.id.slice(sent.id.lastIndexOf('/') + 1) }, '✅')
+    for (let i = 0; i < 5 && reactions(b).length === 0; i++) await b.connector.pollNow()
+    expect(reactions(b).map((r) => [r.sender.id, r.messageId])).toEqual([[b.root, sent.id]])
+  })
+
+  it('[unheard] status() names fifty at most, in order, and counts them all', async () => {
+    const bench = colibriBench()
+    const all = Array.from({ length: 60 }, (_, i) => hosted(bench, `m${String(i).padStart(2, '0')}`))
+    const b = await start({ bench })
+    await b.connector.pollNow()
+    const u = b.connector.status().unheard
+    expect(u?.count).toBe(60)
+    expect(u?.members.map((m) => m.did)).toEqual([...all].sort().slice(0, 50))
+  })
+
+  it('[unheard] with no way to read the member records, status() says nothing about who is unheard', async () => {
+    const bench = colibriBench()
+    hosted(bench, 'pol')
+    const token = bench.fake.grant(bench.agent, `atproto space:social.colibri.beta.channel.text?authority=${bench.org}&skey=garden&collection=social.colibri.beta.message&collection=social.colibri.beta.reaction`)
+    const b = await start({ bench, token })
+    await b.connector.pollNow()
+    expect(b.connector.status().unheard).toBeUndefined()
+    expect(unheardLines(b)).toEqual([])
+  })
+})
+
 describe('Colibri connector: posting', () => {
   it('[outbound] posts text with the reply it answers and a mention facet for a listed writer it names', async () => {
     const b = await start({ maxOutboundMentions: 5 })

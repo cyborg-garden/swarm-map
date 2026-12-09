@@ -18,10 +18,13 @@
 //     that was replaced loses its body. A delete is an op with no hash.
 //   - A repo vouches for its records with a commit: a revision and a hash over
 //     everything it holds. Its log can be started over; the records stay.
+//   - A member of the community need not be a writer of a room: an account
+//     with a member record that the room never lists stands for a member whose
+//     records are held somewhere the connector does not read.
 import { randomBytes } from 'node:crypto'
 import { cidOf, cidOfBytes, SetHash } from '../connectors/colibri-verify.ts'
 import type { ColibriTransport, Grant, XrpcRequest, XrpcResponse } from '../connectors/colibri.ts'
-import { ColibriNotSent } from '../connectors/colibri.ts'
+import { ColibriNoKey, ColibriNotSent } from '../connectors/colibri.ts'
 import { MEMBER, MEMBERS_SPACE_TYPE, MENTION, MESSAGE, REACTION } from '../connectors/colibri.ts'
 
 export class RefusingFakeColibri extends Error {
@@ -125,6 +128,8 @@ export interface FakeColibri {
   downHosts: Set<string>
   /** Accounts whose server takes the call and never answers. */
   silentHosts: Set<string>
+  /** Accounts with no key to vouch for their repo: a checked read of such a repo is not sent, as a transport to real servers would not send it. */
+  noKeyHosts: Set<string>
   /** Answer `times` calls to `nsid` with this refusal instead of doing them, after letting `skip` calls through. */
   failNext(nsid: string, status: number, error: string, times?: number, skip?: number): void
   /** How many ops or writers one page holds when the caller names no limit. */
@@ -405,7 +410,7 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
 
   const issued: string[] = []
   const fake: FakeColibri = {
-    nonce, calls: [], grantedScopes: [], givenUp: [], forgotten: 0, down: new Set(), downHosts: new Set(), silentHosts: new Set(), pageSize: 100, keepBodies: false, issued, accessTokenSeconds: 300,
+    nonce, calls: [], grantedScopes: [], givenUp: [], forgotten: 0, down: new Set(), downHosts: new Set(), silentHosts: new Set(), noKeyHosts: new Set(), pageSize: 100, keepBodies: false, issued, accessTokenSeconds: 300,
     failNext(nsid, status, error, times = 1, skip = 0) { failing.set(nsid, { status, error, times, skip }) },
     sayMany(did, space, texts) {
       const rev = tid()
@@ -557,6 +562,7 @@ export function createFakeColibri(opts: { start?: number } = {}): FakeColibri {
           })
           if (fake.down.has(req.nsid) || fake.downHosts.has(req.host)) throw new Error('fake colibri: unreachable')
           if (fake.silentHosts.has(req.host)) return new Promise<XrpcResponse>(() => {})
+          if ((req.nsid === 'com.atproto.space.listRepoOps' || req.nsid === 'com.atproto.space.getLatestCommit') && fake.noKeyHosts.has(String(p.repo))) throw new ColibriNoKey('fake colibri: an account with no key to vouch for its repo')
           const fail = failing.get(req.nsid)
           if (fail && fail.skip-- <= 0) {
             if (--fail.times <= 0) failing.delete(req.nsid)
