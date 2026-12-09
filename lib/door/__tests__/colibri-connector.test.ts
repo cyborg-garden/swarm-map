@@ -391,7 +391,7 @@ describe('Colibri connector: members it cannot hear', () => {
   it('[unheard] with every member listed as a writer, status() counts none', async () => {
     const b = await start()
     await b.connector.pollNow()
-    expect(b.connector.status().unheard).toEqual({ count: 0, members: [] })
+    expect(b.connector.status().unheard).toEqual({ count: 0, mayAnswer: 0, members: [] })
     expect(unheardLines(b)).toEqual([])
   })
 
@@ -400,7 +400,7 @@ describe('Colibri connector: members it cannot hear', () => {
     const pol = hosted(bench, 'pol')
     const b = await start({ bench })
     await b.connector.pollNow()
-    expect(b.connector.status().unheard).toEqual({ count: 1, members: [{ did: pol, why: 'not-listed' }] })
+    expect(b.connector.status().unheard).toEqual({ count: 1, mayAnswer: 0, members: [{ did: pol, why: 'not-listed' }] })
     expect(reads(b).filter((c) => c.repo === pol)).toEqual([])
     expect(inbound(b)).toEqual([])
   })
@@ -411,7 +411,7 @@ describe('Colibri connector: members it cannot hear', () => {
     bench.fake.put(bench.org, bench.fake.membersSpace(bench.org), MEMBER, { $type: MEMBER, subject: pol, joinedAt: '2026-01-01T00:00:00.000Z' }, 'mpol')
     const b = await start({ bench })
     await b.connector.pollNow()
-    expect(b.connector.status().unheard).toEqual({ count: 1, members: [{ did: pol, why: 'not-listed' }] })
+    expect(b.connector.status().unheard).toEqual({ count: 1, mayAnswer: 0, members: [{ did: pol, why: 'not-listed' }] })
     // It gives nobody a role.
     expect(await b.connector.facts({ principal: { id: pol, display: '', isBot: false, isSelf: false, roles: [] } })).toEqual({})
   })
@@ -426,7 +426,7 @@ describe('Colibri connector: members it cannot hear', () => {
     b.fake.setMember(b.room, late)
     b.fake.say(late, b.room, 'my first words here')
     await b.connector.pollNow()
-    expect(b.connector.status().unheard).toEqual({ count: 0, members: [] })
+    expect(b.connector.status().unheard).toEqual({ count: 0, mayAnswer: 0, members: [] })
   })
 
   it('[unheard] a member whose record the community deletes is no longer counted', async () => {
@@ -437,7 +437,7 @@ describe('Colibri connector: members it cannot hear', () => {
     expect(b.connector.status().unheard?.count).toBe(1)
     b.fake.remove(b.org, b.fake.membersSpace(b.org), `m${pol.slice('did:plc:fake'.length)}`, MEMBER)
     await b.connector.pollNow()
-    expect(b.connector.status().unheard).toEqual({ count: 0, members: [] })
+    expect(b.connector.status().unheard).toEqual({ count: 0, mayAnswer: 0, members: [] })
   })
 
   it('[unheard] a listed writer with no key to vouch for its repo is named with that reason, is not heard, and is heard once it has one', async () => {
@@ -447,13 +447,13 @@ describe('Colibri connector: members it cannot hear', () => {
     b.fake.say(b.alice, b.room, 'said with one')
     await b.connector.pollNow()
     await b.connector.pollNow()
-    expect(b.connector.status().unheard).toEqual({ count: 1, members: [{ did: b.bob, why: 'no-key' }] })
+    expect(b.connector.status().unheard).toEqual({ count: 1, mayAnswer: 0, members: [{ did: b.bob, why: 'no-key' }] })
     expect(inbound(b).map((e) => e.text)).toEqual(['said with one'])
     b.fake.noKeyHosts.delete(b.bob)
     for (let i = 0; i < 8 && inbound(b).length < 2; i++) await b.connector.pollNow()
     await b.connector.pollNow()
     expect(inbound(b).map((e) => e.text)).toEqual(['said with one', 'said with no key'])
-    expect(b.connector.status().unheard).toEqual({ count: 0, members: [] })
+    expect(b.connector.status().unheard).toEqual({ count: 0, mayAnswer: 0, members: [] })
   })
 
   it('[unheard] a server that cannot be reached is not a missing key', async () => {
@@ -462,7 +462,7 @@ describe('Colibri connector: members it cannot hear', () => {
     b.fake.say(b.bob, b.room, 'said while down')
     await b.connector.pollNow()
     await b.connector.pollNow()
-    expect(b.connector.status().unheard).toEqual({ count: 0, members: [] })
+    expect(b.connector.status().unheard).toEqual({ count: 0, mayAnswer: 0, members: [] })
   })
 
   it('[unheard] the log says so once when the set changes, with counts and no account, and not at every read', async () => {
@@ -470,15 +470,48 @@ describe('Colibri connector: members it cannot hear', () => {
     const pol = hosted(bench, 'pol')
     const b = await start({ bench })
     for (let i = 0; i < 4; i++) await b.connector.pollNow()
-    expect(unheardLines(b)).toEqual(['colibri: 1 member of the room cannot be read (1 not listed as a writer, 0 with no key to vouch for their repo): nothing they write is heard, and none of them can answer a request'])
+    expect(unheardLines(b)).toEqual(['colibri: 1 member of the room cannot be read (1 not listed as a writer, 0 with no key to vouch for their repo; 0 of them may answer a request by the door\'s rules): nothing they write is heard, and no answer of theirs counts'])
+    b.fake.advance(300_000)
     const more = hosted(b, 'more')
     for (let i = 0; i < 3; i++) await b.connector.pollNow()
     expect(unheardLines(b)).toHaveLength(2)
     expect(unheardLines(b)[1]).toMatch(/^colibri: 2 members of the room cannot be read \(2 not listed as writers, 0 with no key/)
+    b.fake.advance(300_000)
     for (const did of [pol, more]) { b.fake.setMember(b.room, did); b.fake.say(did, b.room, 'here now') }
     for (let i = 0; i < 3; i++) await b.connector.pollNow()
     expect(unheardLines(b).slice(2)).toEqual(['colibri: every member of the room can be read'])
     expect(b.logs.join('\n')).not.toContain(pol)
+  })
+
+  it('[unheard] a set that changes at every read is logged once in five minutes, then with the latest counts, and not at all when it is back where it was said', async () => {
+    const bench = colibriBench()
+    hosted(bench, 'pol')
+    const b = await start({ bench })
+    await b.connector.pollNow()
+    expect(unheardLines(b)).toHaveLength(1)
+    // Members come and go at every read.
+    const key = (did: string): string => `m${did.slice('did:plc:fake'.length)}`
+    for (let i = 0; i < 6; i++) {
+      const did = hosted(b, `flip${i}`)
+      await b.connector.pollNow()
+      if (i % 2 === 0) b.fake.remove(b.org, b.fake.membersSpace(b.org), key(did), MEMBER)
+      b.fake.advance(1000)
+    }
+    expect(unheardLines(b)).toHaveLength(1)
+    b.fake.advance(300_000)
+    await b.connector.pollNow()
+    await b.connector.pollNow()
+    expect(unheardLines(b)).toHaveLength(2)
+    // pol, and the three that were not taken out again.
+    expect(unheardLines(b)[1]).toMatch(/^colibri: 4 members of the room cannot be read/)
+    // Changed and changed back inside the next five minutes: what was said still holds, and nothing is said.
+    const brief = hosted(b, 'brief')
+    await b.connector.pollNow()
+    b.fake.remove(b.org, b.fake.membersSpace(b.org), key(brief), MEMBER)
+    await b.connector.pollNow()
+    b.fake.advance(300_000)
+    await b.connector.pollNow()
+    expect(unheardLines(b)).toHaveLength(2)
   })
 
   it('[unheard] an approver who cannot be read cannot answer a request, and status() names them', async () => {
@@ -491,7 +524,7 @@ describe('Colibri connector: members it cannot hear', () => {
     b.fake.say(boss, b.room, { text: 'yes', replyTo: { did: b.agent, rkey: sent.id.slice(sent.id.lastIndexOf('/') + 1) } })
     for (let i = 0; i < 5; i++) await b.connector.pollNow()
     expect(b.events).toEqual([])
-    expect(b.connector.status().unheard).toEqual({ count: 1, members: [{ did: boss, why: 'not-listed' }] })
+    expect(b.connector.status().unheard).toEqual({ count: 1, mayAnswer: 1, members: [{ did: boss, why: 'not-listed' }] })
     // The same answer from a listed member with the same role is one.
     b.fake.react(b.root, b.room, { did: b.agent, rkey: sent.id.slice(sent.id.lastIndexOf('/') + 1) }, '✅')
     for (let i = 0; i < 5 && reactions(b).length === 0; i++) await b.connector.pollNow()
@@ -506,6 +539,131 @@ describe('Colibri connector: members it cannot hear', () => {
     const u = b.connector.status().unheard
     expect(u?.count).toBe(60)
     expect(u?.members.map((m) => m.did)).toEqual([...all].sort().slice(0, 50))
+  })
+
+  it('[unheard] with more member records than are held while they are read, the count is a floor, and status() and the log say so', async () => {
+    const bench = colibriBench()
+    const all = Array.from({ length: 12 }, (_, i) => hosted(bench, `m${String(i).padStart(2, '0')}`))
+    // Four records a page, one page a read, five held: the oldest of what waits is left out.
+    const b = await start({ bench, pageSize: 4, maxPagesPerWriter: 1, maxHeldOps: 5 })
+    for (let i = 0; i < 12 && b.connector.status().unheard === undefined; i++) await b.connector.pollNow()
+    const u = b.connector.status().unheard
+    expect(u?.partial).toBe(true)
+    expect(u?.count).toBeGreaterThan(0)
+    expect(u?.count).toBeLessThan(all.length)
+    expect(unheardLines(b)).toEqual([expect.stringMatching(new RegExp(`^colibri: at least ${u?.count} members of the room cannot be read`))])
+    // The same community read with room for all of it is counted exactly, and is not marked.
+    const whole = await start({ bench: (() => { const again = colibriBench(); for (let i = 0; i < 12; i++) hosted(again, `m${String(i).padStart(2, '0')}`); return again })() })
+    await whole.connector.pollNow()
+    expect(whole.connector.status().unheard).toMatchObject({ count: 12 })
+    expect(whole.connector.status().unheard?.partial).toBeUndefined()
+    expect(unheardLines(whole)[0]).toMatch(/^colibri: 12 members/)
+  })
+
+  it('[unheard] roles of members past what is held are not known either', async () => {
+    const bench = colibriBench()
+    // The first record written is the oldest, and the first to be left out.
+    const first = hosted(bench, 'first', [STAFF_ROLE])
+    for (let i = 0; i < 12; i++) hosted(bench, `m${String(i).padStart(2, '0')}`)
+    const b = await start({ bench, pageSize: 4, maxPagesPerWriter: 1, maxHeldOps: 5 })
+    for (let i = 0; i < 12 && b.connector.status().unheard === undefined; i++) await b.connector.pollNow()
+    expect(b.connector.status().unheard?.partial).toBe(true)
+    expect(await b.connector.facts({ principal: { id: first, display: '', isBot: false, isSelf: false, roles: [] } })).toEqual({})
+  })
+
+  it('[unheard] once the member records are read whole, the count is exact again, and a member with no roles who is gone from them is gone from it', async () => {
+    const bench = colibriBench()
+    const all = Array.from({ length: 12 }, (_, i) => hosted(bench, `m${String(i).padStart(2, '0')}`))
+    const members = bench.fake.membersSpace(bench.org)
+    const bare = bench.fake.addAccount('bare', 'elsewhere')
+    bench.fake.put(bench.org, members, MEMBER, { $type: MEMBER, subject: bare, joinedAt: '2026-01-01T00:00:00.000Z' }, 'mbare')
+    const b = await start({ bench, pageSize: 4, maxPagesPerWriter: 1, maxHeldOps: 5, resyncMs: 0 })
+    for (let i = 0; i < 12 && b.connector.status().unheard === undefined; i++) await b.connector.pollNow()
+    expect(b.connector.status().unheard?.partial).toBe(true)
+    expect(b.connector.status().unheard?.members.map((m) => m.did)).toContain(bare)
+    // The community takes the bare member out, and its server starts the log over: nothing in it says so.
+    b.fake.remove(b.org, members, 'mbare', MEMBER)
+    b.fake.clearLog(b.org, members)
+    for (let i = 0; i < 30 && (b.connector.status().unheard?.partial || b.connector.status().resync !== undefined); i++) await b.connector.pollNow()
+    const u = b.connector.status().unheard
+    expect(u?.partial).toBeUndefined()
+    expect(u?.count).toBe(all.length)
+    expect(u?.members.map((m) => m.did)).toEqual([...all].sort())
+  })
+
+  it('[unheard] members the door lets answer are named first and counted apart, also past the first fifty', async () => {
+    const bench = colibriBench()
+    for (let i = 0; i < 55; i++) hosted(bench, `m${String(i).padStart(2, '0')}`, ['r-everyone'])
+    const boss = hosted(bench, 'zz-boss', ['r-everyone', STAFF_ROLE])
+    const named = hosted(bench, 'zz-named')
+    const b = await start({ bench, answerers: [{ kind: 'role', id: STAFF_ROLE }, { kind: 'user', id: named }] })
+    await b.connector.pollNow()
+    const u = b.connector.status().unheard
+    expect(u).toMatchObject({ count: 57, mayAnswer: 2 })
+    expect(u?.members).toHaveLength(50)
+    expect(u?.members.slice(0, 3).map((m) => m.did)).toEqual([boss, named, 'did:plc:fakem00'])
+    expect(unheardLines(b)[0]).toContain('; 2 of them may answer a request by the door\'s rules)')
+  })
+
+  it('[unheard] told nothing of who may answer, the connector takes any role to do', async () => {
+    const bench = colibriBench()
+    hosted(bench, 'aa-plain')
+    const role = hosted(bench, 'zz-role', ['r-any'])
+    const b = await start({ bench })
+    await b.connector.pollNow()
+    expect(b.connector.status().unheard).toMatchObject({ count: 2, mayAnswer: 1, members: [{ did: role }, { did: 'did:plc:fakeaa-plain' }] })
+  })
+
+  it('[unheard] a writer with no key that the room no longer lists is no longer counted', async () => {
+    const b = await start()
+    b.fake.noKeyHosts.add(b.bob)
+    b.fake.say(b.bob, b.room, 'said with no key')
+    await b.connector.pollNow()
+    expect(b.connector.status().unheard).toMatchObject({ count: 1, members: [{ did: b.bob, why: 'no-key' }] })
+    b.fake.removeMember(b.room, b.bob)
+    await b.connector.pollNow()
+    expect(b.connector.status().unheard).toEqual({ count: 0, mayAnswer: 0, members: [] })
+  })
+
+  it('[unheard] what a read of the room learns about a key shows in status() after that read', async () => {
+    const b = await start()
+    b.fake.noKeyHosts.add(b.bob)
+    b.fake.say(b.bob, b.room, 'said with no key')
+    await b.connector.pollNow()
+    expect(b.connector.status().unheard?.members).toEqual([{ did: b.bob, why: 'no-key' }])
+  })
+
+  it('[unheard] member records that could not be read for as long as roles last are marked stale, until they are read again', async () => {
+    const bench = colibriBench()
+    const pol = hosted(bench, 'pol')
+    const b = await start({ bench })
+    await b.connector.pollNow()
+    expect(b.connector.status().unheard?.stale).toBeUndefined()
+    b.fake.down.add('com.atproto.space.listRepoOps')
+    b.fake.advance(60_000)
+    await b.connector.pollNow()
+    // Not yet as long as roles last: twice the renewal interval.
+    expect(b.connector.status().unheard?.stale).toBeUndefined()
+    b.fake.advance(61_000)
+    await b.connector.pollNow()
+    expect(b.connector.status().unheard).toEqual({ count: 1, mayAnswer: 0, members: [{ did: pol, why: 'not-listed' }], stale: true })
+    b.fake.down.delete('com.atproto.space.listRepoOps')
+    await b.connector.pollNow()
+    expect(b.connector.status().unheard).toEqual({ count: 1, mayAnswer: 0, members: [{ did: pol, why: 'not-listed' }] })
+  })
+
+  it('[unheard] when the community closes its member records to the agent, status() stops saying who is unheard', async () => {
+    const bench = colibriBench()
+    hosted(bench, 'pol')
+    const b = await start({ bench })
+    await b.connector.pollNow()
+    expect(b.connector.status().unheard?.count).toBe(1)
+    b.fake.removeMember(b.fake.membersSpace(b.org), b.agent)
+    b.fake.advance(61_000)
+    await b.connector.pollNow()
+    await b.connector.pollNow()
+    expect(b.connector.status().unheard).toBeUndefined()
+    expect(b.fatal).toEqual([])
   })
 
   it('[unheard] with no way to read the member records, status() says nothing about who is unheard', async () => {

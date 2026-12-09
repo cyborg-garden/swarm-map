@@ -19,7 +19,8 @@
 //   - A member the room does not list as a writer, or one whose account has no
 //     key to vouch for its repo, is not read and so not heard: a member whose
 //     records the community's server holds is one. status() counts and names
-//     them, and the log says when that set changes.
+//     them, as far as the member records it holds go, and the log says when
+//     that set changes.
 //   - Which accounts are bots is the door's own list. What an account says of
 //     itself can add to that list and never takes from it.
 //   - A reaction is passed on only while the message it is on still has the
@@ -177,6 +178,14 @@ export interface ColibriOptions {
   roles?: boolean
   /** Roles last read longer ago than this are not used: nobody holds one. Default twice `renewMs`. */
   rolesMaxStaleMs?: number
+  /**
+   * Who the door's rules let answer a request, as its policy names them: accounts, and role keys.
+   * It decides nothing here. It puts such members first where `status().unheard` names who cannot
+   * be read, and counts them. Not given, a member holding any role is taken to be one.
+   */
+  answerers?: { kind: 'user' | 'role'; id: string }[]
+  /** How long after the log said who cannot be read it says so again, when that changed. Default five minutes. */
+  unheardLogMs?: number
   cursor?: ColibriCursorStore
   /** Called with the grant to keep, each time the session is refreshed. It is a secret: store it, never log it. */
   onGrantRotated?: (refreshToken: string) => void
@@ -242,15 +251,20 @@ export interface ColibriStatus {
   /** Writers whose repo is being read whole because its log stopped adding up: how many pages are read, how often it failed, how often it started again because the repo changed, and why last. Absent when there are none. */
   resync?: { writer: string; pages: number; tries: number; restarts: number; why?: string }[]
   /**
-   * Accounts in the room whose records the connector cannot read, as of the last read of the room:
-   * members of the community the room does not list as writers (`not-listed`), and listed writers
-   * whose account has no key to vouch for its repo (`no-key`). `count` is all of them; `members`
-   * names the first fifty, in order of account. Nothing such an account writes is heard, so it can
-   * answer no request. A member whose records sit in a repo of its own leaves the list with its
-   * first record in the room; one whose records the community's server holds for it never does.
-   * Absent until the community's member records have been read to their end.
+   * Accounts in the room whose records the connector cannot read, by the member records and the
+   * writer list as last read: members of the community the room does not list as writers
+   * (`not-listed`), and listed writers whose account has no key to vouch for its repo (`no-key`).
+   * Nothing such an account writes is heard, so no answer of its counts. A member whose records sit
+   * in a repo of its own leaves the list with its first record in the room; one whose records the
+   * community's server holds for it never does. `members` names fifty at most: first those the door
+   * lets answer a request (`answerers`), then by account. `mayAnswer` counts those among all of them.
+   * `partial` says `count` is a floor: more member records were waiting than are held while they
+   * are read (`maxHeldOps`, `maxHeldBytes`), the oldest were left out, and members named only in
+   * those are not counted. `stale` says the member records could not be read for longer than roles
+   * last (`rolesMaxStaleMs`), so this is the set as it was then. Absent until the member records
+   * have been read to their end, and while they may not be read.
    */
-  unheard?: { count: number; members: { did: string; why: 'not-listed' | 'no-key' }[] }
+  unheard?: { count: number; mayAnswer: number; members: { did: string; why: 'not-listed' | 'no-key' }[]; partial?: true; stale?: true }
 }
 
 export interface ColibriConnector extends SurfaceConnector {
@@ -444,7 +458,7 @@ const RESTARTS_LOUD = 5
 /** The shape of the cursor. One saved in any other shape is not read. */
 const CURSOR_VERSION = 2
 const MAX_PENDING = 200
-/** How many accounts that cannot be read `status()` names. It counts them all. */
+/** How many accounts that cannot be read `status()` names. It counts all it knows of. */
 const UNHEARD_SHOWN = 50
 
 /** A time in microseconds as a revision: text that sorts in time order, as servers write them. */
@@ -513,6 +527,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   const resyncMs = opts.resyncMs ?? 5000
   const resyncMaxMs = opts.resyncMaxMs ?? 600_000
   const revokeWaitMs = opts.revokeWaitMs ?? 3000
+  const unheardLogMs = opts.unheardLogMs ?? 300_000
   const listeners: ((e: ConnectorEvent) => void)[] = []
 
   // What is delivered once stays delivered once: this outlives close() and a new connect().
@@ -568,10 +583,12 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   const memberDids = new Map<string, string>()
   /** Listed writers whose last read was not sent, because their account has no key to vouch for its repo. */
   const noKey = new Set<string>()
-  /** Accounts in the room that cannot be read, and why: see `ColibriStatus.unheard`. Undefined while the member records are not read. */
-  let unheard: Map<string, 'not-listed' | 'no-key'> | undefined
-  /** The set as it was last said in the log. */
-  let unheardSaid = ''
+  /** Whether member records were left out for want of room: of what the member set now rests on, and of a whole read still under way. */
+  let membersCut = false
+  let membersCutNext = false
+  /** A digest of who could not be read when the log last said so, and when that was. No account is kept for it. */
+  let unheardSaid: string | undefined
+  let unheardSaidAt: number | undefined
   /** When the member records were last read to their end. */
   let rolesReadAt: number | undefined
   let rolesWarned = false
@@ -873,7 +890,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
         if (err instanceof Refused) {
           // A plain no: this account may not read roles, so it knows of none.
           if (roles.size > 0) log('colibri: roles cannot be read, so nobody is taken to hold one')
-          roles.clear(); memberOf.clear(); memberDids.clear(); unheard = undefined; hashes.delete(MEMBERS_KEY); partial.delete(MEMBERS_KEY); rolesReadAt = undefined
+          roles.clear(); memberOf.clear(); hashes.delete(MEMBERS_KEY); partial.delete(MEMBERS_KEY); rolesReadAt = undefined
         }
       }
     })()
@@ -1209,11 +1226,19 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
     const mine = { ops, bytes: 0 }
     for (const o of ops) mine.bytes += sizeOf(o)
     let over = 0
-    const shed = (h: { ops: Op[]; bytes: number }): void => { h.bytes -= sizeOf(h.ops.shift() as Op); over++ }
+    // Member records left out are members not known of: that is kept, for `status().unheard` to say.
+    const ofMembers = new Map<object, 'now' | 'next'>()
+    const shed = (h: { ops: Op[]; bytes: number }): void => {
+      h.bytes -= sizeOf(h.ops.shift() as Op); over++
+      const cut = ofMembers.get(h)
+      if (cut === 'now') membersCut = true
+      else if (cut === 'next') membersCutNext = true
+    }
+    if (key === MEMBERS_KEY) ofMembers.set(mine, 'now')
     while (mine.ops.length > maxHeld || mine.bytes > maxHeldBytes) shed(mine)
     const holders: { ops: Op[]; bytes: number }[] = [mine]
-    for (const [k, p] of partial) if (k !== key) holders.push({ ops: p.held, bytes: p.bytes ?? 0 })
-    for (const [k, w] of wholes) if (k !== key) holders.push(w)
+    for (const [k, p] of partial) if (k !== key) { const h = { ops: p.held, bytes: p.bytes ?? 0 }; holders.push(h); if (k === MEMBERS_KEY) ofMembers.set(h, 'now') }
+    for (const [k, w] of wholes) if (k !== key) { holders.push(w); if (k === MEMBERS_KEY) ofMembers.set(w, 'next') }
     const total = (): number => holders.reduce((n, h) => n + h.bytes, 0)
     while (total() > maxHeldBytesTotal) {
       const most = holders.reduce((a, b) => (b.bytes > a.bytes ? b : a))
@@ -1288,6 +1313,8 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
     // Roles change only by member records read to the end of the log and checked against its commit.
     const ops = keep(MEMBERS_KEY, got, undefined)
     if (!ops) return
+    // A whole read holds every member record there is, less what was left out of it for want of room.
+    if (got.whole) { membersCut = membersCutNext; membersCutNext = false }
     for (const op of ops) {
       if (op.collection !== MEMBER) continue
       const v = op.value as Raw | null
@@ -1306,26 +1333,50 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
     rolesReadAt = now()
   }
 
+  /** Whether the door's rules let this account answer a request: by name, or by a role it holds. With no `answerers` given, any role does. */
+  function mayAnswer(did: string): boolean {
+    const held = roles.get(did) ?? []
+    if (!opts.answerers) return held.length > 0
+    return opts.answerers.some((a) => (a.kind === 'user' ? a.id === did : held.includes(a.id)))
+  }
+
   /**
-   * Work out which accounts in the room cannot be read, and say so in the log when that set is not
-   * the one last said. A member of the community that the room does not list as a writer has no repo
-   * the connector may ask for: it has written nothing here yet, or its records are held for it by the
-   * community's server and not in a repo of its own. A listed writer with no key to vouch for its
-   * repo is never sent a read. Neither is heard, so neither can answer a request. The agent's own
-   * account is left out: `listed` speaks for it. Nothing is read for this, and nothing else changes.
+   * Which accounts in the room cannot be read, worked out from what is already held: the member
+   * records and the writer list as last read. A member of the community that the room does not list
+   * as a writer has no repo the connector may ask for: it has written nothing here yet, or its
+   * records are held for it by the community's server and not in a repo of its own. A listed writer
+   * with no key to vouch for its repo is never sent a read. Neither is heard, so no answer of
+   * theirs counts. Those the door lets answer come first, then by account. The agent's own account
+   * is left out: `listed` speaks for it. Undefined while the member records are not read.
    */
-  function lookUnheard(writers: ReadonlyMap<string, string>): void {
-    if (rolesReadAt === undefined) { unheard = undefined; return }
-    const next = new Map<string, 'not-listed' | 'no-key'>()
-    for (const did of [...new Set(memberDids.values())].sort()) if (did !== self && !writers.has(did)) next.set(did, 'not-listed')
-    for (const did of [...noKey].sort()) if (did !== self && writers.has(did)) next.set(did, 'no-key')
-    unheard = next
-    const sum = [...next].map(([did, why]) => `${did} ${why}`).sort().join('\n')
+  function unheardNow(): { did: string; why: 'not-listed' | 'no-key'; answers: boolean }[] | undefined {
+    if (rolesReadAt === undefined) return undefined
+    const why = new Map<string, 'not-listed' | 'no-key'>()
+    for (const did of memberDids.values()) if (did !== self && !listed.has(did)) why.set(did, 'not-listed')
+    for (const did of noKey) if (did !== self) why.set(did, 'no-key')
+    return [...why].map(([did, w]) => ({ did, why: w, answers: mayAnswer(did) }))
+      .sort((a, b) => (a.answers !== b.answers ? (a.answers ? -1 : 1) : a.did < b.did ? -1 : a.did > b.did ? 1 : 0))
+  }
+
+  /**
+   * Say in the log who cannot be read, when that is not what was last said, and at most once in
+   * `unheardLogMs`: a set that changes with every read is said with its latest counts when that
+   * time is up. What was said is kept as a digest. Nothing is read for this.
+   */
+  function sayUnheard(): void {
+    const all = unheardNow()
+    if (!all) return
+    const sum = createHash('sha256').update(JSON.stringify([membersCut, all.map((m) => [m.did, m.why, m.answers])])).digest('hex')
+    // The first look that finds everyone readable has nothing to say.
+    if (unheardSaid === undefined && all.length === 0 && !membersCut) { unheardSaid = sum; return }
     if (sum === unheardSaid) return
+    if (unheardSaidAt !== undefined && now() - unheardSaidAt < unheardLogMs) return
     unheardSaid = sum
-    if (next.size === 0) { log('colibri: every member of the room can be read'); return }
-    const unlisted = [...next.values()].filter((why) => why === 'not-listed').length
-    log(`colibri: ${next.size} member${next.size === 1 ? '' : 's'} of the room cannot be read (${unlisted} not listed as ${unlisted === 1 ? 'a writer' : 'writers'}, ${next.size - unlisted} with no key to vouch for their repo): nothing they write is heard, and none of them can answer a request`)
+    unheardSaidAt = now()
+    const floor = membersCut ? 'at least ' : ''
+    if (all.length === 0) { log(membersCut ? 'colibri: every member of the room that is known of can be read; more member records were waiting than are held, so there may be others' : 'colibri: every member of the room can be read'); return }
+    const unlisted = all.filter((m) => m.why === 'not-listed').length
+    log(`colibri: ${floor}${all.length} member${all.length === 1 ? '' : 's'} of the room cannot be read (${unlisted} not listed as ${unlisted === 1 ? 'a writer' : 'writers'}, ${all.length - unlisted} with no key to vouch for their repo; ${all.filter((m) => m.answers).length} of them may answer a request by the door's rules): nothing they write is heard, and no answer of theirs counts`)
   }
 
   /**
@@ -1492,8 +1543,9 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       listed = new Set(writers.keys())
       seenAt = lookedAt
       await readMembers(my)
+      // Nothing is kept about the key of an account the room no longer lists.
       for (const repo of [...noKey]) if (!writers.has(repo)) noKey.delete(repo)
-      lookUnheard(writers)
+      sayUnheard()
       // With nobody listening there is nobody to hand a message to. Nothing is read, and no place moves.
       if (listeners.length === 0) return
 
@@ -1584,8 +1636,6 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       }
       for (const [repo, e] of inflight) if (e.my === my) slow.add(repo)
       if (my !== gen) return
-      // What this read of the room learned about keys is said now, and not a read later.
-      lookUnheard(writers)
 
       // From here to the end nothing waits: what is decided is handed on and marked as read in one go.
       const reads = new Map<string, RepoRead>()
@@ -1682,6 +1732,18 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       if (err instanceof Refused) { fatal(err.message); return }
       log('colibri: the room could not be read, and is read again next time')
     }
+  }
+
+  /** `status().unheard`, worked out when asked for. */
+  function unheardStatus(): Pick<ColibriStatus, 'unheard'> {
+    const all = unheardNow()
+    if (!all) return {}
+    return { unheard: {
+      count: all.length, mayAnswer: all.filter((m) => m.answers).length,
+      members: all.slice(0, UNHEARD_SHOWN).map(({ did, why }) => ({ did, why })),
+      ...(membersCut ? { partial: true as const } : {}),
+      ...(now() - (rolesReadAt ?? now()) > rolesMaxStaleMs ? { stale: true as const } : {}),
+    } }
   }
 
   const pollNow = (): Promise<void> => {
@@ -1896,7 +1958,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       return id !== undefined && held ? { rolesOf: { [id]: held } } : {}
     },
     pollNow,
-    status: () => ({ ...state, dropped: { ...dropped }, listed: listedSelf, resyncNotices, ...(unheard ? { unheard: { count: unheard.size, members: [...unheard].slice(0, UNHEARD_SHOWN).map(([did, why]) => ({ did, why })) } } : {}), ...(resync.size > 0 ? { resync: [...resync].map(([key, r]) => ({ writer: key === MEMBERS_KEY ? authority : key, pages: wholes.get(key)?.pages ?? 0, tries: r.tries, restarts: r.restarts ?? 0, ...(r.why ? { why: r.why } : {}) })) } : {}), holding: refreshToken !== undefined || session !== undefined || credential !== undefined || membersCredential !== undefined }),
+    status: () => ({ ...state, dropped: { ...dropped }, listed: listedSelf, resyncNotices, ...unheardStatus(), ...(resync.size > 0 ? { resync: [...resync].map(([key, r]) => ({ writer: key === MEMBERS_KEY ? authority : key, pages: wholes.get(key)?.pages ?? 0, tries: r.tries, restarts: r.restarts ?? 0, ...(r.why ? { why: r.why } : {}) })) } : {}), holding: refreshToken !== undefined || session !== undefined || credential !== undefined || membersCredential !== undefined }),
     async close() {
       drop()
       if (state.state !== 'stopped' && state.state !== 'revoked') state = { state: 'closed' }
