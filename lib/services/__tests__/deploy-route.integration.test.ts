@@ -26,6 +26,7 @@ const h = vi.hoisted(() => ({
   dockerStart: vi.fn(),
   healthCheck: vi.fn(() => false),
   hostInfo: vi.fn<() => Record<string, string> | null>(() => null),
+  invalidateReads: vi.fn(),
 }))
 
 vi.mock('child_process', () => ({
@@ -51,7 +52,7 @@ vi.mock('@/lib/services/usecase-templates', () => ({
 
 vi.mock('@/lib/services', () => ({
   services: {
-    docker: { isAvailable: () => true, pullImage: () => ({ ok: true }), healthCheck: h.healthCheck, start: h.dockerStart, hostInfo: h.hostInfo, invalidateReads: () => {} },
+    docker: { isAvailable: () => true, pullImage: () => ({ ok: true }), healthCheck: h.healthCheck, start: h.dockerStart, hostInfo: h.hostInfo, invalidateReads: h.invalidateReads },
     config: { getSettings: () => ({ ...h.settings, dataDir: h.tmpData }) },
     keys: { getDecryptedValue: h.getDecryptedValue, list: h.list, update: h.update, setAssignment: h.setAssignment, add: h.add },
     harness: { createOverlay: h.createOverlay, list: () => [], nameTaken: h.nameTaken },
@@ -87,6 +88,7 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
     h.healthCheck.mockReturnValue(false)
     h.hostInfo.mockReset()
     h.hostInfo.mockReturnValue(null)
+    h.invalidateReads.mockReset()
     tmpl.get.mockReset()
     tmpl.install.mockReset()
     tmpl.install.mockResolvedValue([])
@@ -130,6 +132,67 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
     expect(buildArgs[2]).toBe(path.join(h.tmpData, 'compose', 'lb', 'docker-compose.yml'))
     const buildOpts = calls[buildIdx][2] as { timeout?: number }
     expect(buildOpts?.timeout ?? 0).toBeGreaterThanOrEqual(600000)
+  })
+
+  // The route runs `docker compose up -d` itself, not through DockerService,
+  // so it is the route that drops DockerService's read snapshot.
+  describe('docker read snapshot', () => {
+    const isUp = (args: unknown) => Array.isArray(args) && args.includes('up')
+
+    afterEach(async () => {
+      const { execFileSync } = await import('child_process')
+      vi.mocked(execFileSync).mockReset()
+      vi.mocked(execFileSync).mockImplementation(() => Buffer.from(''))
+    })
+
+    it('is dropped after the container starts and before the first read that follows', async () => {
+      const { execFileSync } = await import('child_process')
+      const order: string[] = []
+      vi.mocked(execFileSync).mockImplementation(((_cmd: string, args?: string[]) => {
+        if (isUp(args)) order.push('up')
+        return Buffer.from('')
+      }) as never)
+      h.invalidateReads.mockImplementation(() => { order.push('invalidate') })
+      h.healthCheck.mockImplementation(() => { order.push('healthCheck'); return false })
+      h.createOverlay.mockImplementation(async () => { order.push('createOverlay'); return { id: 'h_matilde' } })
+
+      const res = await deploy({ name: 'snap-ok', provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })
+      expect((await res.json()).ok).toBe(true)
+
+      const up = order.indexOf('up')
+      expect(up).toBeGreaterThanOrEqual(0)
+      expect(order[up + 1]).toBe('invalidate')
+      expect(order.indexOf('healthCheck')).toBeGreaterThan(up + 1)
+      expect(order.indexOf('createOverlay')).toBeGreaterThan(up + 1)
+    })
+
+    it('is dropped when the container fails to start', async () => {
+      const { execFileSync } = await import('child_process')
+      vi.mocked(execFileSync).mockImplementation(((_cmd: string, args?: string[]) => {
+        if (isUp(args)) throw new Error('no such image')
+        return Buffer.from('')
+      }) as never)
+
+      const res = await deploy({ name: 'snap-fail', provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })
+      expect(res.status).toBe(500)
+      expect((await res.json()).error).toMatch(/Failed to start container/)
+      expect(h.invalidateReads).toHaveBeenCalled()
+    })
+
+    it('is dropped when a local build fails', async () => {
+      const { execFileSync } = await import('child_process')
+      h.hermesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-src-'))
+      fs.writeFileSync(path.join(h.hermesDir, 'Dockerfile'), 'FROM alpine\n')
+      h.settings = { useLocalBuild: true, hermesDir: h.hermesDir }
+      vi.mocked(execFileSync).mockImplementation(((_cmd: string, args?: string[]) => {
+        if (Array.isArray(args) && args.includes('build')) throw new Error('build failed')
+        return Buffer.from('')
+      }) as never)
+
+      const res = await deploy({ name: 'snap-build', provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })
+      expect(res.status).toBe(500)
+      expect(h.invalidateReads).toHaveBeenCalled()
+    })
   })
 
   it('writes the API port on loopback by default and on settings.apiBindHost when set', async () => {

@@ -62,16 +62,22 @@ export class DockerService {
   // invalidateReads() on entry and again on the way out, thrown or not, and
   // each detached restart step calls it when it exits. Code that runs a
   // state-changing `docker` command itself must call invalidateReads() too.
-  // A change made by another process is seen at most READ_SNAPSHOT_TTL_MS
-  // late.
+  //
+  // A change made by another process is seen late by at most
+  // READ_SNAPSHOT_TTL_MS plus the time the read itself took: an answer is
+  // stamped when its read returns. Each read has its own stamp, so one
+  // discovery can pair a new answer with one up to a TTL older. An answer
+  // stamped later than the current clock reading (the system clock was set
+  // back) is not reused.
   //
   // Held per instance, so two DockerService objects never share an answer.
   private readSnapshot = new Map<string, { ts: number; data: unknown }>()
 
   private snapshotRead<T>(key: string, read: () => T): T {
     const hit = this.readSnapshot.get(key)
-    if (hit && Date.now() - hit.ts < READ_SNAPSHOT_TTL_MS) {
-      return structuredClone(hit.data) as T
+    if (hit) {
+      const age = Date.now() - hit.ts
+      if (age >= 0 && age < READ_SNAPSHOT_TTL_MS) return structuredClone(hit.data) as T
     }
     const data = read()
     this.readSnapshot.set(key, { ts: Date.now(), data })

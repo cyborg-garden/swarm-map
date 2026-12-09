@@ -63,7 +63,7 @@ Never hardcode agent ports. The deploy service queries Docker directly (`docker 
 
 ### Docker Read Snapshot
 
-`DockerService` shares each discovery read (`isAvailable`, `listComposeProjects`, `inspectContainers`, `listContainers`) for `READ_SNAPSHOT_TTL_MS` (2 seconds), so the many `list()` and `get()` calls of one request spawn one discovery. Only Docker state is shared: `harnesses.json`, persona, models and cost are read on every call. Every `DockerService` method that changes container state drops the snapshot, and so does each detached restart step when it exits. Code that runs a state-changing `docker` command without going through `DockerService` calls `services.docker.invalidateReads()` afterwards, on success and on failure.
+`DockerService` shares each discovery read (`isAvailable`, `listComposeProjects`, `inspectContainers`, `listContainers`) for `READ_SNAPSHOT_TTL_MS` (2 seconds), so the many `list()` and `get()` calls of one request spawn one discovery. Only Docker state is shared: `harnesses.json`, persona, models and cost are read on every call. Every `DockerService` method that changes container state drops the snapshot, and so does each detached restart step when it exits. Code that runs a state-changing `docker` command without going through `DockerService` calls `services.docker.invalidateReads()` afterwards, on success and on failure. A change made by another process shows late by at most the TTL plus the time the read took. A failed read is shared for the TTL like any other answer.
 
 ### Shared VPN
 

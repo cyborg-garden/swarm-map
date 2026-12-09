@@ -238,6 +238,19 @@ describe('DockerService read snapshot', () => {
       expect(service.get('h_gamma')?.status).toBe('stopped')
     })
 
+    it('an answer stamped later than the clock now reads is not reused', () => {
+      expect(service.get('h_gamma')?.status).toBe('running')
+      containerState = 'exited'
+      // The system clock is set back an hour.
+      vi.setSystemTime(new Date(Date.now() - 3_600_000))
+      expect(service.get('h_gamma')?.status).toBe('stopped')
+      expect(discoveryReads()).toEqual(TWO_DISCOVERIES)
+
+      // The new answer carries the new clock's stamp and is shared as usual.
+      service.get('h_gamma')
+      expect(discoveryReads()).toEqual(TWO_DISCOVERIES)
+    })
+
     it('a failed read is shared for the TTL too, then retried', () => {
       mockExecFileSync.mockImplementation((cmd: string, args: string[] = []) => {
         calls.push([cmd, ...args].join(' '))
