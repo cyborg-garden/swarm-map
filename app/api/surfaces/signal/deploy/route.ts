@@ -4,6 +4,7 @@ import fs from 'fs'
 import path from 'path'
 import os from 'os'
 import { getSignalDaemonUrl } from '@/lib/env-helpers'
+import { services } from '@/lib/services'
 
 // The signal-cli daemon is defined ONCE, in infra/signal-cli/docker-compose.yml
 // (build -> native signal-cli daemon image, correct JSON-RPC healthcheck, scoped
@@ -82,7 +83,12 @@ export async function POST() {
 
     // Start (build the native image on first deploy; cached thereafter)
     const fileArgs = composeFileArgs(infraDir, swarmDir, composePath)
-    execFileSync('docker', ['compose', ...fileArgs, 'up', '-d', '--build'], { timeout: 180000, cwd: swarmDir })
+    try {
+      execFileSync('docker', ['compose', ...fileArgs, 'up', '-d', '--build'], { timeout: 180000, cwd: swarmDir })
+    } finally {
+      // Containers changed outside DockerService: drop its read snapshot.
+      services.docker.invalidateReads()
+    }
 
     // Poll for health via JSON-RPC (up to 90 seconds — accounts take time to load)
     const signalUrl = getSignalDaemonUrl()
