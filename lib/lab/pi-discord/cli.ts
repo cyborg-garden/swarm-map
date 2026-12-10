@@ -14,7 +14,7 @@
 //   node lib/lab/pi-discord/cli.ts status   --config <file>
 //   node lib/lab/pi-discord/cli.ts receipts --config <file> [--last 20]
 //   node lib/lab/pi-discord/cli.ts consent  --config <file> [--paste] [--replace]   Colibri: get the sign-in grant
-//   node lib/lab/pi-discord/cli.ts revoke   --config <file>                         Colibri: end it
+//   node lib/lab/pi-discord/cli.ts revoke   --config <file> [--local]               Colibri: end it
 //
 // The config holds ids and limits (config.example.json). The bot token and
 // the model key are read from two files, named by SMLAB_DISCORD_TOKEN_FILE
@@ -214,7 +214,7 @@ async function consent(): Promise<void> {
 }
 
 async function revoke(): Promise<void> {
-  try { await revokeCommand(grantCommand('revoke')) } catch (err) { fail(`revoke: ${(err as Error).message}`) }
+  try { await revokeCommand({ ...grantCommand('revoke'), local: rest.includes('--local') }) } catch (err) { fail(`revoke: ${(err as Error).message}`) }
 }
 
 switch (command) {
@@ -231,5 +231,5 @@ switch (command) {
   case 'receipts': receipts(); break
   case 'consent': await consent(); process.exit(0); break
   case 'revoke': await revoke(); process.exit(0); break
-  default: fail('usage: cli.ts build [--harness <name>] | dry-run|start|stop|status|receipts --config <file> [--state <folder>] | consent [--paste] [--replace]|revoke --config <file>', 2)
+  default: fail('usage: cli.ts build [--harness <name>] | dry-run|start|stop|status|receipts --config <file> [--state <folder>] | consent [--paste] [--replace] | revoke [--local] --config <file>', 2)
 }

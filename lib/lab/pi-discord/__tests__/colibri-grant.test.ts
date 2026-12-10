@@ -6,7 +6,7 @@
 // 127.0.0.1, on ports the system picks, and stops. Every file is in a folder
 // made for the test and removed after.
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -151,9 +151,10 @@ describe('the Colibri grant store', () => {
     openGrantStore({ env, repoRoot: REPO }).close()
   })
 
-  it('takes over a lock left by a process that is gone, or one that names no process', () => {
+  it('takes over a lock left by a process that is gone', () => {
     stored()
-    for (const leftBehind of [`${deadPid()}\n`, '', 'not a pid\n', `${process.pid}\n`]) {
+    // A process that has ended, and an earlier process that had this one's number.
+    for (const leftBehind of [`${deadPid()}\n`, `${deadPid()}`, `${process.pid}\n`]) {
       writeFileSync(lockFile(), leftBehind, { mode: 0o600 })
       const store = openGrantStore({ env, repoRoot: REPO })
       expect(readFileSync(lockFile(), 'utf8')).toBe(`${process.pid}\n`)
@@ -163,11 +164,131 @@ describe('the Colibri grant store', () => {
     }
   })
 
+  it('takes a lock that is empty or names no process to be held, and says how to clear it by hand', () => {
+    stored()
+    // An empty lock is what a holder between making its lock and writing its pid would look like.
+    for (const unreadable of ['', '\n', 'not a pid\n', '0\n', '-1\n', '12 34\n', `${deadPid()} and more\n`]) {
+      writeFileSync(lockFile(), unreadable, { mode: 0o600 })
+      expect(() => openGrantStore({ env, repoRoot: REPO })).toThrow(`the lock beside the Colibri grant does not name a process, so it cannot be told whether one is using the grant. If no agent is running, remove ${lockFile()} and run this again`)
+      expect(readFileSync(lockFile(), 'utf8')).toBe(unreadable)
+    }
+    // A link where the lock should be is not followed, and is not taken over.
+    rmSync(lockFile())
+    writeFileSync(path.join(dir, 'elsewhere'), `${deadPid()}\n`)
+    symlinkSync(path.join(dir, 'elsewhere'), lockFile())
+    expect(() => openGrantStore({ env, repoRoot: REPO })).toThrow('the lock beside the Colibri grant does not name a process')
+    expect(readdirSync(dir).filter((name) => name.endsWith('.tmp'))).toEqual([])
+  })
+
+  it('makes its lock whole: there is no moment at which the lock is there without a pid in it', () => {
+    stored()
+    // The lock is made by linking a finished file to its name. Every look at it while it is being made sees the pid or nothing.
+    const script = `
+      import fs from 'node:fs'
+      import { syncBuiltinESMExports } from 'node:module'
+      const seen = []
+      const look = () => { try { seen.push(fs.readFileSync(process.env.LOCK_FILE, 'utf8')) } catch { seen.push(null) } }
+      for (const name of ['openSync', 'writeSync', 'fsyncSync', 'closeSync', 'linkSync', 'unlinkSync']) {
+        const real = fs[name]
+        fs[name] = (...args) => { look(); const r = real(...args); look(); return r }
+      }
+      syncBuiltinESMExports()
+      const { lockGrant } = await import(process.env.STORE_MODULE)
+      lockGrant(process.env.${GRANT_FILE_ENV})
+      console.log(JSON.stringify([...new Set(seen)]))
+    `
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      encoding: 'utf8', timeout: 30_000,
+      env: { PATH: process.env.PATH ?? '', NODE_NO_WARNINGS: '1', ...env, LOCK_FILE: lockFile(), STORE_MODULE: path.resolve(import.meta.dirname, '..', 'colibri.ts') } as unknown as NodeJS.ProcessEnv,
+    })
+    expect(child.stderr).toBe('')
+    expect(JSON.parse(child.stdout)).toEqual([null, `${child.pid}\n`])
+  })
+
+  it('looks at its lock again once it has it: a lock that another process took in that moment is not used', () => {
+    stored()
+    writeFileSync(lockFile(), `${deadPid()}\n`, { mode: 0o600 })
+    // Another process puts its own pid in the lock the moment this one has cleared the stale lock and made its own.
+    const script = `
+      import fs from 'node:fs'
+      import { syncBuiltinESMExports } from 'node:module'
+      const real = fs.linkSync
+      fs.linkSync = (from, to) => { real(from, to); if (String(to) === process.env.LOCK_FILE) fs.writeFileSync(to, process.ppid + '\\n') }
+      syncBuiltinESMExports()
+      const { openGrantStore } = await import(process.env.STORE_MODULE)
+      try { openGrantStore({ env: process.env, repoRoot: process.env.REPO_DIR }); console.log('opened') } catch (err) { console.log(err.message) }
+    `
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      encoding: 'utf8', timeout: 30_000,
+      env: { PATH: process.env.PATH ?? '', NODE_NO_WARNINGS: '1', ...env, LOCK_FILE: lockFile(), STORE_MODULE: path.resolve(import.meta.dirname, '..', 'colibri.ts'), REPO_DIR: REPO } as unknown as NodeJS.ProcessEnv,
+    })
+    expect([child.stderr, child.stdout.trim()]).toEqual(['', 'the lock beside the Colibri grant is no longer this process\'s: another process has taken the grant. This one does not use it'])
+    // The other process's lock is left as it is.
+    expect(readFileSync(lockFile(), 'utf8')).toBe(`${process.pid}\n`)
+  })
+
+  it('does not hand the grant out to be used once its lock is another process\'s', () => {
+    stored()
+    const store = openGrantStore({ env, repoRoot: REPO })
+    expect(store.read()).toBe(OLD)
+    writeFileSync(lockFile(), `${process.ppid}\n`)
+    expect(() => store.read()).toThrow('the lock beside the Colibri grant is no longer this process\'s: another process has taken the grant. This one does not use it')
+    rmSync(lockFile())
+    expect(() => store.read()).toThrow('the lock beside the Colibri grant is no longer this process\'s')
+    // Letting go leaves the other process's lock alone.
+    writeFileSync(lockFile(), `${process.ppid}\n`)
+    store.close()
+    expect(readFileSync(lockFile(), 'utf8')).toBe(`${process.ppid}\n`)
+  })
+
+  it('leaves a stale lock to the one process that is clearing it', () => {
+    stored()
+    const stale = `${deadPid()}\n`
+    writeFileSync(lockFile(), stale, { mode: 0o600 })
+    writeFileSync(`${lockFile()}.takeover`, `${process.ppid}\n`, { mode: 0o600 })
+    expect(() => openGrantStore({ env, repoRoot: REPO })).toThrow(`another process is clearing a lock left beside the Colibri grant. Run this again; if it says the same and no agent is running, remove ${lockFile()}.takeover`)
+    expect([readFileSync(lockFile(), 'utf8'), readFileSync(`${lockFile()}.takeover`, 'utf8')]).toEqual([stale, `${process.ppid}\n`])
+  })
+
+  it('writes through no link left at a name it might use', () => {
+    stored()
+    const victim = path.join(dir, 'victim')
+    writeFileSync(victim, 'untouched')
+    // The names an earlier way of writing would have used: the pid makes them guessable.
+    symlinkSync(victim, `${lockFile()}.${process.pid}.tmp`)
+    symlinkSync(victim, `${cursorFile(dir)}.${process.pid}.tmp`)
+    writeFileSync(lockFile(), `${deadPid()}\n`, { mode: 0o600 })
+    const store = openGrantStore({ env, repoRoot: REPO })
+    store.rotate(NEW)
+    store.close()
+    createCursorStore(dir).save({ space: FAKE_ROOM, revs: {}, known: [], reactions: [] })
+    expect(readFileSync(victim, 'utf8')).toBe('untouched')
+    expect(statSync(cursorFile(dir)).isFile()).toBe(true)
+  })
+
+  it('will not keep a secret in a folder that others can write to', async () => {
+    stored()
+    for (const mode of [0o770, 0o707, 0o777, 0o720]) {
+      chmodSync(dir, mode)
+      const message = `${GRANT_FILE_ENV} points into a folder others can write to. Keep the file in a folder of your own. Run: chmod 700 on the folder`
+      expect(() => openGrantStore({ env, repoRoot: REPO })).toThrow(message)
+      for (const run of [() => consentCommand({ colibri: { space: FAKE_ROOM, did: FAKE_AGENT }, env, repoRoot: REPO, say: () => {}, replace: true }), () => revokeCommand({ colibri: { space: FAKE_ROOM, did: FAKE_AGENT }, env, repoRoot: REPO, say: () => {} }), () => revokeCommand({ colibri: { space: FAKE_ROOM, did: FAKE_AGENT }, env, repoRoot: REPO, say: () => {}, local: true })]) {
+        expect((await thrown(run())).message).toBe(message)
+      }
+    }
+    chmodSync(dir, 0o700)
+    expect(readdirSync(dir).sort()).toEqual(['dpop.jwk', 'grant'])
+    // A folder others can only read is fine.
+    chmodSync(dir, 0o755)
+    openGrantStore({ env, repoRoot: REPO }).close()
+    chmodSync(dir, 0o700)
+  })
+
   it('lets go only of a lock that is its own', () => {
     stored()
-    const release = lockGrant(env[GRANT_FILE_ENV])
+    const lock = lockGrant(env[GRANT_FILE_ENV])
     writeFileSync(lockFile(), `${process.ppid}\n`)
-    release()
+    lock.release()
     expect(readFileSync(lockFile(), 'utf8')).toBe(`${process.ppid}\n`)
   })
 
@@ -298,17 +419,17 @@ describe('the consent and revoke commands', () => {
     }
   })
 
-  it('consent writes nothing when the answer is to another request, from another server, or never comes', async () => {
-    for (const [over, message] of [
-      [{ state: 'someone-elses-state' }, 'colibri consent: the answer is not to this request (its state does not match). Its code was not used'],
-      [{ iss: 'https://other.example.com' }, 'colibri consent: the answer does not come from the sign-in server of this account (its issuer does not match). Its code was not used'],
-    ] as [Record<string, string>, string][]) {
-      const w = await world()
-      expect((await thrown(consentCommand(command(w, [], over)))).message).toBe(message)
-      expect([w.issued, w.count('/oauth/token')]).toEqual([[], 0])
-      noFiles()
-    }
+  it('consent writes nothing when the answer is from another server, to another request, or never comes', async () => {
     const w = await world()
+    expect((await thrown(consentCommand(command(w, [], { iss: 'https://other.example.com' })))).message).toBe('colibri consent: the answer does not come from the sign-in server of this account (its issuer does not match). Its code was not used')
+    expect([w.issued, w.count('/oauth/token')]).toEqual([[], 0])
+    noFiles()
+    // An answer to another request, pasted in.
+    let back = ''
+    const pasted = await thrown(consentCommand({ ...command(w), say: (line) => { if (line.trim().startsWith(`${w.base}/oauth/authorize`)) back = w.approve(line.trim(), { state: 'someone-elses-state' }) }, paste: async () => back }))
+    expect(pasted.message).toBe('colibri consent: the answer is not to this request (its state does not match). Its code was not used')
+    expect([w.issued, w.count('/oauth/token')]).toEqual([[], 0])
+    noFiles()
     const err = await thrown(consentCommand({ ...command(w), say: () => {}, net: { allowLoopbackHttp: true, waitMs: 40 } }))
     expect(err.message).toBe('colibri consent: no answer came back in time. Nothing was issued')
     noFiles()
@@ -421,6 +542,69 @@ describe('the consent and revoke commands', () => {
     expect(readFileSync(env[GRANT_FILE_ENV], 'utf8')).toBe(grant)
     expect(existsSync(lockFile())).toBe(false)
     for (const err of [refused, down]) expect(err.message).not.toContain(grant.trim())
+  })
+})
+
+describe('the commands, when what is stored cannot be used', () => {
+  async function world(): Promise<ConsentServer> { const w = await startConsentServer(); worlds.push(w); return w }
+  const command = (w: ConsentServer, said: string[] = []) => ({
+    colibri: { space: FAKE_ROOM, did: FAKE_AGENT, plcUrl: w.base }, env, repoRoot: REPO, net: { allowLoopbackHttp: true, waitMs: 2000 },
+    say: (line: string): void => {
+      said.push(line)
+      if (line.trim().startsWith(`${w.base}/oauth/authorize`)) void browse(w.approve(line.trim())).catch(() => {})
+    },
+  })
+  const NO_KEY = `the stored grant cannot be ended at the server from here: ${DPOP_FILE_ENV} points at a file that does not hold a P-256 key, and a request to end a grant is made with that key. End it from the account's own settings (remove this app's access), then run revoke --local to remove the local files`
+
+  it('consent stores no grant that is not one secret on one line, and ends it', async () => {
+    for (const odd of ['GRANT FAKE WITH SPACES', 'GRANT-FAKE\nSECOND-LINE', 'short']) {
+      const w = await world()
+      w.tokenAnswer = { refresh_token: odd }
+      const err = await thrown(consentCommand(command(w)))
+      expect(err.message).toBe('the grant could not be stored (the grant is not one secret on one line). It has been ended at the server')
+      expect(w.revoked).toEqual([odd])
+      expect(readdirSync(dir)).toEqual([])
+    }
+  })
+
+  it('revoke with a key file that cannot be read says the server was not asked, leaves the files, and names revoke --local', async () => {
+    const w = await world()
+    await consentCommand(command(w))
+    const grant = readFileSync(env[GRANT_FILE_ENV], 'utf8')
+    put(DPOP_FILE_ENV, 'not-a-key-at-all\n')
+    expect((await thrown(revokeCommand(command(w)))).message).toBe(`${NO_KEY}. The grant file is left in place`)
+    rmSync(env[DPOP_FILE_ENV])
+    expect((await thrown(revokeCommand(command(w)))).message).toBe(`${NO_KEY.replace('does not hold a P-256 key', 'is not there')}. The grant file is left in place`)
+    expect([readFileSync(env[GRANT_FILE_ENV], 'utf8'), w.revoked, existsSync(lockFile())]).toEqual([grant, [], false])
+  })
+
+  it('consent --replace with a key file that cannot be read changes nothing, and names revoke --local', async () => {
+    const w = await world()
+    await consentCommand(command(w))
+    const grant = readFileSync(env[GRANT_FILE_ENV], 'utf8')
+    put(DPOP_FILE_ENV, 'not-a-key-at-all\n')
+    expect((await thrown(consentCommand({ ...command(w), replace: true }))).message).toBe(`${NO_KEY}. Nothing was changed`)
+    expect([readFileSync(env[GRANT_FILE_ENV], 'utf8'), readFileSync(env[DPOP_FILE_ENV], 'utf8'), w.revoked, w.count('/oauth/par')]).toEqual([grant, 'not-a-key-at-all\n', [], 1])
+  })
+
+  it('revoke --local removes the grant file and the key file, asks the server nothing, and says the grant was not ended', async () => {
+    const w = await world()
+    await consentCommand(command(w))
+    put(DPOP_FILE_ENV, 'not-a-key-at-all\n')
+    const seen = w.seen.length
+    const said: string[] = []
+    await revokeCommand({ ...command(w, said), local: true })
+    expect(readdirSync(dir)).toEqual([])
+    expect([w.seen.length, w.revoked]).toEqual([seen, []])
+    expect(said).toEqual(['Removed from this machine: the grant file and the key file. The grant was NOT ended at the server: if it was not ended before, end it from the account\'s own settings (remove this app\'s access).'])
+    // With the files gone a new consent goes through, and there is nothing more to remove.
+    expect((await thrown(revokeCommand({ ...command(w), local: true }))).message).toBe('neither the grant file nor the key file is there. Nothing was removed')
+    await consentCommand(command(w))
+    expect(readFileSync(env[GRANT_FILE_ENV], 'utf8')).toBe(`${w.issued[1]}\n`)
+    // It is refused, like the rest, while another process holds the grant.
+    writeFileSync(lockFile(), `${process.ppid}\n`, { mode: 0o600 })
+    expect((await thrown(revokeCommand({ ...command(w), local: true }))).message).toMatch(/^the Colibri grant is in use by another process/)
+    expect(readdirSync(dir).sort()).toEqual(['dpop.jwk', 'grant', 'grant.lock'])
   })
 })
 

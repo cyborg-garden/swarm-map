@@ -7,20 +7,25 @@
 //     the new one in one step (a temp file beside it, then a rename), so a
 //     crash leaves the old grant or the new one and never part of either. One
 //     process at a time holds the store: a lock file beside the grant names
-//     its pid, and a second process is refused.
+//     its pid, and a second process is refused. The lock is looked at again
+//     each time the grant is read to be used.
 //   - The key is written once, when consent is given, and never again.
 // One file that is no secret, in the run's state folder: the connector's
 // cursor, so that nothing is delivered twice across a restart.
 //
+// The folder that holds the two secret files must be this user's own and
+// writable by nobody else. Every file made here is made new, under a name
+// nobody can guess, and no link is followed to make it.
+//
 // No grant or key is put in a log line or an error.
-import { closeSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
+import { randomBytes, type JsonWebKey } from 'node:crypto'
+import { closeSync, constants, fsyncSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs'
 import path from 'node:path'
-import type { JsonWebKey } from 'node:crypto'
 import { consentClientId, endGrant, obtainConsent, type ConsentOptions } from '../../door/connectors/colibri-consent.ts'
 import type { ColibriCursor, ColibriCursorStore } from '../../door/connectors/colibri.ts'
 import { writeFileAtomic } from '../../services/atomic-file.ts'
 import type { ColibriLabConfig } from './config.ts'
-import { readSecretFile, secretFileProblem, secretFileWriteProblem } from './secrets.ts'
+import { readSecretFile, secretFileProblem, secretFileWriteProblem, secretFolderProblem } from './secrets.ts'
 
 /** The file that holds the grant. It is rewritten at every sign-in. */
 export const GRANT_FILE_ENV = 'SMLAB_COLIBRI_GRANT_FILE'
@@ -30,6 +35,24 @@ export const DPOP_FILE_ENV = 'SMLAB_COLIBRI_DPOP_FILE'
 type Env = Record<string, string | undefined>
 const oneLine = (secret: string): boolean => secret.length >= 8 && !/\s/.test(secret)
 
+// ---- Files made new ----
+
+/** Make a file that is not there yet, and follow no link to do it. Throws if anything is at that name. */
+function writeNew(file: string, text: string): void {
+  const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
+  try { writeSync(fd, text); fsyncSync(fd) } finally { closeSync(fd) }
+}
+/** A name beside `file` that nobody can guess, for a file that is moved into place once it is whole. */
+const beside = (file: string): string => `${file}.${randomBytes(8).toString('hex')}.tmp`
+/** What a file holds, following no link. Undefined when nothing is there; empty when it cannot be read. */
+function readNoFollow(file: string): string | undefined {
+  let fd: number
+  try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW) } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : ''
+  }
+  try { return readFileSync(fd, 'utf8') } catch { return '' } finally { closeSync(fd) }
+}
+
 // ---- The lock ----
 
 const heldHere = new Set<string>()
@@ -38,50 +61,85 @@ function pidAlive(pid: number): boolean {
 }
 
 /**
- * Take the lock beside the grant file, or throw with a plain reason. The lock is a file made with
- * O_EXCL that holds this process's pid. One left by a process that is gone is taken over.
- * Returns what lets go of it.
+ * Make the lock file with its text already in it, in one step: the text goes to a file of its own
+ * and that file is linked to the lock's name, so the lock is never there and empty. False when a
+ * lock is already there.
  */
-export function lockGrant(file: string): () => void {
+function place(lock: string, text: string): boolean {
+  const tmp = beside(lock)
+  writeNew(tmp, text)
+  try { linkSync(tmp, lock); return true } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false
+    throw err
+  } finally { unlinkSync(tmp) }
+}
+
+/**
+ * Look at a lock that is there. Returns when it was left by a process that is gone, or when it is
+ * gone itself. Throws when a live process holds it, and when it does not say who holds it: a lock
+ * that cannot be read is taken to be held.
+ */
+function mustBeStale(lock: string): void {
+  const text = readNoFollow(lock)
+  if (text === undefined) return
+  if (!/^[1-9]\d{0,9}\n?$/.test(text)) {
+    throw new Error(`the lock beside the Colibri grant does not name a process, so it cannot be told whether one is using the grant. If no agent is running, remove ${lock} and run this again`)
+  }
+  const holder = Number(text)
+  // This process's own pid on a lock it does not hold was left by an earlier process of the same number.
+  if (holder !== process.pid && pidAlive(holder)) {
+    throw new Error(`the Colibri grant is in use by another process (pid ${holder}). A grant is good for one sign-in, so two processes cannot share it. Stop that one first; if it is not an agent, remove ${lock}`)
+  }
+}
+
+export interface GrantLock {
+  /** Throws unless the lock is still this process's. Called before the grant is spent. */
+  confirm(): void
+  release(): void
+}
+
+/**
+ * Take the lock beside the grant file, or throw with a plain reason. The lock is a file that holds
+ * this process's pid, made in one step and only where none is. One left by a process that is gone
+ * is cleared by one process at a time, under a second lock of the same kind, after a second look.
+ */
+export function lockGrant(file: string): GrantLock {
   const lock = `${file}.lock`
   const mine = `${process.pid}\n`
   if (heldHere.has(lock)) throw new Error('the Colibri grant is already in use by this process')
-  const make = (): boolean => {
-    let fd: number
-    try { fd = openSync(lock, 'wx', 0o600) } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false
-      throw err
-    }
-    try { writeSync(fd, mine) } finally { closeSync(fd) }
-    return true
+  if (!place(lock, mine)) {
+    mustBeStale(lock)
+    const clearing = `${lock}.takeover`
+    if (!place(clearing, mine)) throw new Error(`another process is clearing a lock left beside the Colibri grant. Run this again; if it says the same and no agent is running, remove ${clearing}`)
+    try {
+      // Looked at once more, with the right to clear it in hand: whoever took it meanwhile keeps it.
+      mustBeStale(lock)
+      rmSync(lock, { force: true })
+      if (!place(lock, mine)) throw new Error('the Colibri grant was taken by another process that started at the same moment')
+    } finally { try { rmSync(clearing, { force: true }) } catch { /* said by name to whoever runs this next */ } }
   }
-  if (!make()) {
-    let holder = NaN
-    try { holder = Number(readFileSync(lock, 'utf8').trim()) } catch { /* gone, or not readable: treated as left behind */ }
-    if (Number.isInteger(holder) && holder > 0 && holder !== process.pid && pidAlive(holder)) {
-      throw new Error(`the Colibri grant is in use by another process (pid ${holder}). A grant is good for one sign-in, so two processes cannot share it. Stop that one first; if it is not an agent, remove ${lock}`)
-    }
-    // Left by a process that is gone. Put this one's in its place in one step, then make sure no
-    // other process that saw the same stale lock did the same a moment later.
-    const tmp = `${lock}.${process.pid}.tmp`
-    writeFileSync(tmp, mine, { mode: 0o600 })
-    renameSync(tmp, lock)
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
-    let now = ''
-    try { now = readFileSync(lock, 'utf8') } catch { /* taken away */ }
-    if (now !== mine) throw new Error('the Colibri grant was taken by another process that started at the same moment')
+  const confirm = (): void => {
+    if (readNoFollow(lock) !== mine) throw new Error(`the lock beside the Colibri grant is no longer this process's: another process has taken the grant. This one does not use it`)
   }
+  confirm()
   heldHere.add(lock)
-  return () => {
-    heldHere.delete(lock)
-    try { if (readFileSync(lock, 'utf8') === mine) unlinkSync(lock) } catch { /* already gone */ }
+  return {
+    confirm,
+    release() {
+      heldHere.delete(lock)
+      try { if (readNoFollow(lock) === mine) rmSync(lock, { force: true }) } catch { /* left behind: the next start sees a lock whose process is gone */ }
+    },
   }
 }
 
 // ---- The grant ----
 
 export interface GrantStore {
-  /** The grant in the file now. Throws, without the value, if the file cannot be used. */
+  /**
+   * The grant in the file now, read to be used. Throws, without the value, if the file cannot be
+   * used, or if the lock is no longer this process's: a grant is not spent by a process that may
+   * not be the only one.
+   */
   read(): string
   /** Put a new grant in place of the old one, in one step. The key file is not touched. */
   rotate(grant: string): void
@@ -95,16 +153,17 @@ export interface GrantStore {
  * of logs knows the newest one.
  */
 export function openGrantStore(o: { env: Env; repoRoot: string; hold?: (secret: string) => void; log?: (line: string) => void }): GrantStore {
-  const problem = secretFileProblem(GRANT_FILE_ENV, o.env, o.repoRoot)
+  const problem = secretFolderProblem(GRANT_FILE_ENV, o.env) ?? secretFileProblem(GRANT_FILE_ENV, o.env, o.repoRoot)
   if (problem) throw new Error(problem)
   const file = o.env[GRANT_FILE_ENV] as string
-  const release = lockGrant(file)
+  const lock = lockGrant(file)
   // A write that a crash cut short left its temp file behind, with a grant in it. With the lock in hand, none is in use.
   const left = readdirSync(path.dirname(file)).filter((name) => name.startsWith(`.${path.basename(file)}.`) && name.endsWith('.tmp'))
   for (const name of left) { try { unlinkSync(path.join(path.dirname(file), name)) } catch { /* gone */ } }
   if (left.length > 0) o.log?.(`colibri: removed ${left.length} unfinished write(s) of the grant file; the grant in the file is the one in use`)
   return {
     read() {
+      lock.confirm()
       const grant = readSecretFile(GRANT_FILE_ENV, o.env, o.repoRoot)
       o.hold?.(grant)
       return grant
@@ -118,7 +177,7 @@ export function openGrantStore(o: { env: Env; repoRoot: string; hold?: (secret: 
       writeFileAtomic(file, `${grant}\n`, { mode: 0o600 })
       o.log?.('colibri: the grant was replaced by the one the last sign-in brought')
     },
-    close: release,
+    close: () => lock.release(),
   }
 }
 
@@ -158,9 +217,9 @@ export function createCursorStore(stateDir: string, log: (line: string) => void 
     },
     save(cursor) {
       // Written beside the file and moved into place, so a crash never leaves half a cursor.
-      const tmp = `${file}.${process.pid}.tmp`
-      writeFileSync(tmp, JSON.stringify(cursor) + '\n', { mode: 0o600 })
-      renameSync(tmp, file)
+      const tmp = beside(file)
+      writeNew(tmp, JSON.stringify(cursor) + '\n')
+      try { renameSync(tmp, file) } catch (err) { rmSync(tmp, { force: true }); throw err }
     },
   }
 }
@@ -194,12 +253,14 @@ export async function consentCommand(o: GrantCommand & { paste?: ConsentOptions[
   if (grantFile === dpopFile) throw new Error(`${GRANT_FILE_ENV} and ${DPOP_FILE_ENV} name the same file. Each secret has its own`)
   const net = { plcUrl: o.colibri.plcUrl, env: o.env, ...o.net }
   const clientId = consentClientId(o.colibri.space)
-  const release = lockGrant(grantFile)
+  const lock = lockGrant(grantFile)
   try {
     if (exists(grantFile)) {
       if (!o.replace) throw new Error(`a grant is already stored (${GRANT_FILE_ENV}). Run revoke to end it, or consent --replace to end it and get a new one`)
       const old = readSecretFile(GRANT_FILE_ENV, o.env, o.repoRoot)
-      const oldKey = readDpopKey(o.env, o.repoRoot)
+      let oldKey: JsonWebKey
+      try { oldKey = readDpopKey(o.env, o.repoRoot) } catch (err) { throw new Error(`${noKey(err as Error)}. Nothing was changed`) }
+      lock.confirm()
       try { await endGrant({ ...net, did: o.colibri.did, clientId, grant: old, dpopKey: oldKey }) } catch (err) {
         throw new Error(`the stored grant could not be ended at the server (${(err as Error).message}). Nothing was changed`)
       }
@@ -219,6 +280,7 @@ export async function consentCommand(o: GrantCommand & { paste?: ConsentOptions[
       },
     })
     try {
+      lock.confirm()
       if (!oneLine(got.grant)) throw new Error('the grant is not one secret on one line')
       // The key first: a key with no grant is of no use to anyone, a grant with no key cannot be ended.
       writeFileAtomic(dpopFile, `${JSON.stringify(got.dpopKey)}\n`, { mode: 0o600 })
@@ -229,24 +291,48 @@ export async function consentCommand(o: GrantCommand & { paste?: ConsentOptions[
       throw new Error(`the grant could not be stored (${(err as Error).message}). ${ended}`)
     }
     o.say(`The grant is stored (${GRANT_FILE_ENV}), and the key it is bound to (${DPOP_FILE_ENV}). Starting an agent on Colibri is not available yet.`)
-  } finally { release() }
+  } finally { lock.release() }
 }
 
-/** `revoke`: end the stored grant at the server, then remove its file. Throws, leaving the file, when the server did not confirm. */
-export async function revokeCommand(o: GrantCommand): Promise<void> {
+/** Why a grant cannot be ended at the server without its key, and what to do then. */
+const noKey = (err: Error): string =>
+  `the stored grant cannot be ended at the server from here: ${err.message}, and a request to end a grant is made with that key. End it from the account's own settings (remove this app's access), then run revoke --local to remove the local files`
+
+/**
+ * `revoke`: end the stored grant at the server, then remove its file. Throws, leaving the file,
+ * when the server did not confirm, and when the key to ask with cannot be read. With `local`,
+ * nothing is asked of the server: the grant file and the key file are removed, and it says that
+ * the grant itself was not ended.
+ */
+export async function revokeCommand(o: GrantCommand & { local?: boolean }): Promise<void> {
   for (const name of [GRANT_FILE_ENV, DPOP_FILE_ENV]) {
-    const problem = secretFileProblem(name, o.env, o.repoRoot)
+    const problem = secretFolderProblem(name, o.env)
     if (problem) throw new Error(problem)
   }
   const grantFile = o.env[GRANT_FILE_ENV] as string
-  const release = lockGrant(grantFile)
+  const dpopFile = o.env[DPOP_FILE_ENV] as string
+  if (o.local) {
+    const lock = lockGrant(grantFile)
+    try {
+      const there = [grantFile, dpopFile].filter(exists)
+      if (there.length === 0) throw new Error('neither the grant file nor the key file is there. Nothing was removed')
+      for (const file of there) unlinkSync(file)
+      o.say(`Removed from this machine: ${there.length === 2 ? 'the grant file and the key file' : there[0] === grantFile ? 'the grant file' : 'the key file'}. The grant was NOT ended at the server: if it was not ended before, end it from the account's own settings (remove this app's access).`)
+    } finally { lock.release() }
+    return
+  }
+  const problem = secretFileProblem(GRANT_FILE_ENV, o.env, o.repoRoot)
+  if (problem) throw new Error(problem)
+  const lock = lockGrant(grantFile)
   try {
     const grant = readSecretFile(GRANT_FILE_ENV, o.env, o.repoRoot)
-    const dpopKey = readDpopKey(o.env, o.repoRoot)
+    let dpopKey: JsonWebKey
+    try { dpopKey = readDpopKey(o.env, o.repoRoot) } catch (err) { throw new Error(`${noKey(err as Error)}. The grant file is left in place`) }
+    lock.confirm()
     try { await endGrant({ plcUrl: o.colibri.plcUrl, env: o.env, ...o.net, did: o.colibri.did, clientId: consentClientId(o.colibri.space), grant, dpopKey }) } catch (err) {
       throw new Error(`the server did not confirm that the grant is ended (${(err as Error).message}). The grant file is left in place`)
     }
     unlinkSync(grantFile)
     o.say(`The grant is ended at the server, and its file is removed (${GRANT_FILE_ENV}). The key file is left; a new consent writes a new key.`)
-  } finally { release() }
+  } finally { lock.release() }
 }
