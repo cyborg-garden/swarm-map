@@ -39,7 +39,7 @@ The code is `lib/door/connectors/colibri.ts`. The surface id is `colibri`.
 
 | Rule | What the connector does |
 |---|---|
-| Room-scoped session | It signs in with a session whose scope names its one room: one community, one channel key, and of the room's collections only messages and reactions. A session with a wider scope, with no scope, or without a key binding is not used, and `connect()` fails. It may also hold read access to the community's members space, for roles, and nothing else. A session that carries a right to manage any room is not used. |
+| Room-scoped session | It signs in with a session whose scope names its one room: one community, one channel key, and of the room's collections only messages and reactions, named in the scope. A scope that names no collection for the room, or carries a part or an action the connector does not know, is not read as harmless: it is refused. A session with a wider scope, with no scope, or without a key binding is not used, and `connect()` fails. It may also hold read access to the community's members space, for roles, and nothing else. A session that carries a right to manage any room is not used. |
 | Confirmed posts | After a write it checks that the room lists this account as a writer and that the record is there with the content hash the server returned. A write that is not confirmed is taken back and the post fails. The error says what is in the room: see Posting. |
 | Listed writers only | It asks only for the repos the room lists as writers. A record in any other repo is never fetched. The room's list says who writes now and not since when, so the connector keeps the time of each look at the list. An account that turns up on the list is new to it, and two bounds apply to what it wrote before. A count is the real bound: of a new writer's records only the newest `newWriterBacklog` (20 unless set) are handed on, whatever any clock says. A time is an advisory bound on top: records older than the last look that did not show the account, less `listingSlackMs` (five minutes unless set), are left out, by the member server's own word for when they were written. Guaranteed: everything a member writes after the first look that shows it is delivered. Of what it wrote before that look, at most `newWriterBacklog` records are delivered, the newest ones. Every record left out by either bound is logged as a count and added to `status().dropped` (`byFloor`, `byCap`). Neither bound applies to a change to a message that was handed on: its edit or its removal is always passed. |
 | One writer at a time | Each writer is read on its own, eight at once at most. A read of the room waits `readWaitMs` (two seconds, or `requestTimeoutMs` if that is less) for them and then hands on what has come; a read still under way carries on and is handed on by a later read of the room. A writer whose server took longer than that is read in a lane of its own, two at a time, until it answers in time again. A member's server that fails or never answers delays its own writers. It holds one read slot until its time limit, and never more than half the slots of a lane once it has failed three times in a row. A writer's place moves only after a listener has been handed what was read. A reaction holds up nothing: the records read with it are handed on at once. |
@@ -278,12 +278,15 @@ Colibri is not available yet**: these two commands and the stores below are all 
 
 ```sh
 node lib/lab/pi-discord/cli.ts consent --config <file> [--paste] [--replace]
-node lib/lab/pi-discord/cli.ts revoke  --config <file>
+node lib/lab/pi-discord/cli.ts revoke  --config <file> [--local]
 ```
 
 The grant and the key it is bound to are kept in two files, each named by a variable, as the
 Discord token is (see the [runbook](pi-discord.md)): a full path, outside the repo, readable by
-this user only (mode 600), one line each. Neither is ever in the config.
+this user only (mode 600), one line each. Neither is ever in the config. The folder that holds
+them is this user's own and writable by nobody else (`chmod 700`): the grant file is replaced
+there at every sign-in, and in a folder others can write to, someone else could put a file or a
+link where the next write lands. The commands and the store refuse such a folder and say so.
 
 | Variable | What its file holds |
 |---|---|
@@ -306,24 +309,39 @@ this user only (mode 600), one line each. Neither is ever in the config.
 - **How.** It makes the key, pushes the request with PKCE and a key proof, and prints the
   address of the consent page. It opens no browser: the operator opens the address.
 - **The answer.** The browser is sent back to a listener on 127.0.0.1, on a port the system
-  picks. The listener answers that one path once, with a page that says the tab can be closed
-  and carries nothing of the answer, and is closed when the command ends, however it ends. It
-  waits five minutes. With `--paste`, for a machine with no browser, there is no listener: the
+  picks. The listener takes one answer: a GET of that one path that carries this request's
+  `state`. It answers it with a page that says the tab can be closed and carries nothing of the
+  answer. A request with any other `state` gets an empty 400 and the listener keeps waiting, so
+  a web page or another program on this machine cannot end the wait by getting there first.
+  The listener is closed when the command ends, however it ends. It waits five minutes. With `--paste`, for a machine with no browser, there is no listener: the
   browser on another machine ends on an address that does not load, and the operator pastes that
   address into the terminal.
 - **What is checked.** The answer's `state` must be this request's and its issuer the server
   that was found, or its code is not used. Then the code is traded for the grant, and the grant
-  is kept only when it is bound to the key, its `sub` is the config's `did`, and its scope
-  passes the connector's own `scopeProblem()` for the room. A grant that fails any of these is
-  ended at the server and nothing is written. The command says which check failed, and whether
-  the grant was ended.
+  is kept only when it is bound to the key, its `sub` is the config's `did`, and its scope is
+  the one that was asked: no more and no less. It passes the connector's own `scopeProblem()`.
+  It has one part for the room, which names messages and reactions, both, and leaves out no
+  action. It has one part for the members space, read-only, with no collection but member
+  records. A scope with less is refused too, with a line that says what the agent could not
+  do: post, react, or know who holds which role. A grant that fails any of these is ended at
+  the server and nothing is written. The command says which check failed, and whether the
+  grant was ended.
+- **A crash at the wrong moment.** Between the server issuing the grant and the two files being
+  written there is a moment in which a crash leaves a grant that is issued, not stored and not
+  ended. Nothing on this machine holds it then. To clear it, remove this app's access in the
+  agent account's own settings, and run `consent` again.
 - **A grant already stored** is not overwritten. `consent --replace` ends the stored grant at
   the server first, then asks for a new one; when the stored one cannot be ended, nothing is
-  changed.
+  changed. Once the stored grant is ended, a `consent --replace` that then fails leaves no
+  grant at all: run `consent` again.
 
 **`revoke`** ends the stored grant at the account's server and then removes the grant file. When
 the server cannot be reached or does not confirm, it says so and leaves the file. The key file
-stays; the next `consent` writes a new key.
+stays; the next `consent` writes a new key. Ending a grant takes the key it is bound to. When
+the key file cannot be read, `revoke` and `consent --replace` say that the server was not asked
+and change nothing: the grant is ended from the account's own settings instead, and
+`revoke --local` then removes the grant file and the key file from this machine. `--local` asks
+the server nothing and says so.
 
 **The grant store** (`openGrantStore` in `lib/lab/pi-discord/colibri.ts`) is what a run reads
 the grant from and hands each new one to.
@@ -332,9 +350,19 @@ the grant from and hands each new one to.
   into place. A crash leaves the old grant or the new one whole. A temp file left by a crash is
   removed at the next open.
 - **One process.** A grant is good for one sign-in, so one process holds the store at a time. A
-  lock file beside the grant (`<grant file>.lock`) holds the holder's pid. A second process is
-  refused with a line that names that pid; a lock whose process is gone is taken over. `consent`
-  and `revoke` take the same lock.
+  lock file beside the grant (`<grant file>.lock`) holds the holder's pid. It is made in one
+  step with the pid already in it. A second process is refused with a line that names that pid.
+  A lock whose process is gone is cleared by one process at a time, after a second look. A lock
+  that is empty or names no process is taken to be held: the line says which file to remove by
+  hand once no agent is running. The store looks at its lock again each time the grant is read
+  to be used, and hands out no grant once the lock is another process's. `consent` and `revoke`
+  take the same lock.
+- **What the lock does not do.** It narrows the chance of two processes on one grant and does
+  not end it. A lock removed by hand while its holder runs, a pid given to a new process after
+  the holder died, or two machines sharing the folder can each let a second process in. Two
+  processes that sign in with the same grant do not both succeed: the server takes the grant
+  from one and refuses the other, which stops. Where the server then ends the grant for both,
+  a new grant is needed: `consent` is run again.
 - **Never in a log.** The store's `hold` option is told of each grant before it is used. The
   door's sanitizer has a `hold()` for it (`lib/door/sanitizer.ts`), which redacts a grant that
   arrived a moment ago like the secrets it started with.
