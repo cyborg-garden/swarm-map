@@ -3,6 +3,18 @@ import path from 'path'
 import os from 'os'
 import { execSync } from 'child_process'
 import type { Harness, HarnessStatus, RestartMode, Settings } from '@/lib/types'
+import {
+  agentDataDir,
+  composeServiceName,
+  dataDirForService,
+  dataDirKeyForRow,
+  idFromName,
+  idFromNewName,
+  nameForRow,
+  nameFromContainerName,
+  newAgentDataDir,
+  personalDataDir,
+} from '@/lib/agent-identity'
 import { generateDefaultConfig } from '@/lib/templates/config-yaml'
 import type { Storage } from './storage'
 import type { DockerService } from './docker'
@@ -416,11 +428,6 @@ function resolveImageOrBuild(settings?: { useLocalBuild?: boolean; hermesDir?: s
     }
   } catch {}
   return undefined
-}
-
-function containerNameToHarnessName(containerName: string): string {
-  // hermes-personal → personal; a name without the prefix is kept as it is
-  return containerName.replace(/^hermes-/, '')
 }
 
 function stateToStatus(state: string): HarnessStatus {
@@ -882,17 +889,7 @@ export function guessDataDir(serviceName: string, containerName: string): string
   // hermes-personal → ~/.hermes (the default/personal instance)
   // hermes-research → ~/.hermes-research
   // any other service → ~/.hermes-<service>
-  const home = os.homedir()
-  if (containerName === 'hermes-personal' || serviceName === 'hermes-personal') {
-    return path.join(home, '.hermes')
-  }
-  if (!serviceName) {
-    return path.join(home, '.hermes-' + (containerName || 'unknown'))
-  }
-  if (serviceName.startsWith('hermes-')) {
-    return path.join(home, '.' + serviceName)
-  }
-  return path.join(home, '.hermes-' + serviceName)
+  return dataDirForService(serviceName, containerName)
 }
 
 // --- Container-runtime seam (design §1b) ------------------------------------
@@ -909,7 +906,7 @@ export const hermesAdapter: ContainerRuntimeAdapter = {
   dataDir: (serviceName, containerName) => guessDataDir(serviceName, containerName),
   readPersona: (dataDir) => readSoul(dataDir),
   readModels: (dataDir) => readModelConfig(dataDir),
-  serviceName: (name) => `hermes-${name}`,
+  serviceName: (name) => composeServiceName(name),
   generateCompose: (name, port, dataDir, options) =>
     generateStandaloneCompose(name, port, dataDir, options),
   scaffold: (dataDir, name, port, opts) => scaffoldAgentDir(dataDir, name, port, opts),
@@ -955,8 +952,7 @@ export function adapterForRuntime(runtime?: Harness['runtime']): ContainerRuntim
 // name-keyed twin of guessDataDir — used by duplicate/remove, which work from
 // the harness name rather than the service name (D1).
 export function agentDataDirForName(name: string): string {
-  const home = os.homedir()
-  return name === 'personal' ? path.join(home, '.hermes') : path.join(home, '.hermes-' + name)
+  return agentDataDir(name)
 }
 
 // How much of agent.log the busy check reads: enough lines to span the busy
@@ -981,12 +977,7 @@ export function readAgentActivity(
   if (harness.runtime !== 'hermes') return IDLE
   const now = opts.now ?? Date.now()
   const since = opts.since ?? null
-  const containerName = harness.serviceName
-    ? harness.name === 'personal'
-      ? 'hermes-personal'
-      : `hermes-${harness.name}`
-    : harness.name
-  const dataDir = guessDataDir(harness.serviceName ?? harness.name, containerName)
+  const dataDir = guessDataDir(...dataDirKeyForRow(harness))
   const logPath = path.join(dataDir, 'logs', 'agent.log')
   const current = detectAgentActivity(tailLogFile(logPath, ACTIVITY_TAIL_LINES), now, undefined, since)
   if (current.lastActivityAt !== null) return current
@@ -1185,8 +1176,8 @@ export class HarnessService {
     const harnesses: Harness[] = []
 
     for (const [containerName, live] of Object.entries(liveContainers)) {
-      const name = containerNameToHarnessName(containerName)
-      const id = 'h_' + name.replace(/-/g, '_')
+      const name = nameFromContainerName(containerName)
+      const id = idFromName(name)
 
       // Dispatch on the container-runtime seam (design §1b). A container is
       // included if a runtime adapter claims it OR it has a stored overlay.
@@ -1331,7 +1322,7 @@ export class HarnessService {
   private normalizeStored(o: Partial<Harness>, statusOverride?: HarnessStatus): Harness {
     return {
       id: o.id!,
-      name: o.name ?? (o.id ?? '').replace(/^h_/, '').replace(/_/g, '-'),
+      name: nameForRow(o),
       runtime: o.runtime ?? 'hermes',
       status: statusOverride ?? o.status ?? 'stopped',
       health: o.health ?? { errors: 0 },
@@ -1389,7 +1380,7 @@ export class HarnessService {
       const { reason, runtime } = unsupported
       rows.push({
         id: o.id,
-        name: o.name ?? o.id.replace(/^h_/, '').replace(/_/g, '-'),
+        name: nameForRow(o),
         runtime,
         reason,
         note: unmanagedRowNote(unsupported),
@@ -1403,7 +1394,7 @@ export class HarnessService {
   // import, deploy) asks this before it writes anything.
   nameTaken(name: string): boolean {
     const slug = toHarnessSlug(name)
-    const id = 'h_' + slug.replace(/-/g, '_')
+    const id = idFromName(slug)
     return this.storage
       .read<Partial<Harness>[]>(HARNESSES_FILE, [])
       .some((h) => rowHoldsSlug(h, id, slug))
@@ -1861,7 +1852,7 @@ export class HarnessService {
     // Never clone a retired or unknown-runtime row into a Hermes agent.
     if (unsupportedRowReason(source)) return undefined
 
-    const newId = 'h_' + newName.replace(/-/g, '_').replace(/\s+/g, '_')
+    const newId = idFromNewName(newName)
 
     // Reject if name or ID already exists
     if (overlays.some((h) => rowHoldsSlug(h, newId, newName))) {
@@ -1869,7 +1860,7 @@ export class HarnessService {
     }
 
     // Determine agent dirs
-    const sourceName = source.name ?? sourceId.replace(/^h_/, '').replace(/_/g, '-')
+    const sourceName = nameForRow({ id: sourceId, name: source.name })
     // personal's data lives at ~/.hermes, not ~/.hermes-personal (D1) — resolve
     // through the shared name→dir helper so duplicating personal copies real data.
     const sourceDataDir = agentDataDirForName(sourceName)
@@ -2096,7 +2087,7 @@ export class HarnessService {
     if (index === -1) return { removed: false, stopped: false, filesDeleted: false, volumeRemoved: false }
 
     const overlay = overlays[index]
-    const name = overlay.name ?? id.replace(/^h_/, '').replace(/_/g, '-')
+    const name = nameForRow({ id, name: overlay.name })
 
     // A retired or unknown-runtime row: forget the row and nothing else. Its
     // name must never be resolved to `hermes-<name>` or `~/.hermes-<name>`,
@@ -2142,7 +2133,7 @@ export class HarnessService {
       // Never delete the personal base ~/.hermes from a dashboard action — it's
       // the root install, not a disposable overlay. Guard is explicit rather
       // than relying on the old accidental ~/.hermes-personal miss.
-      const personalBase = path.join(os.homedir(), '.hermes')
+      const personalBase = personalDataDir()
       if (dataDir !== personalBase && fs.existsSync(dataDir)) {
         fs.rmSync(dataDir, { recursive: true, force: true })
         filesDeleted = true
@@ -2198,7 +2189,7 @@ export class HarnessService {
     const overlays = this.storage.read<Partial<Harness>[]>('harnesses.json', [])
 
     // Check for duplicate name
-    const id = 'h_' + input.name.replace(/-/g, '_').replace(/\s+/g, '_')
+    const id = idFromNewName(input.name)
     if (overlays.some((h) => rowHoldsSlug(h, id, input.name))) {
       throw new Error(`Harness "${input.name}" already exists`)
     }
@@ -2216,7 +2207,7 @@ export class HarnessService {
     })
 
     // Agent data directory (where .env, config.yaml, SOUL.md live)
-    const agentDir = path.join(os.homedir(), `.hermes-${input.name}`)
+    const agentDir = newAgentDataDir(input.name)
 
     // createOverlay provisions Hermes agents only.
     const adapter = hermesAdapter
@@ -2289,9 +2280,7 @@ export class HarnessService {
     if (this.nameTaken(slug)) {
       throw new Error(`Harness "${slug}" already exists`)
     }
-    const destDir = slug === 'personal'
-      ? path.join(os.homedir(), '.hermes')
-      : path.join(os.homedir(), `.hermes-${slug}`)
+    const destDir = agentDataDir(slug)
 
     // 3. Copy source to managed location (fail if dest exists)
     let copied = false
@@ -2403,7 +2392,7 @@ If this is your very first startup ever, introduce yourself briefly in your home
     // else allocate, seeding reserved ports from persisted overlays so the import
     // can't be handed a port another agent already owns. The slug-derived id
     // matches createOverlay's id so the fail-loud guard checks against everyone else.
-    const importId = 'h_' + slug.replace(/-/g, '_').replace(/\s+/g, '_')
+    const importId = idFromNewName(slug)
     const importOverlays = this.storage.read<Partial<Harness>[]>('harnesses.json', [])
     const reservedPorts = importOverlays
       .map((h) => h.apiPort)
