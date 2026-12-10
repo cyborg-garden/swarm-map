@@ -200,7 +200,7 @@ curl -X PUT http://host:3002/api/harnesses/h_example/models \
   -d '{"cascade":["claude-sonnet-4-6","claude-haiku-4-5","qwen3:8b"]}'
 ```
 
-Requests need a session: sign in at `/login` (or `POST /api/auth/login`) with `HSM_OPERATOR_TOKEN` or a named account's sign-in code, and send the `hsm_session` cookie. `proxy.ts` gates every mutating route and most reads, and fails closed (503) when the token is unset. Only a short allowlist of agent-readable GET paths is open.
+Requests need a session: sign in at `/login` (or `POST /api/auth/login`) with `HSM_OPERATOR_TOKEN` or a named account's sign-in code, and send the `hsm_session` cookie. `proxy.ts` gates every mutating route and most reads, and fails closed (503) when the token is unset. Only a short allowlist of agent-readable GET paths is open. Each open path answers only at its plain address.
 
 `proxy.ts` also tells a route handler who the request is from. Pass `actorName(request)` (`lib/auth/identity.ts`) as `who` to any service method that writes an audit entry; `identityFromHeaders(request.headers)` gives the whole identity. A path with no sign-in records `AGENT_ACTOR`, and background work its own fixed name. A value from the request body is never `who`. Never read the `x-sm-actor-*` headers any other way, and never set them: the proxy removes what a client sends. Accounts live in `lib/auth/accounts.ts`. Roles are `owner` and `admin`; a route only owners may call uses `requireOwner` and is listed in `OWNER_ONLY_PATHS` in `proxy.ts`.
 

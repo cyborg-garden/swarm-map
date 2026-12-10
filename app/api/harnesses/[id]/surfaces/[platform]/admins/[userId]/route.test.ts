@@ -40,4 +40,19 @@ describe('GET is-admin', () => {
     await GET(new Request('http://x'), makeParams('h_sentinel', 'signal', '%2B64111'))
     expect(isAdmin).toHaveBeenCalledWith('h_sentinel', 'signal', '+64111')
   })
+
+  it('serves no userId ending in .rsc: 404, and the check does not run', async () => {
+    isAdmin.mockReturnValue(true)
+    const url = 'http://localhost:3000/api/harnesses/h_sentinel/surfaces/signal/admins/u_1.rsc'
+    const res = await GET(new Request(url), makeParams('h_sentinel', 'signal', 'u_1.rsc'))
+    expect(res.status).toBe(404)
+    expect(isAdmin).not.toHaveBeenCalled()
+  })
+
+  it('serves the same userId at the plain address', async () => {
+    isAdmin.mockReturnValue(true)
+    const url = 'http://localhost:3000/api/harnesses/h_sentinel/surfaces/signal/admins/u_1?x=1'
+    const res = await GET(new Request(url), makeParams('h_sentinel', 'signal', 'u_1'))
+    expect(await res.json()).toEqual({ is_admin: true })
+  })
 })
