@@ -356,7 +356,10 @@ describe('the page of a door agent on Colibri', () => {
   })
 
   it('an address for the sign-in tab that is not https is never a link: a plain card says so, and nothing is opened', async () => {
-    for (const url of ['javascript:alert(1)', 'http://pds.example.com/oauth/authorize', 'data:text/html,x', 'https://someone:secret@pds.example.com/', 'not an address', '']) expect(signInAddress(url), url).toBeUndefined()
+    // An address with a sign-in of its own in it, put together here so that none is written in this file.
+    const withSignIn = Object.assign(new URL('https://pds.example.com/'), { username: 'someone', password: 'made-up' }).href
+    expect(withSignIn).toContain('@pds.example.com')
+    for (const url of ['javascript:alert(1)', 'http://pds.example.com/oauth/authorize', 'data:text/html,x', withSignIn, 'not an address', '']) expect(signInAddress(url), url).toBeUndefined()
     expect(signInAddress(CONSENT_PAGE)).toBe(CONSENT_PAGE)
     for (const url of ['javascript:alert(1)', 'http://pds.example.com/oauth/authorize']) {
       cleanup()
