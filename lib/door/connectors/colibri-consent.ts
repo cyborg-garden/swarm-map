@@ -104,6 +104,14 @@ export function consentClientId(space: string): string {
   return `http://localhost?redirect_uri=${encodeURIComponent(`${REDIRECT_HOST}${REDIRECT_PATH}`)}&scope=${encodeURIComponent(consentScope(space))}`
 }
 
+/**
+ * The client a stored grant was issued to when nothing beside it names one: the room with no
+ * action named. A grant is ended under the name it was issued to, so this is what ends such a one.
+ */
+export function unnamedActionsClientId(space: string): string {
+  return `http://localhost?redirect_uri=${encodeURIComponent(`${REDIRECT_HOST}${REDIRECT_PATH}`)}&scope=${encodeURIComponent(scopeOf(space, ''))}`
+}
+
 interface Net {
   plcUrl?: string
   /** Allow servers on this machine, over https or plain http. For tests and a local test stack. Default false. */

@@ -6,17 +6,17 @@
 // 127.0.0.1, on ports the system picks, and stops. Every file is in a folder
 // made for the test and removed after.
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { toRoom } from '../../../core/normalise.ts'
-import { consentClientId, consentScope } from '../../../door/connectors/colibri-consent.ts'
+import { consentClientId, consentScope, unnamedActionsClientId } from '../../../door/connectors/colibri-consent.ts'
 import type { ColibriCursor } from '../../../door/connectors/colibri.ts'
 import { createSanitizer } from '../../../door/sanitizer.ts'
 import { answerJson, browse, FAKE_AGENT, FAKE_ROOM, startConsentServer, type ConsentServer } from '../../../door/testing/fake-consent-server.ts'
-import { consentCommand, createCursorStore, cursorFile, DPOP_FILE_ENV, GRANT_FILE_ENV, lockGrant, openGrantStore, readDpopKey, revokeCommand } from '../colibri.ts'
-import { secretFileProblem } from '../secrets.ts'
+import { consentCommand, createCursorStore, cursorFile, DPOP_FILE_ENV, GRANT_FILE_ENV, lockGrant, openGrantStore, readDpopKey, revokeCommand, storedClientId, storedGrantProblem, writeNew } from '../colibri.ts'
+import { secretFileProblem, secretFolderProblem } from '../secrets.ts'
 
 const REPO = path.resolve(import.meta.dirname, '..', '..', '..', '..')
 const OLD = 'GRANT-FAKE-OLD-0001'
@@ -284,6 +284,109 @@ describe('the Colibri grant store', () => {
     chmodSync(dir, 0o700)
   })
 
+  it('will not keep a secret in a folder owned by someone else', () => {
+    if (typeof process.getuid !== 'function' || process.getuid() === 0) return
+    // A folder of the system's own: nobody else can write to it, and it is not this user's. Nothing is written there.
+    const elsewhere = { [GRANT_FILE_ENV]: '/usr/grant-fake' }
+    expect(secretFolderProblem(GRANT_FILE_ENV, elsewhere)).toBe(`${GRANT_FILE_ENV} points into a folder owned by someone else`)
+    expect(() => openGrantStore({ env: elsewhere, repoRoot: REPO })).toThrow(`${GRANT_FILE_ENV} points into a folder owned by someone else`)
+  })
+
+  it('will not keep a secret in a folder that is reached through a link, however the path is written', async () => {
+    stored()
+    const link = path.join(os.tmpdir(), `smlab-colibri-link-${process.pid}`)
+    symlinkSync(dir, link)
+    try {
+      const message = `${GRANT_FILE_ENV} points into a folder that is a link or not a folder. Point it into the folder itself`
+      for (const written of [path.join(link, 'grant'), `${link}/./grant`, `${link}/x/../grant`, `${link}//grant`]) {
+        const through = { ...env, [GRANT_FILE_ENV]: written }
+        expect([written, secretFolderProblem(GRANT_FILE_ENV, through)]).toEqual([written, message])
+        expect(() => openGrantStore({ env: through, repoRoot: REPO })).toThrow(message)
+        expect((await thrown(revokeCommand({ colibri: { space: FAKE_ROOM, did: FAKE_AGENT }, env: through, repoRoot: REPO, say: () => {}, local: true }))).message).toBe(message)
+      }
+      expect(readdirSync(dir).sort()).toEqual(['dpop.jwk', 'grant'])
+    } finally { rmSync(link) }
+  })
+
+  it('makes every temp file new and follows no link to make it', () => {
+    stored()
+    // Every file opened to be written, with the flags it was opened with.
+    const script = `
+      import fs from 'node:fs'
+      import { syncBuiltinESMExports } from 'node:module'
+      const opened = []
+      const real = fs.openSync
+      const writes = (flags) => typeof flags === 'string' ? flags !== 'r' : (flags & (fs.constants.O_WRONLY | fs.constants.O_RDWR | fs.constants.O_CREAT)) !== 0
+      fs.openSync = (file, flags, ...rest) => { if (writes(flags)) opened.push([String(file), flags]); return real(file, flags, ...rest) }
+      syncBuiltinESMExports()
+      const { openGrantStore, createCursorStore } = await import(process.env.STORE_MODULE)
+      const store = openGrantStore({ env: process.env, repoRoot: process.env.REPO_DIR })
+      store.rotate('${NEW}')
+      store.close()
+      createCursorStore(process.env.STATE_DIR).save({ space: 'at:space/x', revs: {}, known: [], reactions: [] })
+      console.log(JSON.stringify(opened))
+    `
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      encoding: 'utf8', timeout: 30_000,
+      env: { PATH: process.env.PATH ?? '', NODE_NO_WARNINGS: '1', ...env, STATE_DIR: dir, STORE_MODULE: path.resolve(import.meta.dirname, '..', 'colibri.ts'), REPO_DIR: REPO } as unknown as NodeJS.ProcessEnv,
+    })
+    expect(child.stderr).toBe('')
+    const opened = JSON.parse(child.stdout) as [string, number | string][]
+    const { O_CREAT, O_EXCL, O_NOFOLLOW } = fsConstants
+    // The lock's text, the grant and the cursor: three temp files, and nothing else is opened to be written.
+    expect(opened.map(([file]) => path.basename(file).replace(/[0-9a-f]{12,16}/, 'RANDOM')).sort()).toEqual(['.grant.RANDOM.tmp', 'colibri-cursor.json.RANDOM.tmp', 'grant.lock.RANDOM.tmp'])
+    for (const [file, flags] of opened) {
+      // 'wx' is O_CREAT | O_EXCL, and O_EXCL fails on a link rather than following it.
+      const made = flags === 'wx' ? O_CREAT | O_EXCL | O_NOFOLLOW : flags
+      expect([file, typeof made === 'number' && (made & (O_CREAT | O_EXCL)) === (O_CREAT | O_EXCL)]).toEqual([file, true])
+      if (flags !== 'wx') expect([file, ((flags as number) & O_NOFOLLOW) === O_NOFOLLOW]).toEqual([file, true])
+    }
+    // A file, or a link to one, already at the name is not written through.
+    const victim = path.join(dir, 'victim')
+    writeFileSync(victim, 'untouched')
+    symlinkSync(victim, path.join(dir, 'a-link'))
+    expect(() => writeNew(path.join(dir, 'a-link'), 'x')).toThrow(/EEXIST/)
+    expect(() => writeNew(victim, 'x')).toThrow(/EEXIST/)
+    expect(readFileSync(victim, 'utf8')).toBe('untouched')
+  })
+
+  it('looks at a stale lock a second time before clearing it: one that a live process took meanwhile is kept', () => {
+    stored()
+    writeFileSync(lockFile(), `${deadPid()}\n`, { mode: 0o600 })
+    // A live process takes the stale lock's place the moment this one has the right to clear it.
+    const script = `
+      import fs from 'node:fs'
+      import { syncBuiltinESMExports } from 'node:module'
+      const real = fs.linkSync
+      fs.linkSync = (from, to) => { real(from, to); if (String(to) === process.env.LOCK_FILE + '.takeover') fs.writeFileSync(process.env.LOCK_FILE, process.ppid + '\\n') }
+      syncBuiltinESMExports()
+      const { openGrantStore } = await import(process.env.STORE_MODULE)
+      try { openGrantStore({ env: process.env, repoRoot: process.env.REPO_DIR }); console.log('opened') } catch (err) { console.log(err.message) }
+    `
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      encoding: 'utf8', timeout: 30_000,
+      env: { PATH: process.env.PATH ?? '', NODE_NO_WARNINGS: '1', ...env, LOCK_FILE: lockFile(), STORE_MODULE: path.resolve(import.meta.dirname, '..', 'colibri.ts'), REPO_DIR: REPO } as unknown as NodeJS.ProcessEnv,
+    })
+    expect([child.stderr, child.stdout.trim()]).toEqual(['', `the Colibri grant is in use by another process (pid ${process.pid}). A grant is good for one sign-in, so two processes cannot share it. Stop that one first; if it is not an agent, remove ${lockFile()}`])
+    // The live process's lock is left, and the right to clear is given up.
+    expect(readdirSync(dir).sort()).toEqual(['dpop.jwk', 'grant', 'grant.lock'])
+    expect(readFileSync(lockFile(), 'utf8')).toBe(`${process.pid}\n`)
+  })
+
+  it('clears up what a crash left of a lock being made: its own number\'s and a dead process\'s, never a live one\'s', () => {
+    stored()
+    const tmp = (name: string, pid: number | string): string => { const f = `${lockFile()}.${name}.tmp`; writeFileSync(f, `${pid}\n`, { mode: 0o600 }); return path.basename(f) }
+    const own = tmp('aaaaaaaaaaaaaaaa', process.pid)
+    const dead = tmp('bbbbbbbbbbbbbbbb', deadPid())
+    const live = tmp('cccccccccccccccc', process.ppid)
+    const odd = tmp('dddddddddddddddd', 'not a pid')
+    const lock = lockGrant(env[GRANT_FILE_ENV])
+    try {
+      const left = readdirSync(dir)
+      expect([left.includes(own), left.includes(dead), left.includes(live), left.includes(odd)]).toEqual([false, false, true, true])
+    } finally { lock.release() }
+  })
+
   it('lets go only of a lock that is its own', () => {
     stored()
     const lock = lockGrant(env[GRANT_FILE_ENV])
@@ -388,8 +491,8 @@ describe('the consent and revoke commands', () => {
     expect(readDpopKey(env, REPO)).toMatchObject({ kty: 'EC', crv: 'P-256' })
     expect(readdirSync(dir).sort()).toEqual(['dpop.jwk', 'grant'])
     expect(w.pushed[0]).toMatchObject({ scope: consentScope(FAKE_ROOM), client_id: consentClientId(FAKE_ROOM) })
-    // What is said names the two files by their variables, says that starting is not there yet, and holds no secret.
-    expect(said[said.length - 1]).toBe(`The grant is stored (${GRANT_FILE_ENV}), and the key it is bound to (${DPOP_FILE_ENV}). Starting an agent on Colibri is not available yet.`)
+    // What is said names the two files by their variables, and holds no secret.
+    expect(said[said.length - 1]).toBe(`The grant is stored (${GRANT_FILE_ENV}), and the key it is bound to (${DPOP_FILE_ENV}). The agent signs in with them at its next start.`)
     for (const secret of [w.issued[0], String(readDpopKey(env, REPO).d)]) expect(said.join('\n')).not.toContain(secret)
     // The stored grant and key are the ones a later revoke ends it with.
     await revokeCommand(command(w))
@@ -605,6 +708,57 @@ describe('the commands, when what is stored cannot be used', () => {
     writeFileSync(lockFile(), `${process.ppid}\n`, { mode: 0o600 })
     expect((await thrown(revokeCommand({ ...command(w), local: true }))).message).toMatch(/^the Colibri grant is in use by another process/)
     expect(readdirSync(dir).sort()).toEqual(['dpop.jwk', 'grant', 'grant.lock'])
+  })
+
+  it('revoke --local says in plain words when both variables name one file, or one names a folder, and removes nothing', async () => {
+    const w = await world()
+    await consentCommand(command(w))
+    const one = { ...command(w), env: { ...env, [DPOP_FILE_ENV]: env[GRANT_FILE_ENV] }, local: true }
+    expect((await thrown(revokeCommand(one))).message).toBe(`${GRANT_FILE_ENV} and ${DPOP_FILE_ENV} name the same file. Each secret has its own. Nothing was removed`)
+    mkdirSync(path.join(dir, 'a-folder'))
+    for (const name of [GRANT_FILE_ENV, DPOP_FILE_ENV]) {
+      const folder = { ...command(w), env: { ...env, [name]: path.join(dir, 'a-folder') }, local: true }
+      expect((await thrown(revokeCommand(folder))).message).toBe(`${name} points at a folder, not a file. Nothing was removed`)
+    }
+    expect(readdirSync(dir).sort()).toEqual(['a-folder', 'dpop.jwk', 'grant'])
+  })
+
+  it('a grant file that does not hold one grant says what clears it: the account\'s settings, then revoke --local', async () => {
+    const w = await world()
+    await consentCommand(command(w))
+    put(GRANT_FILE_ENV, 'two words\n')
+    const pointer = `${GRANT_FILE_ENV} points at a file that does not hold one secret on one line, so the grant in it can be neither used nor ended from here. End it from the account's own settings (remove this app's access), then run revoke --local to remove the local files, and consent again`
+    expect((await thrown(revokeCommand(command(w)))).message).toBe(pointer)
+    expect((await thrown(consentCommand({ ...command(w), replace: true }))).message).toBe(`${pointer}. Nothing was changed`)
+    expect(() => openGrantStore({ env, repoRoot: REPO })).toThrow(pointer)
+    expect([w.revoked, existsSync(lockFile())]).toEqual([[], false])
+  })
+
+  it('the key file names the client the grant was issued to, and the grant is ended under that name', async () => {
+    const w = await world()
+    await consentCommand(command(w))
+    expect(storedClientId(env, REPO, FAKE_ROOM)).toBe(consentClientId(FAKE_ROOM))
+    expect(storedGrantProblem(env, REPO, FAKE_ROOM)).toBeUndefined()
+    // The key itself is handed on without the name.
+    expect(Object.keys(readDpopKey(env, REPO)).sort()).toEqual(['crv', 'd', 'kty', 'x', 'y'])
+    // A grant for another room is not one this config signs in with.
+    expect(storedGrantProblem(env, REPO, FAKE_ROOM.replace('/garden', '/greenhouse'))).toMatch(/Run consent --replace to end it and get a new one$/)
+
+    // A key file that names no client holds a grant for the room with no action named: refused for a start, and ended under that name.
+    const { client_id: _named, ...bare } = JSON.parse(readFileSync(env[DPOP_FILE_ENV], 'utf8')) as Record<string, string>
+    void _named
+    put(DPOP_FILE_ENV, `${JSON.stringify(bare)}\n`)
+    expect(storedClientId(env, REPO, FAKE_ROOM)).toBe(unnamedActionsClientId(FAKE_ROOM))
+    expect(unnamedActionsClientId(FAKE_ROOM)).not.toBe(consentClientId(FAKE_ROOM))
+    expect(decodeURIComponent(unnamedActionsClientId(FAKE_ROOM))).not.toMatch(/action=(create|delete|update)/)
+    expect(storedGrantProblem(env, REPO, FAKE_ROOM)).toBe('the stored Colibri grant was given for something other than this config asks for: another room, or more in the room than the agent does (to read it, and to make and remove its own messages and reactions). It is not used. Run consent --replace to end it and get a new one')
+    await consentCommand({ ...command(w), replace: true })
+    const ended = w.seen.filter((r) => r.url === '/oauth/revoke').map((r) => new URLSearchParams(r.body).get('client_id'))
+    expect(ended).toEqual([unnamedActionsClientId(FAKE_ROOM)])
+    // The new grant is under the name this config makes, and a revoke ends it under that one.
+    expect(storedGrantProblem(env, REPO, FAKE_ROOM)).toBeUndefined()
+    await revokeCommand(command(w))
+    expect(w.seen.filter((r) => r.url === '/oauth/revoke').map((r) => new URLSearchParams(r.body).get('client_id'))[1]).toBe(consentClientId(FAKE_ROOM))
   })
 })
 

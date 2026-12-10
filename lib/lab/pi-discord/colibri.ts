@@ -1,5 +1,5 @@
 // What an agent on Colibri keeps between runs, and the two commands that get
-// and end its sign-in grant. Nothing here starts an agent.
+// and end its sign-in grant. A start (surfaces.ts) opens the stores made here.
 //
 // Two secrets, each in a file the environment points at, as for the Discord
 // token (secrets.ts): the grant, and the private key the grant is bound to.
@@ -9,7 +9,9 @@
 //     process at a time holds the store: a lock file beside the grant names
 //     its pid, and a second process is refused. The lock is looked at again
 //     each time the grant is read to be used.
-//   - The key is written once, when consent is given, and never again.
+//   - The key is written once, when consent is given, and never again. Its
+//     file also names the client the grant was issued to, which is no secret:
+//     a grant signs in, and is ended, under that name and no other.
 // One file that is no secret, in the run's state folder: the connector's
 // cursor, so that nothing is delivered twice across a restart.
 //
@@ -21,7 +23,7 @@
 import { randomBytes, type JsonWebKey } from 'node:crypto'
 import { closeSync, constants, fsyncSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs'
 import path from 'node:path'
-import { consentClientId, endGrant, obtainConsent, type ConsentOptions } from '../../door/connectors/colibri-consent.ts'
+import { consentClientId, endGrant, obtainConsent, unnamedActionsClientId, type ConsentOptions } from '../../door/connectors/colibri-consent.ts'
 import type { ColibriCursor, ColibriCursorStore } from '../../door/connectors/colibri.ts'
 import { writeFileAtomic } from '../../services/atomic-file.ts'
 import type { ColibriLabConfig } from './config.ts'
@@ -38,7 +40,7 @@ const oneLine = (secret: string): boolean => secret.length >= 8 && !/\s/.test(se
 // ---- Files made new ----
 
 /** Make a file that is not there yet, and follow no link to do it. Throws if anything is at that name. */
-function writeNew(file: string, text: string): void {
+export function writeNew(file: string, text: string): void {
   const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
   try { writeSync(fd, text); fsyncSync(fd) } finally { closeSync(fd) }
 }
@@ -92,6 +94,24 @@ function mustBeStale(lock: string): void {
   }
 }
 
+/**
+ * Remove what a crash left of a lock being made: the temp file its text was written to. Only one
+ * that names this process's own number, which nothing running uses once the lock is in hand, or a
+ * process that is gone. One that a live process is making its lock from is left alone.
+ */
+function sweepLockTemps(lock: string): void {
+  const dir = path.dirname(lock)
+  let names: string[]
+  try { names = readdirSync(dir) } catch { return }
+  for (const name of names) {
+    if (!name.startsWith(`${path.basename(lock)}.`) || !name.endsWith('.tmp')) continue
+    const text = readNoFollow(path.join(dir, name))
+    if (text === undefined || !/^[1-9]\d{0,9}\n?$/.test(text)) continue
+    const pid = Number(text)
+    if (pid === process.pid || !pidAlive(pid)) { try { unlinkSync(path.join(dir, name)) } catch { /* gone */ } }
+  }
+}
+
 export interface GrantLock {
   /** Throws unless the lock is still this process's. Called before the grant is spent. */
   confirm(): void
@@ -123,6 +143,7 @@ export function lockGrant(file: string): GrantLock {
   }
   confirm()
   heldHere.add(lock)
+  sweepLockTemps(lock)
   return {
     confirm,
     release() {
@@ -153,7 +174,7 @@ export interface GrantStore {
  * of logs knows the newest one.
  */
 export function openGrantStore(o: { env: Env; repoRoot: string; hold?: (secret: string) => void; log?: (line: string) => void }): GrantStore {
-  const problem = secretFolderProblem(GRANT_FILE_ENV, o.env) ?? secretFileProblem(GRANT_FILE_ENV, o.env, o.repoRoot)
+  const problem = secretFolderProblem(GRANT_FILE_ENV, o.env) ?? grantFileProblem(o.env, o.repoRoot)
   if (problem) throw new Error(problem)
   const file = o.env[GRANT_FILE_ENV] as string
   const lock = lockGrant(file)
@@ -181,14 +202,49 @@ export function openGrantStore(o: { env: Env; repoRoot: string; hold?: (secret: 
   }
 }
 
-/** The key the grant is bound to, from its file. Throws, without the value, if the file cannot be used. */
-export function readDpopKey(env: Env, repoRoot: string): JsonWebKey {
+/**
+ * Why the grant file cannot be used, or undefined if it can. A file that is there and does not
+ * hold one grant cannot be ended from here either, so the line says what clears it.
+ */
+export function grantFileProblem(env: Env, repoRoot: string): string | undefined {
+  const problem = secretFileProblem(GRANT_FILE_ENV, env, repoRoot)
+  return problem?.endsWith('does not hold one secret on one line')
+    ? `${problem}, so the grant in it can be neither used nor ended from here. End it from the account's own settings (remove this app's access), then run revoke --local to remove the local files, and consent again`
+    : problem
+}
+
+/** What the key file holds: the key, and the client the grant was issued to where the file names it. */
+function readKeyFile(env: Env, repoRoot: string): { key: JsonWebKey; clientId?: string } {
   const text = readSecretFile(DPOP_FILE_ENV, env, repoRoot)
   let jwk: unknown
   try { jwk = JSON.parse(text) } catch { jwk = undefined }
-  const k = jwk as JsonWebKey | undefined
+  const k = jwk as (JsonWebKey & { client_id?: unknown }) | undefined
   if (!k || typeof k !== 'object' || k.kty !== 'EC' || k.crv !== 'P-256' || typeof k.d !== 'string') throw new Error(`${DPOP_FILE_ENV} points at a file that does not hold a P-256 key`)
-  return k
+  const { client_id: clientId, ...key } = k
+  return { key, ...(typeof clientId === 'string' ? { clientId } : {}) }
+}
+
+/** The key the grant is bound to, from its file. Throws, without the value, if the file cannot be used. */
+export function readDpopKey(env: Env, repoRoot: string): JsonWebKey {
+  return readKeyFile(env, repoRoot).key
+}
+
+/**
+ * The client the stored grant was issued to. The key file names it; one that names none holds a
+ * grant for the room with no action named.
+ */
+export function storedClientId(env: Env, repoRoot: string, space: string): string {
+  return readKeyFile(env, repoRoot).clientId ?? unnamedActionsClientId(space)
+}
+
+/**
+ * Why the stored grant is not one a start signs in with, or undefined when it is: it was issued to
+ * another client than this config makes, which a server refuses. The client's name follows from the
+ * room and from what is asked for in it.
+ */
+export function storedGrantProblem(env: Env, repoRoot: string, space: string): string | undefined {
+  if (storedClientId(env, repoRoot, space) === consentClientId(space)) return undefined
+  return 'the stored Colibri grant was given for something other than this config asks for: another room, or more in the room than the agent does (to read it, and to make and remove its own messages and reactions). It is not used. Run consent --replace to end it and get a new one'
 }
 
 // ---- The cursor ----
@@ -257,11 +313,14 @@ export async function consentCommand(o: GrantCommand & { paste?: ConsentOptions[
   try {
     if (exists(grantFile)) {
       if (!o.replace) throw new Error(`a grant is already stored (${GRANT_FILE_ENV}). Run revoke to end it, or consent --replace to end it and get a new one`)
+      const unusable = grantFileProblem(o.env, o.repoRoot)
+      if (unusable) throw new Error(`${unusable}. Nothing was changed`)
       const old = readSecretFile(GRANT_FILE_ENV, o.env, o.repoRoot)
-      let oldKey: JsonWebKey
-      try { oldKey = readDpopKey(o.env, o.repoRoot) } catch (err) { throw new Error(`${noKey(err as Error)}. Nothing was changed`) }
+      let oldKey: { key: JsonWebKey; clientId?: string }
+      try { oldKey = readKeyFile(o.env, o.repoRoot) } catch (err) { throw new Error(`${noKey(err as Error)}. Nothing was changed`) }
       lock.confirm()
-      try { await endGrant({ ...net, did: o.colibri.did, clientId, grant: old, dpopKey: oldKey }) } catch (err) {
+      // Ended under the name it was issued to, which is not always the one this config makes now.
+      try { await endGrant({ ...net, did: o.colibri.did, clientId: oldKey.clientId ?? unnamedActionsClientId(o.colibri.space), grant: old, dpopKey: oldKey.key }) } catch (err) {
         throw new Error(`the stored grant could not be ended at the server (${(err as Error).message}). Nothing was changed`)
       }
       unlinkSync(grantFile)
@@ -270,7 +329,7 @@ export async function consentCommand(o: GrantCommand & { paste?: ConsentOptions[
     const got = await obtainConsent({
       ...net, did: o.colibri.did, space: o.colibri.space, paste: o.paste,
       show: (url, how) => {
-        o.say('Open this address in a browser and sign in as the agent account. It asks for one room: its messages and reactions, and who holds which role.')
+        o.say('Open this address in a browser and sign in as the agent account. It asks for one room: to read it, to make and remove its own messages and reactions, and to read who holds which role.')
         o.say('')
         o.say(`  ${url}`)
         o.say('')
@@ -283,14 +342,14 @@ export async function consentCommand(o: GrantCommand & { paste?: ConsentOptions[
       lock.confirm()
       if (!oneLine(got.grant)) throw new Error('the grant is not one secret on one line')
       // The key first: a key with no grant is of no use to anyone, a grant with no key cannot be ended.
-      writeFileAtomic(dpopFile, `${JSON.stringify(got.dpopKey)}\n`, { mode: 0o600 })
+      writeFileAtomic(dpopFile, `${JSON.stringify({ ...got.dpopKey, client_id: got.clientId })}\n`, { mode: 0o600 })
       writeFileAtomic(grantFile, `${got.grant}\n`, { mode: 0o600 })
     } catch (err) {
       const ended = await endGrant({ ...net, did: o.colibri.did, clientId, grant: got.grant, dpopKey: got.dpopKey })
         .then(() => 'It has been ended at the server', (e: Error) => `It could NOT be ended at the server (${e.message}); end it from the account's own settings`)
       throw new Error(`the grant could not be stored (${(err as Error).message}). ${ended}`)
     }
-    o.say(`The grant is stored (${GRANT_FILE_ENV}), and the key it is bound to (${DPOP_FILE_ENV}). Starting an agent on Colibri is not available yet.`)
+    o.say(`The grant is stored (${GRANT_FILE_ENV}), and the key it is bound to (${DPOP_FILE_ENV}). The agent signs in with them at its next start.`)
   } finally { lock.release() }
 }
 
@@ -312,24 +371,35 @@ export async function revokeCommand(o: GrantCommand & { local?: boolean }): Prom
   const grantFile = o.env[GRANT_FILE_ENV] as string
   const dpopFile = o.env[DPOP_FILE_ENV] as string
   if (o.local) {
+    if (path.resolve(grantFile) === path.resolve(dpopFile)) throw new Error(`${GRANT_FILE_ENV} and ${DPOP_FILE_ENV} name the same file. Each secret has its own. Nothing was removed`)
+    // Looked at before anything is removed, so that it removes both or says why it removed neither.
+    for (const [name, file] of [[GRANT_FILE_ENV, grantFile], [DPOP_FILE_ENV, dpopFile]]) {
+      let stat
+      try { stat = lstatSync(file) } catch { continue }
+      if (stat.isDirectory()) throw new Error(`${name} points at a folder, not a file. Nothing was removed`)
+    }
     const lock = lockGrant(grantFile)
     try {
       const there = [grantFile, dpopFile].filter(exists)
       if (there.length === 0) throw new Error('neither the grant file nor the key file is there. Nothing was removed')
-      for (const file of there) unlinkSync(file)
+      for (const file of there) {
+        try { unlinkSync(file) } catch (err) {
+          throw new Error(`${file === grantFile ? 'the grant file' : 'the key file'} could not be removed (${(err as NodeJS.ErrnoException).code ?? 'error'}). Remove it by hand`)
+        }
+      }
       o.say(`Removed from this machine: ${there.length === 2 ? 'the grant file and the key file' : there[0] === grantFile ? 'the grant file' : 'the key file'}. The grant was NOT ended at the server: if it was not ended before, end it from the account's own settings (remove this app's access).`)
     } finally { lock.release() }
     return
   }
-  const problem = secretFileProblem(GRANT_FILE_ENV, o.env, o.repoRoot)
+  const problem = grantFileProblem(o.env, o.repoRoot)
   if (problem) throw new Error(problem)
   const lock = lockGrant(grantFile)
   try {
     const grant = readSecretFile(GRANT_FILE_ENV, o.env, o.repoRoot)
-    let dpopKey: JsonWebKey
-    try { dpopKey = readDpopKey(o.env, o.repoRoot) } catch (err) { throw new Error(`${noKey(err as Error)}. The grant file is left in place`) }
+    let held: { key: JsonWebKey; clientId?: string }
+    try { held = readKeyFile(o.env, o.repoRoot) } catch (err) { throw new Error(`${noKey(err as Error)}. The grant file is left in place`) }
     lock.confirm()
-    try { await endGrant({ plcUrl: o.colibri.plcUrl, env: o.env, ...o.net, did: o.colibri.did, clientId: consentClientId(o.colibri.space), grant, dpopKey }) } catch (err) {
+    try { await endGrant({ plcUrl: o.colibri.plcUrl, env: o.env, ...o.net, did: o.colibri.did, clientId: held.clientId ?? unnamedActionsClientId(o.colibri.space), grant, dpopKey: held.key }) } catch (err) {
       throw new Error(`the server did not confirm that the grant is ended (${(err as Error).message}). The grant file is left in place`)
     }
     unlinkSync(grantFile)
