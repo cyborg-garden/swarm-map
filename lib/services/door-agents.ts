@@ -45,7 +45,7 @@ import type { DoorLauncher, GrantChild, LauncherGrantEvent, SupervisedApp } from
 import { tailLogFile } from './harness'
 import {
   COLIBRI_GUIDANCE, COLIBRI_NOT_OFFERED, colibriCodesIn, colibriEnabled, colibriGrantCommand, colibriRoomView, colibriSecretEnv, colibriSecretFiles, colibriSignedIn,
-  colibriPageLines, CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, consentUrlProblem, prepareColibriSecrets, REVOKE_GUIDANCE, SIGN_IN_FIRST,
+  colibriPageLines, colibriPageSecretProblems, colibriSecretPlaceProblems, CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, consentUrlProblem, prepareColibriSecrets, REVOKE_GUIDANCE, SIGN_IN_FIRST,
   type ColibriConsentView, type ColibriRoomView, type ColibriSecretFiles, type ColibriSignOutView,
 } from './door-colibri'
 import {
@@ -514,19 +514,20 @@ export class DoorAgentService implements DoorRuntimeAdapter {
 
   /**
    * `colibriView` as a page is given it, with how a sign-in stands. A page signs the bot in and out
-   * through the service, so it is given no command and no path: not the two files', not in a line
-   * of the launcher's (its word and what to do next stand in), and not the start script's own.
+   * through the service, so it is given no sign-in command, no path to the grant or its key, and no
+   * text of the launcher's: a line of a dry run is its word and what to do next, or one fixed sentence.
+   * The supervisor command is given as on a Discord page, and names the start script and the log.
    */
   colibriPage(id: string): Omit<ColibriAgentView, 'colibri' | 'supervisor'> & {
     supervisor: { command: string }
     colibri: { signIn: { stored: boolean }; consent: ColibriConsentView; room: ColibriRoomView | null }
   } {
     const view = this.colibriView(id)
-    const dir = this.signInFiles(id).dir
+    const place = colibriSecretPlaceProblems(this.signInFiles(id), this.repoRoot)
     return {
       ...view,
-      dryRun: view.dryRun ? { ...view.dryRun, lines: colibriPageLines(view.dryRun.lines, dir) } : null,
-      problems: { rules: view.problems.rules, secrets: colibriPageLines(view.problems.secrets, dir) },
+      dryRun: view.dryRun ? { ...view.dryRun, lines: colibriPageLines(view.dryRun.lines, { ready: view.dryRun.result === 'ready' }) } : null,
+      problems: { rules: view.problems.rules, secrets: colibriPageSecretProblems(view.problems.secrets, place) },
       supervisor: { command: view.supervisor.command },
       colibri: { signIn: { stored: view.colibri.signIn.stored }, consent: this.consentViewOf(id), room: view.colibri.room },
     }
@@ -906,10 +907,12 @@ export class DoorAgentService implements DoorRuntimeAdapter {
       }
       // The child of a sign-in has read the config and holds the grant's lock: the rules stay as they are until it has ended.
       if (this.consentUnderWay(id)) throw new DoorError(409, 'Not saved. A sign-in as the bot is under way for this agent. Finish it in the browser, or cancel it, then save again')
-      // A grant is for one account in one room. One that is stored would be left behind by a change of either, good at the old account's server.
+      // A grant is for one account in one room, and it is used and ended at the server that the account
+      // directory names for that account. One that is stored would be left behind by a change of any of
+      // the three, good at the old server. Nothing else in the rules decides where a grant goes.
       if (isColibriRecord(current) && fs.existsSync(this.signInFiles(id).grantFile)) {
         const [was, next] = [current.rules.colibri, (checked.rules as ColibriDoorRecord['rules']).colibri]
-        if (was.did !== next.did || was.space !== next.space) {
+        if (was.did !== next.did || was.space !== next.space || was.plcUrl !== next.plcUrl) {
           throw new DoorError(409, 'Not saved. The stored sign-in was given by the bot account for the room on record, and would not fit the new one. Sign the bot out first, then save again')
         }
       }

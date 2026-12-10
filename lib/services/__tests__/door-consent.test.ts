@@ -20,7 +20,7 @@ import { browse, FAKE_AGENT, FAKE_ROOM, startConsentServer, type ConsentServer }
 import { REVOKE_FAILURES } from '@/lib/lab/pi-discord/colibri'
 import { AuditService } from '../audit'
 import { DoorAgentService, DoorError } from '../door-agents'
-import { COLIBRI_GUIDANCE, COLIBRI_OFF, COLIBRI_SWITCH, CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, colibriSecretFiles, consentUrlProblem, REVOKE_GUIDANCE } from '../door-colibri'
+import { COLIBRI_GUIDANCE, COLIBRI_OFF, SIGN_IN_PLACE_PROBLEM, COLIBRI_SWITCH, CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, colibriSecretFiles, consentUrlProblem, REVOKE_GUIDANCE } from '../door-colibri'
 import { grantEventOf, runGrantChild, spawnGrantChild, type DoorLauncher, type GrantChild, type LauncherGrantEvent } from '../door-launcher'
 import { doorAgentPaths } from '../door-record'
 import { Storage } from '../storage'
@@ -372,11 +372,12 @@ describe('saving rules, and removing, around a sign-in', () => {
     expect((await save(w, { botLoopLimit: 3 }, 2)).record.version).toBe(3)
   })
 
-  it('with a sign-in stored, a save that changes the bot account or the room is refused: sign the bot out first', async () => {
+  it('with a sign-in stored, a save that changes the bot account, the room or the account directory is refused: sign the bot out first', async () => {
     const w = world()
     await filled(w)
     w.signIn()
-    for (const change of [{ did: 'did:plc:otherotherotherotherothe' }, { space: FAKE_ROOM.replace('/garden', '/greenhouse') }]) {
+    // The account, the room, and the directory the account's server is looked up in: all a stored sign-in is tied to.
+    for (const change of [{ did: 'did:plc:otherotherotherotherothe' }, { space: FAKE_ROOM.replace('/garden', '/greenhouse') }, { plcUrl: 'https://directory.example.com' }]) {
       const err = await refusal(() => save(w, change, 2))
       expect([err.status, err.message]).toEqual([409, 'Not saved. The stored sign-in was given by the bot account for the room on record, and would not fit the new one. Sign the bot out first, then save again'])
     }
@@ -389,7 +390,7 @@ describe('saving rules, and removing, around a sign-in', () => {
     w.signIn()
     expect((await save(w, { botLoopLimit: 3, adminDids: ['did:plc:adminadminadminadminadmi', 'did:plc:otherotherotherotherothe'] }, 2)).record.version).toBe(3)
     fs.rmSync(w.files.grantFile)
-    expect((await save(w, { did: 'did:plc:otherotherotherotherothe', space: FAKE_ROOM.replace('/garden', '/greenhouse') }, 3)).record.version).toBe(4)
+    expect((await save(w, { did: 'did:plc:otherotherotherotherothe', space: FAKE_ROOM.replace('/garden', '/greenhouse'), plcUrl: 'https://directory.example.com' }, 3)).record.version).toBe(4)
   })
 
   it('an agent that is removed and made again under the same name starts with no sign-in on record', async () => {
@@ -406,38 +407,64 @@ describe('saving rules, and removing, around a sign-in', () => {
 })
 
 describe('what a page is given for an agent on Colibri', () => {
-  it('says to sign in from here, gives no command, no path to the two files and no start script path', async () => {
+  it('says to sign in from here and gives the supervisor command as a Discord page has it: no sign-in command, no sign-in file path', async () => {
     const w = world()
     await filled(w)
     const page = w.svc.colibriPage('h_pi_one')
     expect(page.problems.secrets).toEqual(['Sign in as the bot first: no sign-in is stored for this agent. Start a sign-in here, signed in as the bot account, then start again'])
     expect(page.colibri).toEqual({ signIn: { stored: false }, consent: { state: 'none', signedIn: false }, room: null })
-    expect(Object.keys(page.supervisor)).toEqual(['command'])
+    // The command a supervisor is given, start script and log named in it, as on a Discord page.
+    expect(page.supervisor).toEqual({ command: w.svc.colibriView('h_pi_one').supervisor.command })
+    expect(page.supervisor.command).toContain(w.paths.startScript)
     expect(JSON.stringify(page)).not.toContain(w.files.dir)
     // The service's own view keeps what a terminal needs.
     expect(w.svc.colibriView('h_pi_one').colibri.signIn.grantFile).toBe(w.files.grantFile)
   })
 
-  it('a line of the launcher that carries a path is given as its word and what to do next, or with the path taken out', async () => {
+  it('a line of the launcher reaches the page as its word and what to do next, or not at all: no text of the launcher is passed on', async () => {
     const w = world()
     await filled(w)
     w.signIn()
     const lock = `${w.files.grantFile}.lock`
-    fs.writeFileSync(w.paths.dryRun, JSON.stringify({ at: NOW.toISOString(), result: 'secrets-missing', lines: [
+    const real = `/private${w.files.grantFile}`
+    const lines = [
       `FAIL  the Colibri grant is in use by another process (pid 77). Stop that one first; if it is not an agent, remove ${lock} code=locked`,
       `FAIL  something about ${w.files.dpopFile} with no word`,
+      'FAIL  cannot read /Users/someone/My Data/door-agents/h_pi_one/secrets/grant just now',
+      `FAIL  ${real} is not a file`,
+      'FAIL  the server at https://pds.example.com/xrpc said: FAKE-REMOTE-TEXT <b>try again</b>',
+      'FAIL  a word that is not the launcher\'s code=made-up-word',
       'FAIL  S1   only the door answers',
       'RESULT: the cell is sealed, but the secret files are not in place yet.',
-    ] }))
+    ]
+    fs.writeFileSync(w.paths.dryRun, JSON.stringify({ at: NOW.toISOString(), result: 'secrets-missing', lines }))
     const page = w.svc.colibriPage('h_pi_one')
-    expect(page.dryRun?.lines).toEqual([
-      `locked: ${COLIBRI_GUIDANCE.locked}`,
-      'FAIL  something about [a sign-in file] with no word',
-      'FAIL  S1   only the door answers',
-      'RESULT: the cell is sealed, but the secret files are not in place yet.',
-    ])
+    expect(page.dryRun).toMatchObject({ result: 'secrets-missing', lines: [`locked: ${COLIBRI_GUIDANCE.locked}`, "The launcher refused; see the agent's log"] })
+    const text = JSON.stringify(page.dryRun)
+    for (const gone of [w.files.dir, 'My Data', '/private', 'pds.example.com', 'FAKE-REMOTE-TEXT', 'made-up-word', 'only the door answers']) expect(text.includes(gone), gone).toBe(false)
+    // The service's own view keeps every line as the launcher wrote it.
+    expect(w.svc.colibriView('h_pi_one').dryRun?.lines).toEqual(lines)
+  })
+
+  it('a dry run that found nothing wrong gives the page its result and no line', async () => {
+    const w = world()
+    await filled(w)
+    w.signIn()
+    fs.writeFileSync(w.paths.dryRun, JSON.stringify({ at: NOW.toISOString(), result: 'ready', lines: ['PASS  S1   only the door answers', 'RESULT: ready to start.'] }))
+    expect(w.svc.colibriPage('h_pi_one').dryRun).toMatchObject({ result: 'ready', lines: [] })
+  })
+
+  it("a problem with the folder of the sign-in files is said in the page's own sentence", async () => {
+    const w = world()
+    await filled(w)
+    fs.chmodSync(w.files.dir, 0o777)
+    const raw = w.svc.colibriView('h_pi_one').problems.secrets
+    // The launcher's sentence names its own variable, which a page has no use for.
+    expect(raw.some((l) => l.includes('SMLAB_COLIBRI_'))).toBe(true)
+    const page = w.svc.colibriPage('h_pi_one')
+    expect(page.problems.secrets).toContain(SIGN_IN_PLACE_PROBLEM)
+    expect(JSON.stringify(page.problems)).not.toContain('SMLAB_COLIBRI_')
     expect(JSON.stringify(page)).not.toContain(w.files.dir)
-    expect(w.svc.colibriView('h_pi_one').dryRun?.lines[0]).toContain(lock)
   })
 })
 

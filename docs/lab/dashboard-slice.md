@@ -234,16 +234,20 @@ that names this server's own host and port when a browser sends one
 (`lib/auth/own-page.ts`). Anything else answers 403 and runs nothing.
 
 **What an answer holds.** Words, counts, the sentences above, and the address while the sign-in
-waits. No path to the grant file or the key file, and no command that names them:
-`GET .../door/colibri` leaves out what `colibriView` holds for a terminal, the start script's
-path among it, says to start a sign-in here where a terminal is told to run the consent command,
-and gives a launcher line that names one of the two files as its word and what to do next. An audit line of a
+waits. No path to the grant file or the key file, no command that names them, and no text of
+the launcher's. `GET .../door/colibri` gives `supervisor.command` as a Discord page has it (it
+names the start script and the log), says to start a sign-in here where a terminal is told to run
+the consent command, and gives each line of a dry run that ends with one of the launcher's words
+as that word and what to do next. Every other line together is one fixed sentence, "The launcher
+refused; see the agent's log", so a path in any spelling, or what a server said, does not reach
+a page. `colibriView` keeps the lines as written, for a terminal. An audit line of a
 sign-in (`door:sign-in`) or a sign-out (`door:sign-out`) holds who, the agent, and the outcome
 word, with the launcher's word where it failed.
 
 **Rules and a stored sign-in.** A rules save is refused (409) while a sign-in is under way.
-With a sign-in stored, a save that changes the bot account or the room is refused (409) and says
-to sign the bot out first: the grant belongs to the account and room on record. Any other change
+With a sign-in stored, a save that changes the bot account, the room or the account directory
+(`plcUrl`) is refused (409) and says to sign the bot out first: the grant belongs to the account
+and room on record, and is ended at the server that directory names. Any other change
 saves. Removing an agent also forgets how its last sign-in ended.
 
 **One machine.** The browser that opens the consent page and Swarm Map run on the same machine:

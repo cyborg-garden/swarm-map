@@ -129,19 +129,31 @@ export function colibriGrantCommand(command: 'consent' | 'revoke', files: Colibr
 /** The same, for a page that can start the sign-in itself: it is given no command. */
 export const SIGN_IN_FIRST_HERE = 'Sign in as the bot first: no sign-in is stored for this agent. Start a sign-in here, signed in as the bot account, then start again'
 
+/** What a page is given for any line of the launcher's that ends with none of its words. */
+export const LAUNCHER_REFUSED = "The launcher refused; see the agent's log"
+
+/** What a page is given where the folder for the sign-in files is not as it should be, in place of the launcher's sentence. */
+export const SIGN_IN_PLACE_PROBLEM = 'The folder Swarm Map keeps for the sign-in files is not as it should be: it must be one only this user can open. A dry run in a terminal on this machine says where it is'
+
 /**
- * Lines for a page, from lines that may name where the sign-in files are. A line that names a
- * path under `dir` is given as the launcher's word and what to do next where it ends with a word,
- * and otherwise with the path taken out. No path under `dir` is left in any of them.
+ * The launcher's lines, as a page is given them. No text of the launcher's is passed on: a line may
+ * name a path, in any spelling, or repeat what a server said. A line that ends with one of the
+ * launcher's words is given as that word and what to do next. All the others together are one fixed
+ * sentence, and nothing at all where the dry run found nothing wrong.
  */
-export function colibriPageLines(lines: string[], dir: string): string[] {
-  return lines.map((line) => {
-    if (line === SIGN_IN_FIRST) return SIGN_IN_FIRST_HERE
-    if (!line.includes(dir)) return line
-    const [code] = colibriCodesIn([line])
-    if (code !== undefined) return `${code}: ${COLIBRI_GUIDANCE[code]}`
-    return line.split(dir).map((part, i) => (i === 0 ? part : part.replace(/^[^\s'"`)]*/, ''))).join('[a sign-in file]')
-  })
+export function colibriPageLines(lines: string[], o: { ready: boolean }): string[] {
+  const coded = colibriCodesIn(lines).map((code) => `${code}: ${COLIBRI_GUIDANCE[code]}`)
+  const others = lines.some((line) => colibriCodesIn([line]).length === 0)
+  return [...coded, ...(others && !o.ready ? [LAUNCHER_REFUSED] : [])]
+}
+
+/**
+ * Swarm Map's own sentences about the secret files, as a page is given them. `place` holds the ones
+ * about the folder for the sign-in files, in the launcher's words: each is given as one sentence of the page's own. The one
+ * that says to sign in first says to do it here. The rest name only files the operator named.
+ */
+export function colibriPageSecretProblems(problems: string[], place: string[]): string[] {
+  return [...new Set(problems.map((line) => (line === SIGN_IN_FIRST ? SIGN_IN_FIRST_HERE : place.includes(line) ? SIGN_IN_PLACE_PROBLEM : line)))]
 }
 
 /** What a start says when no grant is stored. */
