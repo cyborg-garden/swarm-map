@@ -218,11 +218,18 @@ the supervisor command, and signing out and removing.
   settled answer makes the page read its view again; what the page shows of the sign-in is
   what that view says, and nothing it remembers. **Cancel** is offered while it waits. The
   address is a link's target only and is not written on the page.
-- **A refused save.** The reasons come under the names of settings. The page shows no name:
-  it says which fields to check by their labels, and beside each of the three fields says why
-  in its own words, worked out from what is in the field. What cannot be added to who can
-  approve (the bot account itself, or what is no account id) stays in the box with the reason
-  under it.
+- **A refused save.** The reasons come under the names of settings. The page shows no name and
+  none of those sentences: `components/harness/colibri-save-problems.ts` has, for each setting
+  the check can name, the field it is filled in at, where that field is, and one sentence for
+  what it needs. The card names the first field, where it is, and what is wrong; the others
+  are said under their fields, or at the top of a part that draws its fields with a card of
+  its own. A setting the page does not know is one general sentence that names nothing. The
+  test gets its lines from the check itself, by setting each part of a whole record wrong in
+  turn. What cannot be added to who can approve (the bot account itself, or what is no
+  account id) stays in the box with the reason under it.
+- **While a sign-in waits** the link and **Cancel** stay whatever else is changed, the three
+  fields are locked with one line that says why, and **Save** comes back once the sign-in is
+  settled.
 - **Refusals.** A card shows the sentence the route gives for the word, as it is. The page reads
   the word and never the sentence. The lines a refused start answers with are not drawn: the
   refusal is read from `GET .../door/colibri`, where each line is a word and its sentence, or the

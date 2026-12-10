@@ -18,7 +18,7 @@ import { parseConfig } from '@/lib/lab/pi-discord/config'
 import { START_REFUSALS, START_WARNINGS } from '@/lib/lab/pi-discord/colibri'
 import { COLIBRI_GUIDANCE, colibriPageGuidance, COLIBRI_OFF, CONSENT_GUIDANCE, LAUNCHER_REFUSED, REVOKE_GUIDANCE, CLEARED_NOT_ENDED } from '@/lib/services/door-colibri'
 import { DOOR_PAGE_HEADERS } from './add-door-agent-dialog'
-import { botAccountProblem, channelProblem, ColibriAgentPage, dryRunLine, EXAMPLE_ACCOUNT, EXAMPLE_CHANNEL, inOrder, labelOf, SIGN_IN_POLL_MAX_MS, SIGN_IN_POLL_MS, signInAddress, signInPollMs } from './colibri-agent-page'
+import { botAccountProblem, channelProblem, ColibriAgentPage, dryRunLine, EXAMPLE_ACCOUNT, EXAMPLE_CHANNEL, inOrder, SIGN_IN_POLL_MAX_MS, SIGN_IN_POLL_MS, signInAddress, signInPollMs } from './colibri-agent-page'
 
 const nav = vi.hoisted(() => ({ push: vi.fn() }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), loading: vi.fn() } }))
@@ -269,25 +269,58 @@ describe('the page of a door agent on Colibri', () => {
     expect(parseConfig({ ...body.rules, model: MODEL }, { colibri: true }).errors).toEqual([])
   })
 
-  it('a refused save is said by the labels of the fields, beside the field it belongs to, and never by the setting\'s own name', async () => {
+  it('a refused save names the field and says what is wrong with it, in the card and beside the field, and never by the setting\'s own name', async () => {
     current = READY({ colibri: { ...FILLED, adminDids: [BOT] } })
     await openPage()
     answers[`PUT /api/harnesses/${ID}/door/rules`] = { status: 422, body: { error: 'Not saved. The rules were refused', details: [
-      'colibri.adminDids[0]: the agent\'s own account cannot be its admin', 'colibri.space: must be the channel\'s space', 'colibri.did: must be a DID', 'model.baseUrl: must be an https URL', 'colibri.botRoster[0]: must be a DID',
+      'model.baseUrl: must be https', "colibri.bots: 'mentions' hears the bots on botRoster and no other, and botRoster is empty. Name the bots, or set bots to 'none'",
+      'colibri.adminDids[0]: the agent\'s own account cannot be its admin', 'colibri.space: must be the channel\'s space', 'colibri.did: must be a DID',
+      'tools.mode.file_write: with shell set to ask, writing files has to ask too (or be off)', 'policy: a channel that hears anyone is not built for Pi with tools', 'colibri.somethingNew: no',
     ] } }
     openMore()
     openSection('Model and budget')
     fireEvent.change(field('model.id'), { target: { value: 'other/model' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(card()).toHaveTextContent('Check Who can approve, Channel, Bot account, Model base URL (under More), Named bots (under More), then save again.'))
+    // The card: the first field, with what is wrong with it. The three fields of the page come first.
+    await waitFor(() => expect(card()).toHaveTextContent('Who can approve: The bot account is on this list. The bot cannot approve its own requests: take it off.'))
+    expect(card()).toHaveTextContent('7 more things come after this.')
     expect(screen.getAllByRole('alert')).toHaveLength(1)
     // Each of the three fields says its own, worked out from what is in it.
-    expect(screen.getByText('The bot account is on this list. The bot cannot approve its own requests: take it off.')).toBeInTheDocument()
+    expect(screen.getByText('The bot account is on this list. The bot cannot approve its own requests: take it off.', { selector: 'label span' })).toBeInTheDocument()
     expect(screen.getByText(`The channel was not taken. Its reference is needed. It looks like ${EXAMPLE_CHANNEL}.`)).toBeInTheDocument()
     expect(screen.getByText(`The bot account was not taken. Its account id is needed. It looks like ${EXAMPLE_ACCOUNT}.`)).toBeInTheDocument()
-    expect(document.body.textContent).not.toMatch(/adminDids|colibri\.(did|space|bot)|model\.baseUrl|botRoster|its admin|must be a DID|the channel's space/)
-    // A setting the page has no field for is still not named.
-    expect([labelOf('colibri.adminDids[3]'), labelOf('tools.shell.mode'), labelOf('something.new')]).toEqual([{ label: 'Who can approve', under: 'page' }, { label: 'Tools', under: 'more' }, { label: 'A setting', under: 'more' }])
+    // A field under More says its own under it, once its part is open.
+    expect(field('model.baseUrl').closest('label')).toHaveTextContent('It needs to be an https address ending in /v1, with no password or query in it.')
+    openSection('Who else it hears')
+    expect(screen.getByText('Other bots').closest('label')).toHaveTextContent('To hear the named bots, name at least one under Named bots. Or choose to ignore all of them.')
+    // A part drawn by a card of its own says them at its top, each with the name of what it is about.
+    openSection('Tools')
+    const tools = screen.getByText('Tools', { selector: 'summary' }).closest('details')!
+    expect(tools).toHaveTextContent('Tools: With the shell set to ask first, writing files has to ask first too, or be off.')
+    expect(tools).toHaveTextContent('Tools: The tools switched on do not go with this harness, or with who the agent hears.')
+    expect(document.body.textContent).not.toMatch(/adminDids|colibri\.(did|space|bot|some)|model\.baseUrl|botRoster|file_write|policy:|its admin|must be a DID|the channel's space|A setting \(/)
+  })
+
+  it('a refused save for a setting under More says where the field is and what is wrong, and one the page does not know is one honest sentence', async () => {
+    current = READY()
+    await openPage()
+    const refuseWith = async (details: string[]) => {
+      answers[`PUT /api/harnesses/${ID}/door/rules`] = { status: 422, body: { error: 'Not saved. The rules were refused', details } }
+      fireEvent.change(field('colibri.space'), { target: { value: `${ROOM}${Math.random() < 2 ? 'x' : ''}${details.length}` } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(sent.length).toBeGreaterThan(0))
+      await waitFor(() => expect(screen.queryByRole('alert')).not.toBeNull())
+      sent = []
+    }
+    await refuseWith(["colibri.bots: 'mentions' hears the bots on botRoster and no other, and botRoster is empty. Name the bots, or set bots to 'none'"])
+    expect(card()).toHaveTextContent('Other bots, under More in Who else it hears: To hear the named bots, name at least one under Named bots. Or choose to ignore all of them.')
+    expect(within(card()).getByRole('button', { name: 'Open More' })).toBeInTheDocument()
+    await refuseWith(['tools.web.approval: an agent that hears anyone reads the public web only with an admin\'s yes', 'x: y'])
+    expect(card()).toHaveTextContent('Each address or search, under More in Tools: An agent that hears anyone reads the public web only with a yes from someone who can approve.')
+    await refuseWith(['colibri.somethingNew: no', 'colibri.other_new: no', 'colibri.third: no'])
+    expect(card()).toHaveTextContent('A setting this page has no field for: Something in the settings was not taken, and this page cannot say what. Nothing was saved.')
+    expect(card()).not.toHaveTextContent('come after this')
+    expect(document.body.textContent).not.toMatch(/somethingNew|other_new|colibri\.(did|space|bot|some|other|third)|an admin's yes|botRoster/)
   })
 
   it('what cannot be added to who can approve is not dropped without a word: the bot itself, and what is no account id', async () => {
@@ -353,6 +386,80 @@ describe('the page of a door agent on Colibri', () => {
     // Neither the answer to the click nor any answer to the asking opened a tab or moved this one.
     expect(opened).toEqual([])
     expect(window.location.href).not.toContain('pds.example.com')
+  })
+
+  it('while a sign-in waits the link and Cancel stay, the three fields are locked with one line that says why, and a change under More waits for it', async () => {
+    current = READY({ consent: { state: 'waiting', url: CONSENT_PAGE, startedAt: '2026-11-16T12:00:00.000Z' } })
+    await openPage()
+    for (const name of ['colibri.did', 'colibri.space']) expect(field(name).matches(':disabled'), name).toBe(true)
+    expect(screen.getByText('Who can approve').closest('label')!.querySelector('input')!.matches(':disabled')).toBe(true)
+    expect(screen.getByText('Finish or cancel the sign-in to change these.')).toBeInTheDocument()
+    // A change under More: the link and Cancel are still there, and Save is not offered until the sign-in is settled.
+    openMore()
+    openSection('Model and budget')
+    fireEvent.change(field('model.id'), { target: { value: 'other/model' } })
+    expect(status()).toBe('Finish or cancel the sign-in, then save your changes.')
+    expect(screen.getByRole('link', { name: 'Open the sign-in tab' })).toHaveAttribute('href', CONSENT_PAGE)
+    expect(primary()).toEqual(['Cancel'])
+    answers[`DELETE /api/harnesses/${ID}/door/consent`] = () => {
+      current = READY({ consent: { state: 'cancelled', startedAt: '2026-11-16T12:00:00.000Z' } })
+      return { status: 200, body: current.colibri.consent }
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(primary()).toEqual(['Save']))
+    expect(field('colibri.did').matches(':disabled')).toBe(false)
+    expect(field('model.id').value).toBe('other/model')
+    expect(screen.queryByText('Finish or cancel the sign-in to change these.')).toBeNull()
+  })
+
+  it('a tab that is looked at again while an answer is still out does not ask a second time over it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const key = `GET /api/harnesses/${ID}/door/consent`
+      const consentAsks = () => asks.filter((u) => u.endsWith('/door/consent')).length
+      current = READY({ consent: { state: 'waiting', url: CONSENT_PAGE, startedAt: '2026-11-16T12:00:00.000Z' } })
+      await openPage()
+      delays[key] = SIGN_IN_POLL_MS * 4
+      await act(async () => { await vi.advanceTimersByTimeAsync(SIGN_IN_POLL_MS + 100) })
+      expect(consentAsks()).toBe(1)
+      // Hidden and seen again, twice, with that answer still out.
+      for (let i = 0; i < 2; i++) {
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
+        await act(async () => { document.dispatchEvent(new Event('visibilitychange')); await vi.advanceTimersByTimeAsync(100) })
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => false })
+        await act(async () => { document.dispatchEvent(new Event('visibilitychange')); await vi.advanceTimersByTimeAsync(100) })
+      }
+      expect([consentAsks(), atOnce[key]]).toEqual([1, 1])
+      // Once it has come, the asking goes on as before.
+      await act(async () => { await vi.advanceTimersByTimeAsync(SIGN_IN_POLL_MS * 8) })
+      expect(consentAsks()).toBeGreaterThan(1)
+      expect(atOnce[key]).toBe(1)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('nothing the page says outside More uses another word for the bot account, the channel or who can approve, in any state and for any word', async () => {
+    const banned = /\b(admins?|rooms?|writers?|grants?|consent|oauth|launcher|announce[sd]?)\b|\b(the|its|this|that) space\b/i
+    const said = (): string => {
+      // What is typed into a field, and an example of what to type, is a value and not the page's wording.
+      const copy = document.body.cloneNode(true) as HTMLElement
+      for (const el of copy.querySelectorAll('input, details > :not(summary)')) el.remove()
+      return (copy.textContent ?? '').replaceAll(EXAMPLE_CHANNEL, '').replaceAll(EXAMPLE_ACCOUNT, '').replace(/did:plc:[a-z0-9]+/g, '')
+    }
+    const states: Array<() => ReturnType<typeof page>> = [
+      NEW, NEEDS_MODEL, () => READY(), () => SIGNED_IN(), () => SIGNED_IN({ status: RUNNING, room: LIVE }), () => SIGNED_IN({ status: RUNNING, room: { ...LIVE, waitingForAgent: true } }),
+      () => READY({ consent: { state: 'waiting', url: CONSENT_PAGE } }), () => READY({ consent: { state: 'waiting', url: 'http://plain.example.com/' } }),
+      ...[...START_REFUSALS, ...START_WARNINGS].map((code) => () => SIGNED_IN({ dryRun: { at: '2026-11-16T12:01:00.000Z', result: 'not-ready', lines: [`${code}: ${colibriPageGuidance(code)}`, LAUNCHER_REFUSED] } })),
+      ...START_WARNINGS.map((code) => () => SIGNED_IN({ status: RUNNING, room: { ...LIVE, warned: [{ code, guidance: colibriPageGuidance(code) }] } })),
+      ...Object.entries(CONSENT_GUIDANCE).map(([code, guidance]) => () => READY({ consent: { state: 'failed', code, guidance } })),
+    ]
+    for (const state of states) {
+      cleanup()
+      current = state()
+      await openPage()
+      expect(said().match(banned)?.[0], said()).toBeUndefined()
+      expect(said().match(/\bDIDs?\b|at:space/)?.[0], said()).toBeUndefined()
+    }
+    expect(states.length).toBeGreaterThan(40)
   })
 
   it('an address for the sign-in tab that is not https is never a link: a plain card says so, and nothing is opened', async () => {

@@ -18,6 +18,7 @@ import { DOOR_PAGE_HEADERS } from './add-door-agent-dialog'
 import { Amount, Card, Field, inputClass, Logs, Receipts, Row, Text, Toggle, usd, when } from './door-agent-page'
 import { DoorMemoryCard, DoorPersonaCard } from './door-persona-card'
 import { DoorToolsCard, modeOf } from './door-tools-card'
+import { saveKeyOf, saveProblemOf, saveProblems, whereOf, type SaveProblem } from './colibri-save-problems'
 
 /**
  * The page of a door agent on Colibri, an open-source chat app built on AT
@@ -120,40 +121,13 @@ export function signInPollMs(errorsInARow: number): number {
   return Math.min(SIGN_IN_POLL_MS * 2 ** Math.min(Math.max(errorsInARow, 0), 5), SIGN_IN_POLL_MAX_MS)
 }
 
-/** The setting a line of the rules check names, or undefined for a sentence that names none. */
-function keyOf(line: string): string | undefined {
-  return /^[A-Za-z]+(?:\.[A-Za-z]+|\[\d+\])*(?=: )/.exec(line)?.[0]
-}
-
-/** What the page calls a setting under "More": the label of its field. */
-const LABELS: Record<string, string> = {
-  'colibri.allowedDids': 'Other people', 'colibri.allowedRoleKeys': 'Roles', 'colibri.mentionNames': 'Names it answers to', 'colibri.mentionRequired': 'Only when mentioned',
-  'colibri.anyoneInChannel': 'Anyone in the channel', 'colibri.announce': 'Say one line at the first start', 'colibri.bots': 'Other bots', 'colibri.botLoopLimit': 'Other bots', 'colibri.botRoster': 'Named bots',
-  'model.baseUrl': 'Model base URL', 'model.id': 'Model', 'model.usdPerMTokIn': 'USD per million tokens in', 'model.usdPerMTokOut': 'USD per million tokens out',
-  'budget.monthlyUsd': 'Monthly budget, USD', 'secrets.modelKeyFile': 'Model key file', 'persona': 'Persona', 'tools': 'Tools', 'memory': 'Tools',
-}
-const BASE_FIELDS: Record<string, 'Bot account' | 'Channel' | 'Who can approve'> = { 'colibri.did': 'Bot account', 'colibri.space': 'Channel', 'colibri.adminDids': 'Who can approve' }
-
-/** The label of the field a setting is filled in at, by the setting's name without any place in a list. Never the name itself. */
-export function labelOf(key: string): { label: string; under: 'page' | 'more' } {
-  const plain = key.replace(/\[\d+\]/g, '')
-  const base = BASE_FIELDS[plain]
-  if (base) return { label: base, under: 'page' }
-  return { label: LABELS[plain] ?? LABELS[plain.split('.')[0]] ?? 'A setting', under: 'more' }
-}
-
-/** Where under "More" a line of the rules check belongs, from the setting it names. Null for the three fields on the page itself. */
-function areaOf(line: string): string | null {
-  const key = line.slice(0, Math.max(0, line.indexOf(':')))
-  const [top, sub = ''] = key.split(/[.[]/)
-  if (top === 'colibri') return ['space', 'did', 'adminDids'].includes(sub) ? null : 'Who else it hears'
-  return ({ model: 'Model and budget', budget: 'Model and budget', persona: 'Persona', tools: 'Tools', memory: 'Tools' } as Record<string, string>)[top] ?? 'More'
-}
-
 async function answerOf(res: Response): Promise<Record<string, unknown>> {
   return await res.json().catch(() => ({})) as Record<string, unknown>
 }
 const sentence = (body: Record<string, unknown>, fallback: string): string => (typeof body.error === 'string' && body.error !== '' ? body.error : fallback)
+
+/** The fields this page draws itself: what a refused save says of one is said under it. */
+const OWN_FIELDS: readonly string[] = ['Anyone in the channel', 'Bot account', 'Channel', 'Model', 'Model base URL', 'Model key file', 'Monthly budget, USD', 'Named bots', 'Names it answers to', 'Only when mentioned', 'Other bots', 'Other people', 'Roles', 'Say one line at the first start', 'USD per million tokens in', 'USD per million tokens out', 'Who can approve']
 
 /** What the one card says: what happened, and the one thing to do next. */
 type Notice = { title: string; text: string; details?: string[]; more?: number; clear?: boolean; open?: string; strong?: boolean }
@@ -243,16 +217,15 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
     setDirty(false)
   }
   const [moreOpen, setMoreOpen] = useState(false)
-  // The settings a save was last refused for, by name. Said beside their fields, in the page's own words.
-  const [refusedKeys, setRefusedKeys] = useState<string[]>([])
+  // Why a save was last refused, field by field, in the page's own words, as it stood then. Said beside the fields until the next save.
+  const [refused, setRefused] = useState<{ problems: SaveProblem[]; sentences: string[] } | null>(null)
   // Why what was last typed for "Who can approve" was not added.
   const [notAdded, setNotAdded] = useState<string | null>(null)
 
   const r = draft.rules
   const k = r.colibri
   const set = (rules: Rules) => { setDraft({ ...draft, rules }); setDirty(true) }
-  // What a refused save said of a field is about what was in it then.
-  const colibri = (patch: Partial<Rules['colibri']>) => { setRefusedKeys([]); set({ ...r, colibri: { ...k, ...patch } }) }
+  const colibri = (patch: Partial<Rules['colibri']>) => set({ ...r, colibri: { ...k, ...patch } })
   const model = (patch: Partial<Rules['model']>) => set({ ...r, model: { ...r.model, ...patch } })
   const secret = (patch: Partial<Draft['secrets']>) => { setDraft({ ...draft, secrets: { ...draft.secrets, ...patch } }); setDirty(true) }
 
@@ -267,22 +240,16 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
   const filled = saved.did !== '' && saved.space !== '' && saved.adminDids.length > 0
   const botProblem = botAccountProblem(k.did)
   const roomProblem = channelProblem(k.space)
-  const refusedAt = (label: string) => refusedKeys.some((key) => labelOf(key).label === label)
   /** Why an account id cannot be one of the people who can approve, or undefined when it can. */
   const approverProblem = (v: string): string | undefined =>
     v !== '' && v === k.did ? 'That is the bot account. The bot cannot approve its own requests.'
       : !COLIBRI_ACCOUNT.test(v) ? `That is not an account id, so it was not added. It looks like ${EXAMPLE_ACCOUNT}.`
       : undefined
-  // Why the save was refused for a field of the page, worked out from what is in the field: the setting is named by the answer, never its sentence.
-  const botRefused = refusedAt('Bot account') ? `The bot account was not taken. Its account id is needed. It looks like ${EXAMPLE_ACCOUNT}.` : undefined
-  const roomRefused = refusedAt('Channel') ? `The channel was not taken. Its reference is needed. It looks like ${EXAMPLE_CHANNEL}.` : undefined
-  const approveRefused = !refusedAt('Who can approve') ? undefined
-    : k.adminDids.length === 0 ? 'Add at least one person who can approve.'
-    : k.adminDids.includes(k.did) ? 'The bot account is on this list. The bot cannot approve its own requests: take it off.'
-    : k.adminDids.some((d) => k.botRoster.includes(d)) ? 'An account under Named bots is on this list. A bot cannot approve: take it off one of the two.'
-    : `One of these was not taken. Each is an account id. It looks like ${EXAMPLE_ACCOUNT}.`
-  // What is still to fill in under "More", by where it is. A key file with no path is the model's.
-  const areas = [...new Set([...view.problems.rules.map(areaOf).filter((a): a is string => a !== null), ...(view.record.secrets.modelKeyFile === '' ? ['Model and budget'] : [])])]
+  /** Why the last save was refused for the field with this label, or undefined when it was not. */
+  const why = (label: string): string | undefined => refused?.problems.find((p) => p.field === label)?.say
+  /** What a refused save said of a part under "More" that has no field of this page's own to say it beside. */
+  const inPart = (area: SaveProblem['area']): SaveProblem[] => (refused?.problems ?? []).filter((p) => p.area === area && !OWN_FIELDS.includes(p.field))
+  const areas = [...new Set([...view.problems.rules.map((line) => { const key = saveKeyOf(line); return key === undefined ? 'More' : saveProblemOf(key).area ?? 'More' }).filter((a) => a !== 'page'), ...(view.record.secrets.modelKeyFile === '' ? ['Model and budget'] : [])])]
   const ready = filled && areas.length === 0
 
   // While a sign-in waits, ask how it stands: one request at a time, later after each that fails, and not at
@@ -318,7 +285,7 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
   async function send(what: Busy, url: string, init: RequestInit, failedAs: string): Promise<Record<string, unknown> | null> {
     setBusy(what)
     setRefusal(null)
-    setRefusedKeys([])
+    setRefused(null)
     try {
       const res = await fetch(url, init)
       const body = await answerOf(res)
@@ -327,22 +294,24 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
       // by the label of its field, and for the three fields of the page beside the field. A refused start carries
       // the launcher's own lines, which are not shown here: the page route gives that refusal as words.
       const lines = what === 'save' && Array.isArray(body.details) ? body.details.filter((d): d is string => typeof d === 'string') : []
-      const keys = lines.map(keyOf).filter((k): k is string => k !== undefined)
-      if (keys.length > 0) {
-        setRefusedKeys(keys)
-        const at = keys.map(labelOf)
-        const names = [...new Set(at.map((f) => (f.under === 'more' ? `${f.label} (under More)` : f.label)))]
-        const more = at.find((f) => f.under === 'more')
-        setRefusal({
-          title: failedAs, text: `Check ${names.join(', ')}, then save again.`,
-          details: lines.filter((l) => keyOf(l) === undefined),
-          ...(more ? { open: areaOf(`${keys[at.indexOf(more)]}:`) ?? 'More' } : {}),
+      const read = saveProblems(lines)
+      if (read.problems.length > 0) {
+        // For the three fields of the page, what is wrong is worked out from what is in the field now: the answer names the setting, and its sentence is not read.
+        const here = (p: SaveProblem): SaveProblem => ({
+          ...p, say: p.field === 'Bot account' ? `The bot account was not taken. Its account id is needed. It looks like ${EXAMPLE_ACCOUNT}.`
+            : p.field === 'Channel' ? `The channel was not taken. Its reference is needed. It looks like ${EXAMPLE_CHANNEL}.`
+            : p.field !== 'Who can approve' ? p.say
+            : k.adminDids.length === 0 ? 'Add at least one person who can approve.'
+            : k.adminDids.includes(k.did) ? 'The bot account is on this list. The bot cannot approve its own requests: take it off.'
+            : k.adminDids.some((d) => k.botRoster.includes(d)) ? 'An account under Named bots is on this list. A bot cannot approve: take it off one of the two.'
+            : `One of these was not taken. Each is an account id. It looks like ${EXAMPLE_ACCOUNT}.`,
         })
+        setRefused({ problems: read.problems.map(here), sentences: read.sentences })
         return null
       }
       setRefusal({
         title: failedAs, text: sentence(body, failedAs),
-        ...(lines.length > 0 ? { details: lines } : {}),
+        ...(read.sentences.length > 0 ? { details: read.sentences } : {}),
         ...(body.localClearing === true ? { clear: true } : {}),
       })
       return null
@@ -388,9 +357,16 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
   // ---- the one card -------------------------------------------------------
 
   const dryRunLines = !running && view.dryRun && view.dryRun.result !== 'ready' ? inOrder(view.dryRun.lines.map(dryRunLine)) : []
+  const firstRefused = refused?.problems[0]
+  const refusedUnderMore = refused?.problems.find((p) => p.area !== 'page' && p.area !== null)
   const notice: Notice | null =
+    // A refused save: the field, where it is, and what is wrong with it. The rest are said beside their fields.
+    firstRefused ? {
+      title: 'It was not saved', text: `${firstRefused.field}${whereOf(firstRefused)}: ${firstRefused.say}`, more: refused!.problems.length - 1,
+      ...(refused!.sentences.length > 0 ? { details: refused!.sentences } : {}), ...(refusedUnderMore ? { open: refusedUnderMore.area as string } : {}),
+    }
     // What the last thing asked for came to. A refused start that left a dry run is said by the dry run, as words.
-    refusal && !(refusal.title === 'It did not start' && dryRunLines.length > 0) ? refusal
+    : refusal && !(refusal.title === 'It did not start' && dryRunLines.length > 0) ? refusal
       : waiting && consent.url !== undefined && address === undefined ? { title: 'The sign-in tab cannot be opened', text: 'The address of the sign-in tab is not one this page opens. Cancel, then sign in again.', strong: true }
       : consent.state === 'failed' || consent.state === 'timed-out' ? {
         title: consent.code === 'wrong-account' ? 'That was another account, not the bot' : 'The sign-in did not go through',
@@ -407,6 +383,7 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
   const status =
     running && room?.waitingForAgent ? 'Starting. Waiting for the agent to join; it reads the channel once it has.'
       : running ? `Running since ${when(view.status.startedAt)}.`
+      : waiting && dirty ? 'Finish or cancel the sign-in, then save your changes.'
       : waiting ? (consent.url === undefined ? 'Getting the sign-in ready…' : 'Waiting for you to approve in the sign-in tab…')
       : dirty ? 'You have changes that are not saved.'
       : !filled ? 'Not set up yet. Fill in the three things below, then save.'
@@ -414,21 +391,24 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
       : !signedIn ? (consent.state === 'cancelled' ? 'The sign-in was cancelled. Next: sign in as the bot.' : 'Saved. Next: sign in as the bot.')
       : 'Signed in as the bot. Ready to start.'
 
-  const step: 'save' | 'waiting' | 'sign-in' | 'start' | 'stop' = dirty || !ready ? (running && !dirty ? 'stop' : 'save') : running ? 'stop' : waiting ? 'waiting' : signedIn ? 'start' : 'sign-in'
+  const step: 'save' | 'waiting' | 'sign-in' | 'start' | 'stop' =
+    // A sign-in that waits keeps its link and its Cancel whatever else is on the page: nothing is saved until it is settled.
+    waiting ? 'waiting' : dirty || !ready ? (running && !dirty ? 'stop' : 'save') : running ? 'stop' : signedIn ? 'start' : 'sign-in'
 
   return (
     <div className="space-y-4">
       <p role="status" aria-live="polite" className="text-sm">{status}</p>
 
-      <div className="[&_label>span:last-child]:[overflow-wrap:anywhere]">
+      {/* While a sign-in waits the three are not to be changed: it was asked for with what is in them, and a save is refused until it is settled. */}
+      <fieldset disabled={waiting} className="min-w-0 space-y-2 [&_label>span:last-child]:[overflow-wrap:anywhere]">
       <Card title="Set-up">
-        <Field label="Bot account" hint={botProblem ?? botRefused ?? `The account the agent posts as. Its account id, not its handle. It looks like ${EXAMPLE_ACCOUNT}.`}>
+        <Field label="Bot account" hint={botProblem ?? why('Bot account') ?? `The account the agent posts as. Its account id, not its handle. It looks like ${EXAMPLE_ACCOUNT}.`}>
           <Text name="colibri.did" value={k.did} onChange={(did) => colibri({ did: did.trim() })} placeholder="did:plc:…" />
         </Field>
-        <Field label="Channel" hint={roomProblem ?? roomRefused ?? `The one channel it is in, as its reference. A web link is not taken yet. It looks like ${EXAMPLE_CHANNEL}.`}>
+        <Field label="Channel" hint={roomProblem ?? why('Channel') ?? `The one channel it is in, as its reference. A web link is not taken yet. It looks like ${EXAMPLE_CHANNEL}.`}>
           <Text name="colibri.space" value={k.space} onChange={(space) => colibri({ space: space.trim() })} placeholder="at:space/…" />
         </Field>
-        <Field label="Who can approve" hint={notAdded ?? approveRefused ?? "The people whose yes counts when the agent asks to use a tool. Add each one's account id. Each needs to have posted once in the channel."}>
+        <Field label="Who can approve" hint={notAdded ?? why('Who can approve') ?? "The people whose yes counts when the agent asks to use a tool. Add each one's account id. Each needs to have posted once in the channel."}>
           {/* What cannot be added stays in the box, and why is said under it. */}
           <TagInput
             values={k.adminDids} onChange={(adminDids) => { setNotAdded(null); colibri({ adminDids }) }} placeholder="did:plc:… then Enter"
@@ -436,7 +416,8 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
           />
         </Field>
       </Card>
-      </div>
+      {waiting && <p className="text-xs text-muted-foreground">Finish or cancel the sign-in to change these.</p>}
+      </fieldset>
 
       <div className="flex flex-wrap items-center gap-3">
         {step === 'save' && (
@@ -480,49 +461,49 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
         <summary className="cursor-pointer text-sm font-medium">More</summary>
         {moreOpen && (
           <div className="mt-3 space-y-2">
-            <Section title="Model and budget" openFirst={notice?.open === 'Model and budget'}>
-              <Field label="Model base URL" hint="OpenAI-compatible, https, ending in /v1.">
+            <Section title="Model and budget" openFirst={notice?.open === 'Model and budget'} problems={inPart('Model and budget')}>
+              <Field label="Model base URL" hint={why('Model base URL') ?? "OpenAI-compatible, https, ending in /v1."}>
                 <Text name="model.baseUrl" value={r.model.baseUrl} onChange={(baseUrl) => model({ baseUrl })} placeholder="https://…/v1" />
               </Field>
-              <Field label="Model"><Text name="model.id" value={r.model.id} onChange={(modelId) => model({ id: modelId })} placeholder="provider/model" /></Field>
-              <Field label="Model key file" hint="The path of a file only you can read, outside the repo, that holds the model key. Never paste a key into this page.">
+              <Field label="Model" hint={why('Model')}><Text name="model.id" value={r.model.id} onChange={(modelId) => model({ id: modelId })} placeholder="provider/model" /></Field>
+              <Field label="Model key file" hint={why('Model key file') ?? "The path of a file only you can read, outside the repo, that holds the model key. Never paste a key into this page."}>
                 <Text name="secrets.modelKeyFile" value={draft.secrets.modelKeyFile} onChange={(modelKeyFile) => secret({ modelKeyFile })} placeholder="/full/path/to/the/file" />
               </Field>
-              <Field label="Monthly budget, USD" hint="After it, model calls are refused until the next month.">
+              <Field label="Monthly budget, USD" hint={why('Monthly budget, USD') ?? "After it, model calls are refused until the next month."}>
                 <Amount name="budget.monthlyUsd" value={r.budget.monthlyUsd} onChange={(monthlyUsd) => set({ ...r, budget: { monthlyUsd } })} />
               </Field>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <Field label="USD per million tokens in"><Amount name="model.usdPerMTokIn" value={r.model.usdPerMTokIn} onChange={(usdPerMTokIn) => model({ usdPerMTokIn })} /></Field>
-                <Field label="USD per million tokens out"><Amount name="model.usdPerMTokOut" value={r.model.usdPerMTokOut} onChange={(usdPerMTokOut) => model({ usdPerMTokOut })} /></Field>
+                <Field label="USD per million tokens in" hint={why('USD per million tokens in')}><Amount name="model.usdPerMTokIn" value={r.model.usdPerMTokIn} onChange={(usdPerMTokIn) => model({ usdPerMTokIn })} /></Field>
+                <Field label="USD per million tokens out" hint={why('USD per million tokens out')}><Amount name="model.usdPerMTokOut" value={r.model.usdPerMTokOut} onChange={(usdPerMTokOut) => model({ usdPerMTokOut })} /></Field>
               </div>
             </Section>
-            <Section title="Who else it hears" openFirst={notice?.open === 'Who else it hears'}>
-              <Field label="Other people" hint="Heard, but their yes does not count. Account ids.">
+            <Section title="Who else it hears" openFirst={notice?.open === 'Who else it hears'} problems={inPart('Who else it hears')}>
+              <Field label="Other people" hint={why('Other people') ?? "Heard, but their yes does not count. Account ids."}>
                 <TagInput values={k.allowedDids} onChange={(allowedDids) => colibri({ allowedDids })} validate={(v) => COLIBRI_ACCOUNT.test(v)} placeholder="did:plc:…" />
               </Field>
-              <Field label="Roles" hint="Holders of these roles are heard. A role's key, one word.">
+              <Field label="Roles" hint={why('Roles') ?? "Holders of these roles are heard. A role's key, one word."}>
                 <TagInput values={k.allowedRoleKeys} onChange={(allowedRoleKeys) => colibri({ allowedRoleKeys })} placeholder="role key" />
               </Field>
-              <Field label="Names it answers to" hint="What people write to mention it, with no @ in front.">
+              <Field label="Names it answers to" hint={why('Names it answers to') ?? "What people write to mention it, with no @ in front."}>
                 <TagInput values={k.mentionNames} onChange={(mentionNames) => colibri({ mentionNames })} placeholder="name" />
               </Field>
-              <Toggle label="Only when mentioned" hint="Answer only when the bot is mentioned." checked={k.mentionRequired} onChange={(mentionRequired) => colibri({ mentionRequired })} />
-              <Toggle label="Anyone in the channel" hint="Hear anyone who can post there. Such an agent gets no shell or file tools." checked={k.anyoneInChannel} onChange={(anyoneInChannel) => colibri({ anyoneInChannel })} />
-              <Toggle label="Say one line at the first start" hint="The channel lists the bot once it has posted. Until it has, nothing it asks there can be answered." checked={k.announce !== false} onChange={(announce) => colibri({ announce })} />
-              <Field label="Other bots">
+              <Toggle label="Only when mentioned" hint={why('Only when mentioned') ?? "Answer only when the bot is mentioned."} checked={k.mentionRequired} onChange={(mentionRequired) => colibri({ mentionRequired })} />
+              <Toggle label="Anyone in the channel" hint={why('Anyone in the channel') ?? "Hear anyone who can post there. Such an agent gets no shell or file tools."} checked={k.anyoneInChannel} onChange={(anyoneInChannel) => colibri({ anyoneInChannel })} />
+              <Toggle label="Say one line at the first start" hint={why('Say one line at the first start') ?? "The channel lists the bot once it has posted. Until it has, nothing it asks there can be answered."} checked={k.announce !== false} onChange={(announce) => colibri({ announce })} />
+              <Field label="Other bots" hint={why('Other bots')}>
                 <select name="colibri.bots" value={k.bots} onChange={(e) => colibri({ bots: e.target.value as Rules['colibri']['bots'] })} className={inputClass}>
                   <option value="none">Ignore all of them</option>
                   <option value="mentions">Hear the named bots when they mention it</option>
                 </select>
               </Field>
-              <Field label="Named bots" hint="The accounts known to be bots.">
+              <Field label="Named bots" hint={why('Named bots') ?? "The accounts known to be bots."}>
                 <TagInput values={k.botRoster} onChange={(botRoster) => colibri({ botRoster })} validate={(v) => COLIBRI_ACCOUNT.test(v)} placeholder="did:plc:…" />
               </Field>
             </Section>
-            <Section title="Persona" openFirst={notice?.open === 'Persona'}>
+            <Section title="Persona" openFirst={notice?.open === 'Persona'} problems={inPart('Persona')}>
               <DoorPersonaCard rules={r} savedPrompt={view.systemPrompt ?? null} onChange={(persona) => set({ ...r, persona })} />
             </Section>
-            <Section title="Tools" openFirst={notice?.open === 'Tools'}>
+            <Section title="Tools" openFirst={notice?.open === 'Tools'} problems={inPart('Tools')}>
               <DoorToolsCard rules={r} harness={view.harness.runtime} onChange={(tools) => set({ ...r, tools })}
                 searchKeyFile={draft.secrets.searchKeyFile ?? ''} onSearchKeyFile={(searchKeyFile) => secret({ searchKeyFile })} />
               <DoorMemoryCard
@@ -646,12 +627,18 @@ function Hearing({ rules, room }: { rules: Rules; room: PageView['colibri']['roo
 }
 
 /** One closed part of "More". What is in it is drawn once it has been opened. */
-function Section({ title, openFirst = false, children }: { title: string; openFirst?: boolean; children: React.ReactNode }) {
+function Section({ title, openFirst = false, problems = [], children }: { title: string; openFirst?: boolean; problems?: SaveProblem[]; children: React.ReactNode }) {
   const [open, setOpen] = useState(openFirst)
   return (
     <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)} className="rounded-md border border-[var(--border)] p-3">
       <summary className="cursor-pointer text-sm">{title}</summary>
-      {open && <div className="mt-3 space-y-3">{children}</div>}
+      {open && (
+        <div className="mt-3 space-y-3">
+          {/* What a refused save said of a field this part draws with a card of its own. */}
+          {problems.map((p) => <p key={p.field + p.say} className="text-xs text-muted-foreground"><span className="text-foreground">{p.field}:</span> {p.say}</p>)}
+          {children}
+        </div>
+      )}
     </details>
   )
 }
