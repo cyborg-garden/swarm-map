@@ -12,7 +12,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 vi.mock('@/lib/services', () => ({
   services: {
     harness: { get: vi.fn(), updateConfig: vi.fn() },
-    tools: { list: vi.fn(() => []) },
+    tools: { readAgent: vi.fn() },
   },
 }))
 
@@ -35,27 +35,29 @@ const toolList = [
   { id: 'tool_a', name: 'Tool A' },
   { id: 'tool_b', name: 'Tool B' },
 ]
+const agentRead = { tools: toolList, configRead: true, unreadKeys: ['toolsets'], disabledToolsets: ['terminal'] }
 
 describe('Tools discover API', () => {
   beforeEach(() => vi.clearAllMocks())
 
   it('returns the tools of this agent, scanned by its name, without persisting', async () => {
     vi.mocked(services.harness.get).mockReturnValue(harness(['t_stored']) as never)
-    vi.mocked(services.tools.list).mockReturnValue(toolList as never)
+    vi.mocked(services.tools.readAgent).mockReturnValue(agentRead as never)
 
     const res = await GET(makeRequest(), makeParams('h_test'))
     expect(res.status).toBe(200)
     const body = await res.json()
-    expect(services.tools.list).toHaveBeenCalledWith(['test-agent'])
+    expect(services.tools.readAgent).toHaveBeenCalledWith('test-agent')
     expect(body.discovered).toEqual(toolList)
     expect(body.discoveredIds).toEqual(['tool_a', 'tool_b'])
     expect(body.currentTools).toEqual(['t_stored'])
+    expect(body).toMatchObject({ configRead: true, unreadKeys: ['toolsets'], disabledToolsets: ['terminal'] })
     expect(services.harness.updateConfig).not.toHaveBeenCalled()
   })
 
   it('ignores ?sync=true: never writes, never reports a sync', async () => {
     vi.mocked(services.harness.get).mockReturnValue(harness([]) as never)
-    vi.mocked(services.tools.list).mockReturnValue(toolList as never)
+    vi.mocked(services.tools.readAgent).mockReturnValue(agentRead as never)
 
     const res = await GET(makeRequest('?sync=true'), makeParams('h_test'))
     expect(res.status).toBe(200)

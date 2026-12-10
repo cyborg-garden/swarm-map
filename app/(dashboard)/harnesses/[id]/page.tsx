@@ -163,7 +163,12 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
   const router = useRouter()
 
   const { data: harness, loading, refetch } = useApi<Harness>(`/api/harnesses/${id}`)
-  const { data: toolsRead } = useApi<{ discovered: Tool[] }>(`/api/harnesses/${id}/tools/discover`)
+  const { data: toolsRead, error: toolsError, loading: toolsLoading } = useApi<{
+    discovered: Tool[]
+    configRead?: boolean
+    unreadKeys?: string[]
+    disabledToolsets?: string[]
+  }>(`/api/harnesses/${id}/tools/discover`)
   const { data: keys, refetch: refetchKeys } = useApi<Key[]>('/api/keys')
   const { data: memoryScopes } = useApi<MemoryScope[]>('/api/memory-scopes')
   const { data: surfaces, refetch: refetchSurfaces } = useApi<Surface[]>('/api/surfaces')
@@ -582,8 +587,12 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
   if (loading) return <p className="text-muted-foreground">Loading...</p>
   if (!harness) return <p className="text-destructive">Harness not found.</p>
 
-  // The tools this agent's own config.yaml and skills folder give it.
-  const agentTools = toolsRead?.discovered ?? []
+  // The tools this agent's own config.yaml and skills folder give it. Null
+  // until the read has answered: a read still out, or one that failed, is not
+  // an empty list.
+  const agentTools = toolsRead?.discovered ?? null
+  const toolsUnreadKeys = toolsRead?.unreadKeys ?? []
+  const toolsTurnedOff = toolsRead?.disabledToolsets ?? []
   const harnessKeys = keys?.filter((k) => k.assignedTo.includes(harness.id)) ?? []
   const harnessMemory = memoryScopes?.filter((m) => m.members.includes(harness.id)) ?? []
   const connectedSurfaces = surfaces?.filter((s) => s.harnessIds.includes(harness.id)) ?? []
@@ -655,7 +664,7 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
           <TabsTrigger value="usage">Usage</TabsTrigger>
           <TabsTrigger value="analytics">Analytics</TabsTrigger>
           <TabsTrigger value="models">Models</TabsTrigger>
-          <TabsTrigger value="tools">Tools ({agentTools.length})</TabsTrigger>
+          <TabsTrigger value="tools">Tools{agentTools ? ` (${agentTools.length})` : ''}</TabsTrigger>
           <TabsTrigger value="surfaces">Surfaces ({connectedSurfaces.length})</TabsTrigger>
           <TabsTrigger value="keys">Keys ({harnessKeys.length})</TabsTrigger>
           <TabsTrigger value="logs">Logs</TabsTrigger>
@@ -1228,9 +1237,20 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
 
         <TabsContent value="tools" className="mt-4">
           <p className="mb-3 text-sm text-muted-foreground">
-            This list is read from the agent&apos;s own <code>config.yaml</code> and skills folder.
-            Tools are set there, so this page shows them and has no switches.
+            Swarm Map reads this list from the agent&apos;s own <code>config.yaml</code> and skills folder.
+            Tools are set there, so this page shows them and has no switches. The file is the authority:
+            an entry written in a form this page does not read is not listed.
           </p>
+          {toolsUnreadKeys.length > 0 && (
+            <p className="mb-3 text-sm text-[var(--warning)]">
+              This page could not read {toolsUnreadKeys.join(', ')} in <code>config.yaml</code>, so the list may be incomplete.
+            </p>
+          )}
+          {toolsTurnedOff.length > 0 && (
+            <p className="mb-3 text-sm text-muted-foreground">
+              The config turns off these toolsets: {toolsTurnedOff.join(', ')}.
+            </p>
+          )}
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
@@ -1241,7 +1261,7 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
                 </tr>
               </thead>
               <tbody>
-                {agentTools.map((t) => (
+                {(agentTools ?? []).map((t) => (
                   <tr key={t.id} className="border-b border-[var(--border)] last:border-0">
                     <td className="px-4 py-3">
                       <div className="font-medium">{t.name}</div>
@@ -1251,8 +1271,17 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
                     <td className="px-4 py-3"><RiskBar level={t.risk} /></td>
                   </tr>
                 ))}
-                {agentTools.length === 0 && (
-                  <tr><td colSpan={3} className="px-4 py-6 text-center text-muted-foreground text-sm">No tools found in this agent&apos;s config.</td></tr>
+                {!agentTools && (
+                  <tr><td colSpan={3} className={`px-4 py-6 text-center text-sm ${toolsLoading ? 'text-muted-foreground' : 'text-destructive'}`}>
+                    {toolsLoading ? "Reading this agent's config…" : `Could not read this agent's tools: ${toolsError ?? 'no answer'}`}
+                  </td></tr>
+                )}
+                {agentTools?.length === 0 && (
+                  <tr><td colSpan={3} className="px-4 py-6 text-center text-muted-foreground text-sm">
+                    {toolsRead?.configRead === false
+                      ? 'This agent has no config.yaml that Swarm Map can read.'
+                      : "No tools found in this agent's config."}
+                  </td></tr>
                 )}
               </tbody>
             </table>

@@ -2179,7 +2179,7 @@ export class HarnessService {
     return { removed: true, stopped, filesDeleted, volumeRemoved }
   }
 
-  async createOverlay(input: { name: string; platform?: string; channel?: string; models?: string[]; tools?: string[]; selection?: Selection; searchBackend?: string } & ActorOpts): Promise<Partial<Harness>> {
+  async createOverlay(input: { name: string; platform?: string; channel?: string; models?: string[]; selection?: Selection; searchBackend?: string } & ActorOpts): Promise<Partial<Harness>> {
     // Force a lowercase slug so all docker identifiers + data/compose dirs are
     // consistent (see toHarnessSlug — capital names break docker on case-
     // insensitive filesystems). Creation-time only: existing overlays keep
@@ -2239,7 +2239,7 @@ export class HarnessService {
       channel: input.channel ?? `:${port}`,
       apiPort: port,
       models: input.models ?? ['claude-sonnet-4-6'],
-      tools: input.tools ?? [],
+      tools: [],
       composeFile: composePath,
       serviceName: adapter.serviceName(input.name),
     }
