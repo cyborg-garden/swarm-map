@@ -1,9 +1,8 @@
-// One agent in one Discord channel: check it, start it, stop it. A config for
-// a Colibri channel (config.colibri.example.json) is read and checked by
-// `dry-run`, which prints its policy; `start` refuses it. `consent` and
-// `revoke` get and end the grant such an agent signs in with. The harness
-// is Pi unless the config names another: `"harness": "letta-code"` or
-// `"harness": "opencode"`.
+// One agent in one Discord channel, or in one Colibri channel
+// (config.colibri.example.json): check it, start it, stop it. `consent` and
+// `revoke` get and end the grant an agent on Colibri signs in with. The
+// harness is Pi unless the config names another: `"harness": "letta-code"`
+// or `"harness": "opencode"`.
 //
 //   node lib/lab/pi-discord/cli.ts build                         once, and again after you pull
 //   node lib/lab/pi-discord/cli.ts build --harness letta-code    the same, for a Letta Code agent
@@ -28,7 +27,7 @@ import { createInterface } from 'node:readline/promises'
 import { botsLine, channelIdsOf, channelRulesOf, chatOf, harnessLines, harnessOf, parseConfig, policyFor, reducedRoomsOf, statusLine, toolsLine, type LabConfig } from './config.ts'
 import { DEFAULT_HARNESS, isLauncherHarness, LAUNCHER_HARNESSES } from './harnesses.ts'
 import { startProblem } from './surfaces.ts'
-import { consentCommand, revokeCommand, type GrantCommand } from './colibri.ts'
+import { consentCommand, DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, revokeCommand, surfaceStatusLines, type GrantCommand } from './colibri.ts'
 import { alive, prepareStateDir, readRun, REPO_ROOT, sealChecks, start, stopRun, type Check } from './launch.ts'
 import { buildImages, dockerProblems, docker, launcherImages } from './cell.ts'
 import { MODEL_KEY_FILE_ENV, readSecretFile, SEARCH_KEY_FILE_ENV, secretFileProblem, TOKEN_FILE_ENV } from './secrets.ts'
@@ -84,23 +83,19 @@ async function dryRun(): Promise<void> {
   say(`  ok    budget $${config.budget.monthlyUsd} a month, then model calls are refused; model ${config.model.id}`)
   if (config.model.usdPerMTokIn === 0 && config.model.usdPerMTokOut === 0) say('  note  both prices are 0, so the budget can never be reached')
   say(`  ok    policy ${policy.hash.slice(0, 12)}`)
-  // A config that reads but has no start yet: its policy is printed whole, and nothing else is checked.
-  const notYet = startProblem(config)
-  if (notYet !== undefined) {
-    say(JSON.stringify(policy, null, 2))
-    say('')
-    say('Nothing was connected, and no cell was started.')
-    fail(`RESULT: not ready: ${notYet}.`)
-  }
 
-  say('secrets (the files are checked, not opened to Discord or the model)')
-  // The search key is needed only when the config switches search on.
-  const secretNames = [TOKEN_FILE_ENV, MODEL_KEY_FILE_ENV, ...(config.tools?.web?.search === true ? [SEARCH_KEY_FILE_ENV] : [])]
+  const onColibri = 'colibri' in config
+  say(`secrets (the files are checked, not opened to ${onColibri ? 'Colibri' : 'Discord'} or the model)`)
+  // The search key is needed only when the config switches search on. An agent on Colibri signs in with a grant and its key, not a bot token.
+  const secretNames = [...(onColibri ? [GRANT_FILE_ENV, DPOP_FILE_ENV] : [TOKEN_FILE_ENV]), MODEL_KEY_FILE_ENV, ...(config.tools?.web?.search === true ? [SEARCH_KEY_FILE_ENV] : [])]
   const missing = secretNames.map((name) => secretFileProblem(name, process.env, REPO_ROOT)).filter((p): p is string => p !== undefined)
   for (const name of secretNames) {
     const problem = secretFileProblem(name, process.env, REPO_ROOT)
     say(problem ? `  FAIL  ${problem}` : `  ok    ${name}: a file only you can read, outside the repo`)
   }
+  // Whether the stored grant is one this config signs in with. The server is not asked.
+  const grantUnfit = onColibri && missing.length === 0 ? startProblem(config) : undefined
+  if (grantUnfit) { missing.push(grantUnfit); say(`  FAIL  ${grantUnfit}`) }
 
   say('docker')
   const dockerIssues = dockerProblems(launcherImages(harness), harness)
@@ -125,28 +120,29 @@ async function dryRun(): Promise<void> {
   const sealed = dockerIssues.length === 0 && checks.length > 0 && checks.every((c) => c.pass)
     && (reducedRooms.length === 0 || (secondChecks.length > 0 && secondChecks.every((c) => c.pass)))
   say('')
-  say('Nothing was connected: no Discord connection was opened and no model was called.')
+  say(onColibri ? 'Nothing was connected: no sign-in was made on Colibri, the room was not read, and no model was called.' : 'Nothing was connected: no Discord connection was opened and no model was called.')
   if (!sealed) fail('RESULT: not ready. The cell is not shown to be sealed.')
   if (missing.length > 0) fail('RESULT: the cell is sealed, but the secret files are not in place yet.', 3)
-  say('RESULT: ready to start.')
+  say(onColibri ? 'RESULT: ready to start. Who can be heard in the room is checked at the start, once it has been read.' : 'RESULT: ready to start.')
 }
 
 async function run(): Promise<void> {
   const config = loadConfig()
-  // Refused before a folder is made or a secret file is opened.
-  const notYet = startProblem(config)
-  if (notYet !== undefined) fail(`start: ${notYet}`)
+  // What this machine holds for the surface, looked at before a folder is made: for Colibri, the grant and its key.
+  const unfit = startProblem(config)
+  if (unfit !== undefined) fail(`start: ${unfit}`)
   const stateDir = stateDirFor(config)
   const secrets: { discordToken: string; modelKey: string; searchKey?: string } = { discordToken: '', modelKey: '' }
   try {
-    secrets.discordToken = readSecretFile(TOKEN_FILE_ENV, process.env, REPO_ROOT)
+    // An agent on Colibri has no bot token. Its grant is read at the start, from its own file.
+    if (!('colibri' in config)) secrets.discordToken = readSecretFile(TOKEN_FILE_ENV, process.env, REPO_ROOT)
     secrets.modelKey = readSecretFile(MODEL_KEY_FILE_ENV, process.env, REPO_ROOT)
     if (config.tools?.web?.search === true) secrets.searchKey = readSecretFile(SEARCH_KEY_FILE_ENV, process.env, REPO_ROOT)
   } catch (err) { fail(`secrets: ${(err as Error).message}`) }
   // Belt and braces: whatever a line says, the two secrets are never printed.
   const log = (line: string): void => {
     let out = line
-    for (const s of Object.values(secrets)) out = out.split(s).join('[redacted]')
+    for (const s of Object.values(secrets)) if (s !== '') out = out.split(s).join('[redacted]')
     say(`${new Date().toISOString()} ${out}`)
   }
   let running: Awaited<ReturnType<typeof start>> | undefined
@@ -178,6 +174,8 @@ async function status(): Promise<void> {
   say(`cell: ${containersOf(r.project)}`)
   // The second cell, for the channels with fewer tools, when the run has one.
   if (typeof r.reducedProject === 'string') say(`second cell (no shell or file tools): ${containersOf(r.reducedProject)}`)
+  // What the connector knows of the room, as the door last wrote it down.
+  if ('colibri' in config) for (const line of surfaceStatusLines(readSurfaceStatus(stateDir))) say(line)
   try {
     const ledger = JSON.parse(readFileSync(path.join(stateDir, 'spend.json'), 'utf8')) as { months: Record<string, number> }
     say(`spent this month: $${(ledger.months[monthOf(new Date())] ?? 0).toFixed(4)} of $${config.budget.monthlyUsd}`)

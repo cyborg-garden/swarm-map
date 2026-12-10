@@ -23,7 +23,7 @@ export type LabConfig = DiscordLabConfig | ColibriLabConfig
 
 /**
  * An agent in one Colibri channel. Everything but the surface block is as for Discord. The launcher
- * reads this config and writes its policy; it does not start it (surfaces.ts).
+ * reads this config, writes its policy and starts it from the command line (surfaces.ts).
  */
 export type ColibriLabConfig = Omit<DiscordLabConfig, 'discord'> & {
   colibri: {

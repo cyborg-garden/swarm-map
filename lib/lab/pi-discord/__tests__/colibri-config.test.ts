@@ -1,10 +1,11 @@
 // @vitest-environment node
 //
 // A config for an agent in one Colibri channel: what the launcher reads, what it refuses, and the
-// policy record it becomes. The launcher reads such a config and writes its policy, and refuses to
-// start it. Nothing here opens a socket: the tripwire is armed and must record nothing.
+// policy record it becomes, and what a start asks of this machine before it does anything. Nothing
+// here opens a socket: the tripwire is armed and must record nothing. A start that goes through is
+// in colibri-start.test.ts.
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
@@ -12,6 +13,8 @@ import { armTripwire, tripwireAttempts } from '../../../../conformance/guards/tr
 import { decide } from '../../../core/decide.ts'
 import { validatePolicy } from '../../../core/policy/validate.ts'
 import { botsLine, channelIdsOf, chatOf, colibriAnswerersOf, parseConfig, policyFor, statusOf, systemPromptFor, type ColibriLabConfig, type LabConfig } from '../config.ts'
+import { consentClientId } from '../../../door/connectors/colibri-consent.ts'
+import { DPOP_FILE_ENV, GRANT_FILE_ENV, surfaceStatusLines } from '../colibri.ts'
 import { start } from '../launch.ts'
 import { startProblem, surfaceFor } from '../surfaces.ts'
 
@@ -234,29 +237,51 @@ describe('what a Colibri config becomes', () => {
   })
 })
 
-describe('starting an agent on Colibri', () => {
-  const NOT_YET = 'starting an agent on Colibri is not available yet'
-  const options = (stateDir: string) => ({ config: parse() as LabConfig, secrets: { discordToken: '', modelKey: 'unused-model-key' }, stateDir, log: () => {} })
+describe('starting an agent on Colibri, before anything is started', () => {
+  const options = (stateDir: string, env: Record<string, string>) => ({ config: parse() as LabConfig, secrets: { discordToken: '', modelKey: 'unused-model-key' }, stateDir, env, log: () => {} })
+  // A made-up key of the right shape, in a file that names no client: a grant for the room with no action named.
+  const FAKE_JWK = JSON.stringify({ kty: 'EC', crv: 'P-256', x: 'x'.repeat(43), y: 'y'.repeat(43), d: 'd'.repeat(43) })
+  const POINTER = 'the stored Colibri grant was given for something other than this config asks for: another room, or more in the room than the agent does (to read it, and to make and remove its own messages and reactions). It is not used. Run consent --replace to end it and get a new one'
+  let dir = ''
+  const files = (): Record<string, string> => {
+    dir = mkdtempSync(path.join(os.tmpdir(), 'smlab-colibri-'))
+    const env = { [GRANT_FILE_ENV]: path.join(dir, 'grant'), [DPOP_FILE_ENV]: path.join(dir, 'dpop.jwk') }
+    writeFileSync(env[GRANT_FILE_ENV], 'GRANT-FAKE-OLD-0001\n', { mode: 0o600 })
+    writeFileSync(env[DPOP_FILE_ENV], `${FAKE_JWK}\n`, { mode: 0o600 })
+    return env
+  }
+  afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }); dir = '' })
 
-  it('[U:colibri-config] is refused in plain words, and a Discord config is not', () => {
-    expect(startProblem(parse())).toBe(NOT_YET)
-    const discord = onDiscord()
-    expect(startProblem(discord)).toBeUndefined()
+  it('[U:colibri-start] a Discord config asks nothing of the grant files', () => {
+    expect(startProblem(onDiscord(), {})).toBeUndefined()
   })
 
-  it('[U:colibri-config] no connector is made for it', () => {
-    expect(() => surfaceFor(options('/unused'))).toThrow(NOT_YET)
+  it('[U:colibri-start] with no grant yet, it says which file is missing and to run consent', () => {
+    expect(startProblem(parse(), {})).toBe(`${GRANT_FILE_ENV} is not set. Point it at the file to keep the secret in`)
+    const env = files()
+    rmSync(env[GRANT_FILE_ENV])
+    expect(startProblem(parse(), env)).toBe(`${GRANT_FILE_ENV} points at a file that is not there. Run consent to get the grant and its key`)
   })
 
-  it('[U:colibri-config] a start is refused before a folder is made or Docker is asked anything', async () => {
-    const parent = mkdtempSync(path.join(os.tmpdir(), 'smlab-colibri-'))
-    const stateDir = path.join(parent, 'state')
-    try {
-      const said: string[] = []
-      await expect(start({ ...options(stateDir), log: (l) => said.push(l) })).rejects.toThrow(NOT_YET)
-      expect(existsSync(stateDir)).toBe(false)
-      expect(said).toEqual([])
-    } finally { rmSync(parent, { recursive: true, force: true }) }
+  it('[U:colibri-start] a grant given under the name of another scope is refused, and the line points to consent --replace', async () => {
+    const env = files()
+    expect(startProblem(parse(), env)).toBe(POINTER)
+    expect(() => surfaceFor(options(path.join(dir, 'state'), env))).toThrow(POINTER)
+    // The same key file, naming the client this config makes, is one a start signs in with.
+    writeFileSync(env[DPOP_FILE_ENV], `${JSON.stringify({ ...JSON.parse(FAKE_JWK), client_id: consentClientId(SPACE) })}\n`, { mode: 0o600 })
+    expect(startProblem(parse(), env)).toBeUndefined()
+    // No lock was taken, and nothing else was written beside the two files.
+    expect(readdirSync(dir).sort()).toEqual(['dpop.jwk', 'grant'])
+  })
+
+  it('[U:colibri-start] a start is refused for it before a folder is made or Docker is asked anything', async () => {
+    const env = files()
+    const stateDir = path.join(dir, 'state')
+    const said: string[] = []
+    await expect(start({ ...options(stateDir, env), log: (l) => said.push(l) })).rejects.toThrow(POINTER)
+    expect(existsSync(stateDir)).toBe(false)
+    expect(said).toEqual([])
+    expect(readdirSync(dir).sort()).toEqual(['dpop.jwk', 'grant'])
   })
 })
 
@@ -264,23 +289,52 @@ describe('the command, given a Colibri config', () => {
   const cli = path.resolve(import.meta.dirname, '..', 'cli.ts')
   const example = path.resolve(import.meta.dirname, '..', 'config.colibri.example.json')
   const tmp = mkdtempSync(path.join(os.tmpdir(), 'smlab-colibri-cli-'))
-  const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '', HOME: tmp, NODE_NO_WARNINGS: '1' } as unknown as NodeJS.ProcessEnv, timeout: 30_000 })
+  // No Docker is reachable from these runs: the name of its socket leads nowhere, so no cell can be started by them.
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env: { PATH: path.dirname(process.execPath), DOCKER_HOST: `unix://${path.join(tmp, 'no-docker.sock')}`, HOME: tmp, NODE_NO_WARNINGS: '1' } as unknown as NodeJS.ProcessEnv, timeout: 30_000 })
   afterAll(() => rmSync(tmp, { recursive: true, force: true }))
 
-  it('[U:colibri-config] dry-run reads it, prints its policy, and says plainly that it cannot be started', () => {
+  it('[U:colibri-start] dry-run checks it as it checks a Discord config: the grant and key files in place of the bot token, then Docker', () => {
     const r = run('dry-run', '--config', example)
     expect(r.status).toBe(1)
     expect(r.stdout).toContain('agent pi-lab: one Colibri channel, answers only when mentioned')
-    expect(r.stdout).toContain('"colibri": {')
-    expect(r.stdout).not.toMatch(/Discord|docker|containment/)
-    expect(r.stderr.trim()).toBe('RESULT: not ready: starting an agent on Colibri is not available yet.')
+    expect(r.stdout).toContain('secrets (the files are checked, not opened to Colibri or the model)')
+    expect(r.stdout).toContain(`FAIL  ${GRANT_FILE_ENV} is not set`)
+    expect(r.stdout).toContain(`FAIL  ${DPOP_FILE_ENV} is not set`)
+    expect(r.stdout).not.toContain('SMLAB_DISCORD_TOKEN_FILE')
+    expect(r.stdout).toContain('Nothing was connected: no sign-in was made on Colibri, the room was not read, and no model was called.')
+    expect(r.stdout).not.toMatch(/Discord/)
+    expect(r.stderr.trim()).toBe('RESULT: not ready. The cell is not shown to be sealed.')
   })
 
-  it('[U:colibri-config] start refuses it before a state folder is made or a secret file is asked for', () => {
+  it('[U:colibri-start] start says which file is missing before a state folder is made', () => {
     const r = run('start', '--config', example)
     expect(r.status).toBe(1)
-    expect(r.stderr.trim()).toBe('start: starting an agent on Colibri is not available yet')
+    expect(r.stderr.trim()).toBe(`start: ${GRANT_FILE_ENV} is not set. Point it at the file to keep the secret in`)
     expect(r.stdout).toBe('')
     expect(readdirSync(tmp)).toEqual([])
+  })
+
+  it('[U:colibri-start] status prints what the connector last wrote down about the room', () => {
+    expect(surfaceStatusLines(undefined)).toEqual(['colibri: nothing is recorded yet about the room'])
+    const lines = surfaceStatusLines({
+      surface: 'colibri', at: '2026-01-01T00:00:00.000Z', state: 'live', listed: false, resync: 1, grantStored: false,
+      dropped: { byFloor: 2, byCap: 1, reactions: 1, replies: 1, early: 0, unjudged: 3 },
+      unheard: { count: 3, mayAnswer: 1, notListed: 2, noKey: 1, partial: true, stale: true },
+    })
+    expect(lines).toEqual([
+      'colibri: live, as of 2026-01-01T00:00:00.000Z',
+      'room: does NOT list the agent as a writer, so no request it posts can be answered',
+      'members: 3 members cannot be heard (2 not listed as a writer, 1 with no key to vouch for their repo); 1 of them may answer a request, and cannot',
+      'members: roles are withheld until the member records are read whole; the counts are as last read to their end',
+      'members: the member records could not be read for a while; the counts are as they were then',
+      "left out: 3 records (2 older than a new writer's first listing or beyond its newest few, 1 beyond what is held); answers not counted: 1 reaction(s), 1 reply, 0 dated before the request, 3 that could not be judged",
+      "reading whole: 1 writer's repo, because its log stopped adding up",
+      'grant: the newest grant could NOT be written to its file. Once this run stops, a new consent is needed',
+    ])
+    expect(surfaceStatusLines({ surface: 'colibri', at: '2026-01-01T00:00:00.000Z', state: 'stopped', why: 'the room refused this account', listed: true, resync: 0, dropped: { byFloor: 0, byCap: 0, reactions: 0, replies: 0, early: 0, unjudged: 0 }, unheard: { count: 0, mayAnswer: 0, notListed: 0, noKey: 0 } }).slice(0, 3)).toEqual([
+      'colibri: stopped (the room refused this account), as of 2026-01-01T00:00:00.000Z',
+      'room: lists the agent as a writer',
+      'members: every member of the room can be heard',
+    ])
   })
 })

@@ -767,11 +767,11 @@ describe('the command line, with a Colibri grant in place', () => {
   const example = path.resolve(import.meta.dirname, '..', 'config.colibri.example.json')
   const run = (args: string[], extra: Record<string, string> = {}) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '', HOME: dir, NODE_NO_WARNINGS: '1', ...extra } as unknown as NodeJS.ProcessEnv, timeout: 30_000 })
 
-  it('start still refuses a Colibri config, and leaves both files as they are', () => {
+  it('start refuses a grant whose key file names no client, points to consent --replace, and leaves both files as they are', () => {
     stored()
     const r = run(['start', '--config', example], env)
     expect(r.status).toBe(1)
-    expect(r.stderr.trim()).toBe('start: starting an agent on Colibri is not available yet')
+    expect(r.stderr.trim()).toBe('start: the stored Colibri grant was given for something other than this config asks for: another room, or more in the room than the agent does (to read it, and to make and remove its own messages and reactions). It is not used. Run consent --replace to end it and get a new one')
     expect(r.stdout).toBe('')
     expect(readdirSync(dir).sort()).toEqual(['dpop.jwk', 'grant'])
     expect(readFileSync(env[GRANT_FILE_ENV], 'utf8')).toBe(`${OLD}\n`)

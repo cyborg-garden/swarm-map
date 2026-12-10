@@ -12,8 +12,9 @@
 //   - The key is written once, when consent is given, and never again. Its
 //     file also names the client the grant was issued to, which is no secret:
 //     a grant signs in, and is ended, under that name and no other.
-// One file that is no secret, in the run's state folder: the connector's
-// cursor, so that nothing is delivered twice across a restart.
+// Two files that are no secret, in the run's state folder: the connector's
+// cursor, so that nothing is delivered twice across a restart, and what the
+// connector knows of the room, for `status` to print from another process.
 //
 // The folder that holds the two secret files must be this user's own and
 // writable by nobody else. Every file made here is made new, under a name
@@ -24,7 +25,7 @@ import { randomBytes, type JsonWebKey } from 'node:crypto'
 import { closeSync, constants, fsyncSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs'
 import path from 'node:path'
 import { consentClientId, endGrant, obtainConsent, unnamedActionsClientId, type ConsentOptions } from '../../door/connectors/colibri-consent.ts'
-import type { ColibriCursor, ColibriCursorStore } from '../../door/connectors/colibri.ts'
+import type { ColibriCursor, ColibriCursorStore, ColibriStatus } from '../../door/connectors/colibri.ts'
 import { writeFileAtomic } from '../../services/atomic-file.ts'
 import type { ColibriLabConfig } from './config.ts'
 import { readSecretFile, secretFileProblem, secretFileWriteProblem, secretFolderProblem } from './secrets.ts'
@@ -278,6 +279,125 @@ export function createCursorStore(stateDir: string, log: (line: string) => void 
       try { renameSync(tmp, file) } catch (err) { rmSync(tmp, { force: true }); throw err }
     },
   }
+}
+
+// ---- What the connector knows, for `status` ----
+
+export const surfaceStatusFile = (stateDir: string): string => path.join(stateDir, 'surface-status.json')
+
+/**
+ * What a running connector knows of its room, as `status` prints it: counts and reasons. It names
+ * no account, as the rest of what `status` prints names none.
+ */
+export interface SurfaceStatus {
+  surface: 'colibri'
+  /** When this was written. */
+  at: string
+  state: ColibriStatus['state']
+  why?: string
+  /** Whether the room lists the agent as a writer. While it does not, no request it posts can be answered. */
+  listed: boolean
+  dropped: ColibriStatus['dropped']
+  /** How many writers' repos are being read whole. */
+  resync: number
+  /** Absent while the member records have not been read to their end. The two reasons are counted over the members the connector names, fifty at most. */
+  unheard?: { count: number; mayAnswer: number; notListed: number; noKey: number; partial?: true; stale?: true }
+  /** Present, and false, when the newest grant could not be written to its file. */
+  grantStored?: false
+}
+
+const ACCOUNT = /did:[a-z]+:[A-Za-z0-9._:%-]+/g
+
+/** A connector's status as the status file holds it: no account, no list of names. */
+export function surfaceStatusOf(s: ColibriStatus): Omit<SurfaceStatus, 'at'> {
+  return {
+    surface: 'colibri', state: s.state, ...(s.why ? { why: s.why.replace(ACCOUNT, '[an account]') } : {}), listed: s.listed, dropped: { ...s.dropped }, resync: s.resync?.length ?? 0,
+    ...(s.unheard ? { unheard: {
+      count: s.unheard.count, mayAnswer: s.unheard.mayAnswer,
+      notListed: s.unheard.members.filter((m) => m.why === 'not-listed').length, noKey: s.unheard.members.filter((m) => m.why === 'no-key').length,
+      ...(s.unheard.partial ? { partial: true as const } : {}), ...(s.unheard.stale ? { stale: true as const } : {}),
+    } } : {}),
+  }
+}
+
+export interface StatusWriter {
+  /** Look now, and write if what is known changed and a write is due. */
+  look(): void
+  /** Write what is known now if it changed, due or not, and stop looking. */
+  stop(): void
+}
+
+/**
+ * Keep `surface-status.json` in the state folder in step with what `read` says. It is written,
+ * beside the file and moved into place, when what is known changed: at once when the state or its
+ * reason changed, and otherwise no sooner than `everyMs` (30 seconds) after the write before.
+ * What is known is looked at every `lookMs` (one second). A write that fails is said once.
+ */
+export function startStatusWriter(o: { stateDir: string; read: () => Omit<SurfaceStatus, 'at'>; everyMs?: number; lookMs?: number; now?: () => number; log?: (line: string) => void }): StatusWriter {
+  const file = surfaceStatusFile(o.stateDir)
+  const now = o.now ?? Date.now
+  const everyMs = o.everyMs ?? 30_000
+  let written: string | undefined
+  let head: string | undefined
+  let writtenAt = 0
+  let failed = false
+  const write = (force: boolean): void => {
+    const known = o.read()
+    const text = JSON.stringify(known)
+    if (text === written) return
+    const changedState = JSON.stringify([known.state, known.why]) !== head
+    if (!force && !changedState && now() - writtenAt < everyMs) return
+    const tmp = beside(file)
+    try {
+      writeNew(tmp, JSON.stringify({ ...known, at: new Date(now()).toISOString() } satisfies SurfaceStatus) + '\n')
+      renameSync(tmp, file)
+      failed = false
+    } catch {
+      rmSync(tmp, { force: true })
+      if (!failed) o.log?.('colibri: what the connector knows could not be written for `status`; the agent runs on')
+      failed = true
+      return
+    }
+    written = text
+    head = JSON.stringify([known.state, known.why])
+    writtenAt = now()
+  }
+  const timer = setInterval(() => write(false), o.lookMs ?? 1_000)
+  timer.unref?.()
+  write(true)
+  return { look: () => write(false), stop() { clearInterval(timer); write(true) } }
+}
+
+/** The status file of a run, or undefined when there is none that reads as one. */
+export function readSurfaceStatus(stateDir: string): SurfaceStatus | undefined {
+  try {
+    const v = JSON.parse(readFileSync(surfaceStatusFile(stateDir), 'utf8')) as SurfaceStatus | null
+    return v !== null && typeof v === 'object' && v.surface === 'colibri' && typeof v.state === 'string' && typeof v.at === 'string' && v.dropped !== null && typeof v.dropped === 'object' ? v : undefined
+  } catch { return undefined }
+}
+
+const many = (n: number, one: string, more: string): string => `${n} ${n === 1 ? one : more}`
+
+/** The lines `status` prints for a Colibri run, from its status file. */
+export function surfaceStatusLines(s: SurfaceStatus | undefined): string[] {
+  if (!s) return ['colibri: nothing is recorded yet about the room']
+  const d = s.dropped
+  const lines = [
+    `colibri: ${s.state}${s.why ? ` (${s.why})` : ''}, as of ${s.at}`,
+    s.listed ? 'room: lists the agent as a writer' : 'room: does NOT list the agent as a writer, so no request it posts can be answered',
+  ]
+  if (!s.unheard) lines.push('members: who can be heard is not known: the member records have not been read to their end')
+  else {
+    const u = s.unheard
+    lines.push(u.count === 0 ? 'members: every member of the room can be heard'
+      : `members: ${many(u.count, 'member cannot', 'members cannot')} be heard (${u.notListed} not listed as a writer, ${u.noKey} with no key to vouch for their repo); ${u.mayAnswer} of them may answer a request, and cannot`)
+    if (u.partial) lines.push('members: roles are withheld until the member records are read whole; the counts are as last read to their end')
+    if (u.stale) lines.push('members: the member records could not be read for a while; the counts are as they were then')
+  }
+  lines.push(`left out: ${many(d.byFloor + d.byCap, 'record', 'records')} (${d.byFloor} older than a new writer's first listing or beyond its newest few, ${d.byCap} beyond what is held); answers not counted: ${d.reactions} reaction(s), ${d.replies} repl${d.replies === 1 ? 'y' : 'ies'}, ${d.early} dated before the request, ${d.unjudged} that could not be judged`)
+  if (s.resync > 0) lines.push(`reading whole: ${many(s.resync, 'writer\'s repo', 'writers\' repos')}, because its log stopped adding up`)
+  if (s.grantStored === false) lines.push('grant: the newest grant could NOT be written to its file. Once this run stops, a new consent is needed')
+  return lines
 }
 
 // ---- The commands ----

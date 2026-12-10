@@ -1,10 +1,10 @@
-// Start, check and stop one agent in one Discord channel. (A Colibri config is
-// read, and its start is refused: surfaces.ts.) The harness in the
+// Start, check and stop one agent in one Discord channel, or in one Colibri
+// channel (surfaces.ts makes the connector for either). The harness in the
 // cell is Pi unless the config names another.
 //
-// The door runs in this process, on this machine: it holds the bot token and
-// the model key, talks to Discord and to the model, and writes a receipt for
-// every decision. The harness runs in the sealed cell and reaches the door through
+// The door runs in this process, on this machine: it holds the bot token (or,
+// for Colibri, the sign-in grant) and the model key, talks to the chat surface
+// and to the model, and writes a receipt for every decision. The harness runs in the sealed cell and reaches the door through
 // the relay. Nothing here puts a secret in a container, a log or an error.
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -25,7 +25,7 @@ import { DEFAULT_TOOL_LIMITS } from '../../core/tools/call.ts'
 import { cellDown, cellStopStart, cellUp, type CellRole, type ExpectedGate, REAL_GATE, KEPT_SCRATCH_FILE, KEPT_SCRATCH_RULES_FILE, keptScratchPlan, readScratch, writeScratch, docker, dockerProblems, findTargets, launcherImages, networksWritten, probeCell, renderCell, runningCellProblems, scratchProblems, sealProblems, type CellOptions } from './cell.ts'
 import { approvalSecondsOf, channelIdsOf, harnessOf, reducedRoomsOf, turnSecondsOf, policyFor, statusOf, systemPromptFor, toolModes, type LabConfig } from './config.ts'
 import { DEFAULT_HARNESS, harnessFacts, harnessPolicyProblems, isLauncherHarness, type LauncherHarness } from './harnesses.ts'
-import { startProblem, surfaceFor } from './surfaces.ts'
+import { startProblem, surfaceFor, type ColibriTestKnobs, type StartSurface } from './surfaces.ts'
 
 export const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', '..')
 
@@ -88,12 +88,19 @@ const withTimeout = <T>(work: Promise<T>, ms: number, what: string): Promise<T> 
 
 export interface StartOptions {
   config: LabConfig
-  /** `searchKey` only when the config switches web search on. It is handed to the door and to nothing else. */
+  /**
+   * `searchKey` only when the config switches web search on. It is handed to the door and to nothing else.
+   * A Colibri run has no bot token: `discordToken` is empty, and the grant is read from its own file.
+   */
   secrets: { discordToken: string; modelKey: string; searchKey?: string }
   stateDir: string
   log: (line: string) => void
   /** Tests only: point the connector at a fake Discord. The command line never sets this. */
   discord?: { apiBase: string; gatewayUrl: string }
+  /** Tests only: a fake Colibri, or a test stack on this machine, and shorter waits. The command line never sets this. */
+  colibri?: ColibriTestKnobs
+  /** Where the files of a Colibri grant and its key are named. Default: this process's environment. */
+  env?: Record<string, string | undefined>
   /** Called if the surface refuses the agent for good, with why in words for whoever runs it. The caller should stop. */
   onFatal?: (why: string) => void
   cellReadyMs?: number
@@ -149,9 +156,9 @@ export async function joinCell(d: JoinDeps, o: { redialMs: number; readyMs: numb
 
 /** Bring one agent up. Either everything is up when this returns, or nothing is left running. */
 export async function start(o: StartOptions): Promise<Running> {
-  // A config the launcher reads but has no start for is refused first: before a folder, Docker, a cell or a door.
-  const notYet = startProblem(o.config)
-  if (notYet !== undefined) throw new Error(notYet)
+  // What this machine holds for the surface is looked at first: before a folder, Docker, a cell or a door.
+  const unfit = startProblem(o.config, o.env)
+  if (unfit !== undefined) throw new Error(unfit)
   // The rules the door is about to be handed, held to what the launcher gives this harness (harnesses.ts). The parser
   // refuses the same things. This is the second check, for rules that reached a start some other way: it comes before
   // a folder is made, before Docker is asked anything, and long before a cell or a door exists.
@@ -191,7 +198,8 @@ export async function start(o: StartOptions): Promise<Running> {
   const receipts = createReceiptLog({ file: path.join(stateDir, 'receipts.jsonl') })
   const [brainPort, routePort] = [await freePort(), await freePort()]
   if (o.config.tools?.web?.search === true && !o.secrets.searchKey) throw new Error('web search is on, but there is no search key')
-  const secrets = [o.secrets.discordToken, o.secrets.modelKey, ...(o.secrets.searchKey ? [o.secrets.searchKey] : [])]
+  // A Colibri run holds no bot token. Its grant is told to the sanitizer when it is read, and again each time it changes.
+  const secrets = [...('colibri' in o.config ? [] : [o.secrets.discordToken]), o.secrets.modelKey, ...(o.secrets.searchKey ? [o.secrets.searchKey] : [])]
   // What the cell holds is no use off this machine, but none of it belongs in a channel either.
   const cellHeld = [brainToken, `PLACEHOLDER-${cellNonce}`, cellNonce]
 
@@ -260,12 +268,15 @@ export async function start(o: StartOptions): Promise<Running> {
   }
 
   let door: Door | undefined
+  let surface: StartSurface | undefined
   let route: ModelRoute | undefined
   let stopped = false
   const stop = async (): Promise<void> => {
     if (stopped) return
     stopped = true
     await door?.close().catch(() => {})
+    // What the surface holds beside its connector, when there never was a door to close it.
+    await surface?.close?.().catch(() => {})
     await route?.close().catch(() => {})
     try { saveScratch() } catch { o.log('the scratch folder could not be kept') }
     const left = [...cellDown(project), ...(second ? cellDown(second.project) : [])]
@@ -320,7 +331,7 @@ export async function start(o: StartOptions): Promise<Running> {
       o.log(`second cell up and sealed (${second.project}), with no shell or file tools, for ${reducedRooms.length} channel(s) with fewer tools`)
     }
 
-    const surface = surfaceFor(o)
+    surface = surfaceFor({ ...o, stateDir, hold: (secret) => sanitizer.hold(secret) })
     door = await createDoor({
       policy, connectors: [surface.connector], creds: surface.creds, live: surface.live,
       receipts, brainToken, brainPort, sanitizer, memory, keptScratch: keep, status: statusOf(o.config),
