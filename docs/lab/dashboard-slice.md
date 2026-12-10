@@ -187,10 +187,20 @@ removed from the Harnesses page.
   in, waiting for the approval, signed in, starting and waiting for the agent to join, or
   running since when.
 - **Three fields**: the bot account, the channel, and who can approve. Each is checked as it is
-  typed by the pattern the launcher's parser holds it to (`lib/lab/pi-discord/channels.ts`). A
-  handle typed for the bot account is said to be a handle, and a web link pasted for the channel
-  is said not to be taken yet: only the account id and the space reference are saved. Nothing is
-  looked up over the network.
+  typed by the pattern the launcher's parser holds it to (`lib/lab/pi-discord/channels.ts`).
+  Only the account ids and the space reference are saved.
+- **A handle** typed for the bot account, or for someone who can approve, is said to be a
+  handle, and a **Look up** button is shown under it. The page posts the handle to
+  `.../door/lookup` on its own server and contacts nothing else. The server finds the account,
+  checks that the account names the handle back, and answers with the account id and the handle
+  ([Handles](colibri.md#handles) says what it contacts). The field then holds the account id,
+  with the handle beside it as a label that is kept on the page and never saved. A refusal is
+  one sentence under the field, and the handle stays in it. The three fields wait while a
+  look-up is out. An account id typed directly makes no request.
+- **A link to the channel** on `colibri.social`, pasted into the channel field, is read as the
+  channel's space reference there and then, by its shape alone and with no request
+  ([Channel links](colibri.md#channel-links)). The field shows the reference. Any other link is
+  refused in one sentence.
 - **One button**, for the next step, chosen by the page: **Save** while there are changes or
   something is still to fill in, **Sign in as the bot**, **Start**, **Stop**.
 - **One card**, when something needs doing: why a save, a sign-in, a start or a sign-out was
@@ -200,8 +210,8 @@ removed from the Harnesses page.
   return has a sentence in the page's own words (`COLIBRI_PAGE_GUIDANCE` for a start, and the
   sign-in and sign-out tables): it says bot account, channel and who can approve, names the
   page's own button and toggle, and uses no other name for those things. What a terminal is
-  told keeps the launcher's words. The hints show what an account id and a channel reference look like, with made-up
-  values, and say nothing of where another app shows them. While the agent runs and nothing needs doing,
+  told keeps the launcher's words. The hints show what an account id, a handle and a channel reference look like, with made-up
+  values. What the page says of a look-up uses the same words: account id, handle, look up. While the agent runs and nothing needs doing,
   the card says who it hears and how many of the people listed it cannot hear yet, as counts.
 
 Everything else is under **More**, closed, each part closed in turn: the model and budget, who
@@ -238,8 +248,8 @@ the supervisor command, and signing out and removing.
   runs. Remove is switched off while the bot is signed in, and says to sign it out first. Where
   the route says the stored sign-in cannot be ended from here, the card offers to clear it on
   this machine, which is asked about too.
-- **The header.** Every request that makes an agent on Colibri, or signs its bot in or out,
-  carries `X-SM-Door: sign-in`.
+- **The header.** Every request that makes an agent on Colibri, signs its bot in or out, or
+  looks a handle up carries `X-SM-Door: sign-in`.
 - **With the switch off**, the page of a Colibri agent already on disk shows the route's one
   sentence and a Remove button.
 
@@ -263,6 +273,7 @@ all answer 409 while the switch is off.
 | `GET /api/harnesses/:id/door/consent` | How the sign-in stands |
 | `DELETE /api/harnesses/:id/door/consent` | Cancel a sign-in that is under way |
 | `POST /api/harnesses/:id/door/revoke` | Sign the bot out. With `{ "local": true }`: remove the two files from this machine instead |
+| `POST /api/harnesses/:id/door/lookup` with `{ "handle" }` | The account id a handle stands for, checked both ways, for a Swarm Map page only. Answers `{ account, handle }`, or 422 with one sentence; 429 after six in a row from one person. Nothing is saved |
 | `start`, `stop` and `DELETE` under `:id` | As for any door agent |
 
 **The dashboard never holds the grant.** Swarm Map runs the launcher's `consent --json-lines` and
@@ -311,8 +322,8 @@ settings. `POST .../door/revoke` with `{ "local": true }` then removes the two f
 body says exactly that, and its answer says the grant was not ended at the server.
 
 **Only from a Swarm Map page.** The session cookie is `SameSite=Lax`, which stops other sites and
-not other ports of this host. So the routes that change something (`POST` and `DELETE` on
-`consent`, `POST` on `revoke`, and a create that asks for `surface: "colibri"`) also need the header `X-SM-Door: sign-in`, which a page on
+not other ports of this host. So the routes that change something or send a request out (`POST` and `DELETE` on
+`consent`, `POST` on `revoke`, `POST` on `lookup`, and a create that asks for `surface: "colibri"`) also need the header `X-SM-Door: sign-in`, which a page on
 another origin cannot send without a preflight this server does not answer, and an `Origin`
 that names this server's own host and port when a browser sends one
 (`lib/auth/own-page.ts`). Anything else answers 403 and runs nothing.
