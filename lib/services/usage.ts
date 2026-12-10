@@ -1,8 +1,7 @@
-import path from 'path'
-import os from 'os'
 import Database from 'better-sqlite3'
 import { lookupPricing, computeCost, type PricingEntry } from '@/lib/pricing'
 import { resolveStateDbPath } from './db-path'
+import { agentDataDirForId } from '@/lib/agent-identity'
 
 export type SessionUsage = {
   sessionId: string
@@ -61,12 +60,6 @@ type AggRow = {
   session_count: number
 }
 
-function agentDataDir(harnessId: string): string {
-  const name = harnessId.replace(/^h_/, '').replace(/_/g, '-')
-  if (name === 'personal') return path.join(os.homedir(), '.hermes')
-  return path.join(os.homedir(), `.hermes-${name}`)
-}
-
 function startOfDayUnix(): number {
   const now = new Date()
   const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate())
@@ -113,7 +106,7 @@ function computeSessionCost(
 function readableStateDb(
   harnessId: string,
 ): { kind: 'none' } | { kind: 'pending' } | { kind: 'live' | 'snapshot'; path: string } {
-  const r = resolveStateDbPath(agentDataDir(harnessId))
+  const r = resolveStateDbPath(agentDataDirForId(harnessId))
   if (r.kind === 'none') return { kind: 'none' }
   if (r.kind === 'migrated-pending') return { kind: 'pending' }
   return { kind: r.kind, path: r.path }

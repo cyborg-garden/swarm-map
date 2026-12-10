@@ -1,10 +1,10 @@
 import fs from 'fs'
 import path from 'path'
-import os from 'os'
 import crypto from 'crypto'
 import type { Tool } from '@/lib/types'
 import type { Storage } from './storage'
 import { defaultHarnessNames } from './default-harness-names'
+import { agentDataDir } from '@/lib/agent-identity'
 
 const TOOLS_FILE = 'tools.json'
 
@@ -12,14 +12,6 @@ const TOOLS_FILE = 'tools.json'
 type ToolOverride = Pick<Tool, 'id' | 'risk' | 'reviewed'>
 // A stored row as read back: a hand-edited row may leave out risk or reviewed.
 type ToolOverrideRow = Pick<Tool, 'id'> & Partial<ToolOverride>
-
-// Agent data directory: ~/.hermes-{name}/ or ~/.hermes/ for "personal"
-function agentDataDir(harnessName: string): string {
-  if (harnessName === 'personal') {
-    return path.join(os.homedir(), '.hermes')
-  }
-  return path.join(os.homedir(), `.hermes-${harnessName}`)
-}
 
 // Parse mcp_servers section from a config.yaml string — returns server names
 function parseMcpServers(yaml: string): string[] {

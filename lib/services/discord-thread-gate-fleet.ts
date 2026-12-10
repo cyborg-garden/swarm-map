@@ -7,6 +7,7 @@
 import { services } from '@/lib/services'
 import { agentDataDirForName } from './harness'
 import { healDiscordThreadGates, type ThreadGateHealResult, type ThreadGateTarget } from './discord-thread-gate'
+import { nameFromId } from '@/lib/agent-identity'
 
 /** Every Hermes agent HSM manages, as (name, data dir). */
 export function fleetThreadGateTargets(): ThreadGateTarget[] {
@@ -14,7 +15,7 @@ export function fleetThreadGateTargets(): ThreadGateTarget[] {
   const targets: ThreadGateTarget[] = []
   for (const h of services.harness.list()) {
     // Same id→name rule the settings route and integrity sweep use.
-    const name = h.id.replace(/^h_/, '').replace(/_/g, '-')
+    const name = nameFromId(h.id)
     if (seen.has(name)) continue
     seen.add(name)
     targets.push({ name, dataDir: agentDataDirForName(name) })

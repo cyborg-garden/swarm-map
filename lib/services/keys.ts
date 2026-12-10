@@ -1,6 +1,5 @@
 import fs from 'fs'
 import path from 'path'
-import os from 'os'
 import crypto from 'crypto'
 import type { Key, KeyInput } from '@/lib/types'
 import type { ReadOptions, Storage } from './storage'
@@ -12,6 +11,7 @@ import { SIGNAL_DENY_ALL_USERS } from '@/lib/surfaces/dm-allowlist'
 import { readEnvValue } from './discord-thread-gate'
 import { isValidHarnessId } from './surface-admins'
 import { defaultHarnessNames } from './default-harness-names'
+import { agentDataDir, idFromName, nameFromRef } from '@/lib/agent-identity'
 
 const KEYS_FILE = 'keys.json'
 
@@ -220,23 +220,12 @@ function detectProvider(varName: string, value: string): string | null {
   return null
 }
 
-// Convert harness name to harness ID (matches harness.ts convention)
-function nameToId(name: string): string {
-  return 'h_' + name.replace(/-/g, '_')
-}
-
-// Convert harness ID back to name (h_scout_alpha → scout-alpha)
-function idToName(id: string): string {
-  return id.replace(/^h_/, '').replace(/_/g, '-')
-}
-
-// Agent data directory mapping
 // A refused agent must not show as assigned on paper either.
 function withoutBlockedAgents(provider: string, assignedTo: string[]): string[] {
   const p = provider.trim().toLowerCase()
   if (p !== 'anthropic' && p !== 'github') return assignedTo
   const blocked = p === 'anthropic' ? anthropicBlocked : githubBrokered
-  return assignedTo.filter((h) => !blocked(agentDataDir(h.startsWith('h_') ? idToName(h) : h)))
+  return assignedTo.filter((h) => !blocked(agentDataDir(nameFromRef(h))))
 }
 
 // A key names the agents it is written to by harness id or name. Both are
@@ -245,13 +234,6 @@ function assertHarnessRefs(refs: readonly unknown[] | undefined): void {
   for (const ref of refs ?? []) {
     if (!isValidHarnessId(ref)) throw new Error('Invalid harness id')
   }
-}
-
-function agentDataDir(harnessName: string): string {
-  if (harnessName === 'personal') {
-    return path.join(os.homedir(), '.hermes')
-  }
-  return path.join(os.homedir(), `.hermes-${harnessName}`)
 }
 
 // Parse a .env file into key=value pairs (skip comments and empty lines)
@@ -399,7 +381,7 @@ export class KeysService {
       const { encryptedValue: _, ...baseKey } = key
       const merged: Key = {
         ...baseKey,
-        assignedTo: override?.assignedTo ?? harnesses.map(nameToId),
+        assignedTo: override?.assignedTo ?? harnesses.map(idFromName),
         ...(override?.budgetUsd !== undefined ? { budgetUsd: override.budgetUsd } : {}),
         ...(override?.health ? { health: override.health } : {}),
         ...(override?.name ? { name: override.name } : {}),
@@ -505,7 +487,7 @@ export class KeysService {
   // Returns whether the .env changed. An already-correct .env is not rewritten.
   writeKeyToEnv(harnessIdOrName: string, provider: string, value: string, hints?: EnvVarHints, opts: ActorOpts = {}): boolean {
     assertHarnessRefs([harnessIdOrName])
-    const name = harnessIdOrName.startsWith('h_') ? idToName(harnessIdOrName) : harnessIdOrName
+    const name = nameFromRef(harnessIdOrName)
     const dataDir = agentDataDir(name)
     const envPath = path.join(dataDir, '.env')
 
@@ -567,7 +549,7 @@ export class KeysService {
 
   removeKeyFromEnv(harnessIdOrName: string, provider: string, hints?: EnvVarHints, value?: string): void {
     if (!isValidHarnessId(harnessIdOrName)) return // names no agent, so there is no .env to clean
-    const name = harnessIdOrName.startsWith('h_') ? idToName(harnessIdOrName) : harnessIdOrName
+    const name = nameFromRef(harnessIdOrName)
     const dataDir = agentDataDir(name)
     const envPath = path.join(dataDir, '.env')
 

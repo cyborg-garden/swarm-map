@@ -1,6 +1,5 @@
 import fs from 'fs'
 import path from 'path'
-import os from 'os'
 import type { Harness } from '@/lib/types'
 import { StoreCorruptError, type ReadOptions, type Storage } from './storage'
 import { AGENT_ACTOR, SYSTEM_ACTOR, type ActorOpts, type AuditService } from './audit'
@@ -13,6 +12,7 @@ import {
   GROUPS_VARS as DERIVED_GROUPS_VARS,
   GROUP_INVITE_POLICY_VARS as DERIVED_GROUP_INVITE_POLICY_VARS,
 } from '@/lib/surfaces/derive'
+import { ID_PREFIX, agentDataDirForId, idFromName, idFromRef } from '@/lib/agent-identity'
 
 const HARNESSES_FILE = 'harnesses.json'
 const UNKNOWN_AGENT = 'Unknown agent'
@@ -45,13 +45,8 @@ export function isValidHarnessId(raw: unknown): raw is string {
   return typeof raw === 'string' && HARNESS_ID_RE.test(raw)
 }
 
-// The id HarnessService gives an agent named `name` (discover / createOverlay).
-function idFromName(name: string): string {
-  return `h_${name.replace(/-/g, '_')}`
-}
-
 function isBuiltFromName(id: string): boolean {
-  return id.startsWith('h_') && id === idFromName(id.slice(2))
+  return id.startsWith(ID_PREFIX) && id === idFromName(id.slice(ID_PREFIX.length))
 }
 
 // Structural guard for a group/chat id before it is written into an agent
@@ -71,9 +66,7 @@ export function sanitizeGroupId(raw: unknown): string | null {
 // ~/.hermes-<name>). Throws on an id that fails isValidHarnessId.
 export function agentDataDir(harnessId: string): string {
   if (!isValidHarnessId(harnessId)) throw new Error('Invalid harness id')
-  const name = harnessId.replace(/^h_/, '').replace(/_/g, '-')
-  if (name === 'personal') return path.join(os.homedir(), '.hermes')
-  return path.join(os.homedir(), `.hermes-${name}`)
+  return agentDataDirForId(harnessId)
 }
 
 // Validate a native identity key before it enters the store. This is auth
@@ -199,7 +192,7 @@ export class SurfaceAdminService {
   // to Docker) — this runs on the per-message is-admin path.
   private resolve(idOrSlug: string, overlays: Partial<Harness>[] = this.readOverlays()): Target | undefined {
     if (!isValidHarnessId(idOrSlug)) return undefined
-    const id = idOrSlug.startsWith('h_') ? idOrSlug : idFromName(idOrSlug)
+    const id = idFromRef(idOrSlug)
     const home = agentDataDir(id).toLowerCase()
     const sharing = overlays.filter((h) => isValidHarnessId(h.id) && agentDataDir(h.id).toLowerCase() === home)
 

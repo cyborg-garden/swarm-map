@@ -47,12 +47,7 @@ import {
   type SharedVpnState,
 } from '@/lib/services/shared-vpn'
 import { invalidHarnessId, refuseDoorAgent, requireHarness } from '@/lib/harness-ref'
-
-function agentDataDir(harnessId: string): string {
-  const name = harnessId.replace(/^h_/, '').replace(/_/g, '-')
-  if (name === 'personal') return path.join(os.homedir(), '.hermes')
-  return path.join(os.homedir(), `.hermes-${name}`)
-}
+import { agentDataDirForId } from '@/lib/agent-identity'
 
 // Value written to DISCORD_ALLOWED_CHANNELS to mean "no channel is approved".
 // The Discord adapter treats an EMPTY allowlist as "no channel gate at all"
@@ -243,7 +238,7 @@ export async function GET(
   // A door agent has none of this: its id is refused here, before anything is read.
   const invalid = invalidHarnessId(id) ?? refuseDoorAgent(id)
   if (invalid) return invalid
-  const dataDir = agentDataDir(id)
+  const dataDir = agentDataDirForId(id)
   const envPath = path.join(dataDir, '.env')
 
   if (!fs.existsSync(envPath)) {
@@ -444,7 +439,7 @@ export async function PUT(
   const { id } = await params
   const { refusal } = requireHarness(id)
   if (refusal) return refusal
-  const dataDir = agentDataDir(id)
+  const dataDir = agentDataDirForId(id)
   const envPath = path.join(dataDir, '.env')
 
   if (!fs.existsSync(envPath)) {

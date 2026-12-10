@@ -105,6 +105,12 @@ Each agent gets `~/.hermes-{name}/` containing:
 - `memories/` — agent memory files
 - `skills/` — installed tools/skills (discovered by Swarm Map)
 
+### Agent Identity
+
+An agent's fleet id, compose service, container and data folder are all derived from its name, in `lib/agent-identity.ts`: `scout-alpha` is `h_scout_alpha`, `hermes-scout-alpha` and `~/.hermes-scout-alpha`. Call its functions; never write `'h_' + name.replace(...)`, `id.replace(/^h_/, ...)` or a `.hermes-<name>` join inline. A guard in `lib/__tests__/agent-identity-sites.test.ts` reads every `.ts`, `.tsx` and `.mjs` file under `app/`, `lib/` and `scripts/` line by line and fails on the inline forms it lists. It is a pattern match, not a proof: when a new spelling turns up, add it to the guard's rules. A line that only looks like a conversion (a CSS slug, an image tag) ends with `// identity-guard: ok <reason>`.
+
+A name survives the trip to an id and back only when it is lowercase letters, digits and single hyphens. Where a stored row is at hand, read its name with `nameForRow` instead of rebuilding it from the id. The module keeps two pairs of variants that differ on purpose, and each site uses the one it always has: `idFromNewName` also folds whitespace, and `newAgentDataDir` has no `personal` case.
+
 ### Surfaces / Integrations
 
 Platform connections (Signal, Telegram, Mattermost, Discord, Slack) are managed per-harness in the Surfaces tab of the harness detail page; each platform has a setup dialog. The platforms, their env vars and their policy fields are defined once in `lib/surfaces/registry.ts`. Connection state is discovered from agent `.env` files.

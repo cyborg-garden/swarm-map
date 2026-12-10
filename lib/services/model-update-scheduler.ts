@@ -54,18 +54,14 @@ import { applyCascadeToHarness, type CascadeWriteInput, type CascadeWriteResult 
 import { SYSTEM_ACTOR } from './audit'
 import { isRestarting as trackerIsRestarting } from './restart-tracker'
 import { isLiveProvider, type LiveModelList, type LiveProvider } from './model-freshness'
+import { dataDirKeyForRow } from '@/lib/agent-identity'
 
 export const MODEL_UPDATES_FILE = 'model-updates.json'
 export const NEVER_APPLY_PROVIDERS = new Set(['ollama', 'bedrock', 'custom'])
 
 /** The agent data dir a harness's config.yaml lives in (same rule as the writer). */
 export function harnessDataDir(harness: Pick<Harness, 'name' | 'serviceName'>): string {
-  const containerName = harness.serviceName
-    ? harness.name === 'personal'
-      ? 'hermes-personal'
-      : `hermes-${harness.name}`
-    : harness.name
-  return guessDataDir(harness.serviceName ?? harness.name, containerName)
+  return guessDataDir(...dataDirKeyForRow(harness))
 }
 
 /** The modelTracking key for a cascade entry: "provider/model". */
