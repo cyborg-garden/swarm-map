@@ -451,6 +451,8 @@ async function startChecked(o: StartOptions): Promise<Running> {
         now: Date.now, log: (line) => o.log(`second cell: ${line}`),
       }, { redialMs: o.cellRedialMs ?? 3_000, readyMs: o.cellReadyMs ?? 60_000 })
     }
+    // Only now is the room read for the agent: a message handed on before its cell had joined would find no harness, and be dropped.
+    surface?.agentJoined?.()
     // Put back once the cell has joined the door and is the cell that stays: a cell that is started again
     // comes back with an empty folder (it is in memory), and one that has not joined yet may be about to be.
     restoreScratch()

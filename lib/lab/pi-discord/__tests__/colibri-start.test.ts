@@ -43,8 +43,8 @@ interface World {
   slow?: ColibriTransport
   /** The surface a start makes for this config. `over` replaces the fake's transport. */
   surface(over?: { transport?: ColibriTransport; statusEveryMs?: number; guardWaitMs?: number; receipts?: ReceiptLog; closeWaitMs?: number; connector?: Record<string, unknown> }): StartSurface
-  /** A door on that surface, with an echo shim where the cell would be. Throws what a start would throw. */
-  up(over?: Parameters<World['surface']>[0]): Promise<{ surface: StartSurface; door: Door; shim: EchoShim; receipts: ReceiptLog }>
+  /** A door on that surface, with an echo shim where the cell would be. Throws what a start would throw. `beforeCell` runs with the door up and the cell not there yet. */
+  up(over?: Parameters<World['surface']>[0] & { beforeCell?: (receipts: ReceiptLog) => Promise<void> }): Promise<{ surface: StartSurface; door: Door; shim: EchoShim; receipts: ReceiptLog }>
 }
 
 const doors: { door: Door; shim: EchoShim }[] = []
@@ -99,20 +99,18 @@ function world(extra: Record<string, unknown> = {}, o: { admins?: (b: ColibriBen
       const surface = w.surface({ ...over, receipts })
       const brainToken = `cell-${randomBytes(8).toString('hex')}`
       const door = await createDoor({ policy: policyFor(config), connectors: [surface.connector], creds: surface.creds, live: surface.live, receipts, brainToken, sanitizer })
+      try { await over?.beforeCell?.(receipts) } catch (err) { await door.close(); throw err }
       const shim = await startEchoShim({ port: door.brainPort, token: brainToken })
       doors.push({ door, shim })
       await door.shimConnected()
+      // As the launcher does once the cell has joined the door.
+      surface.agentJoined?.()
       return { surface, door, shim, receipts }
     },
   }
   return w
 }
 
-/** What the agent has heard, as soon as it hears one thing more: the event itself, not a look at the clock. */
-const nextHeard = (shim: EchoShim): Promise<string[]> => new Promise((resolve) => {
-  const push = shim.heard.push.bind(shim.heard)
-  shim.heard.push = (...envs) => { const n = push(...envs); resolve(shim.heard.map((h) => h.text)); return n }
-})
 const lockFile = (w: World): string => `${w.env[GRANT_FILE_ENV]}.lock`
 const grantNow = (w: World): string => readFileSync(w.env[GRANT_FILE_ENV], 'utf8').trim()
 const texts = (w: World): string[] => w.bench.fake.records(w.bench.agent, w.bench.room).map((r) => String((r.value as { text?: string }).text))
@@ -711,19 +709,24 @@ describe('the grant of a running Colibri agent', () => {
     expect(readSurfaceStatus(w.stateDir)).toMatchObject({ state: 'closed' })
     // The cursor is kept too, so what was said meanwhile is delivered once.
     w.bench.fake.say(w.bench.alice, w.bench.room, { text: '@agent while you were out', mention: [w.bench.agent] })
-    // The room is not read again until the agent is there to be handed the message: a read that came
-    // before the agent connected would find nobody to hand it to, and the message would be dropped.
+    // The cell joins late: the door is up and the room is looked at a few times first. Nothing is handed
+    // on while nobody is in the cell, and no place moves, so the message is still there for the agent.
     const t = w.bench.fake.transport()
-    let agentIsThere!: () => void
-    const waited = new Promise<void>((resolve) => { agentIsThere = resolve })
+    let looks = 0
+    const counted: ColibriTransport = { refresh: (g, o) => t.refresh(g, o), credentialKey: () => t.credentialKey(), forget: () => t.forget(), xrpc: (req) => { if (req.nsid === 'com.atproto.space.listWriters') looks++; return t.xrpc(req) } }
     const connects = (): number => w.lines.filter((l) => l === 'colibri: connected').length
-    const held: ColibriTransport = { refresh: (g, o) => t.refresh(g, o), credentialKey: () => t.credentialKey(), forget: () => t.forget(), xrpc: async (req) => { if (connects() > 1) await waited; return t.xrpc(req) } }
-    const again = await w.up({ transport: held })
+    const again = await w.up({
+      transport: counted,
+      beforeCell: async (receipts) => {
+        const from = looks
+        await expect.poll(() => looks - from, { timeout: 4000 }).toBeGreaterThanOrEqual(3)
+        expect(receipts.all().filter((r) => r.event.kind === 'inbound').map((r) => `${r.verdict}/${r.rule}`)).toEqual([])
+      },
+    })
     expect([again.surface.creds, connects()]).toEqual([{ colibri: { token: kept } }, 2])
-    expect(again.shim.heard).toEqual([])
-    const heard = nextHeard(again.shim)
-    agentIsThere()
-    expect(await heard).toEqual(['@agent while you were out'])
+    await expect.poll(() => again.shim.heard.map((h) => h.text), { timeout: 4000 }).toEqual(['@agent while you were out'])
+    // Once, and to a harness: beside it only the agent's own line from the first start, which is never answered.
+    expect(again.receipts.all().filter((r) => r.event.kind === 'inbound').map((r) => `${r.verdict}/${r.rule}`).sort()).toEqual(['deliver/addr.mention', 'drop/bots.no-self'])
   })
 
   it('[U:colibri-start] a grant that cannot be written is said in plain words and shown by status, and the run goes on', async () => {

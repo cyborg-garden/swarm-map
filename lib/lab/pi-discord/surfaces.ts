@@ -15,6 +15,9 @@
 //     request of an unlisted agent can be answered. Nothing but this process
 //     posts as the agent, so where the room does not list it the start posts
 //     one fixed line (announceLine) and reads again.
+//   - The door's listener is kept back until the cell has joined the door
+//     (agentJoined). With nobody listening the connector hands nothing on and
+//     moves no place, so what is said meanwhile waits in the room for the agent.
 //   - What the connector knows is written to the state folder for `status`.
 //   - Closing it, however the run ends, lets go of the lock and keeps the grant.
 import { lstatSync } from 'node:fs'
@@ -44,6 +47,11 @@ export interface StartSurface {
    * for a start that ends before there is a door. Safe to call more than once.
    */
   close?(): Promise<void>
+  /**
+   * The agent's cell has joined the door: from here on what the room says is read and handed on.
+   * Left out by a surface that hands on from its connect.
+   */
+  agentJoined?(): void
 }
 
 /**
@@ -287,6 +295,9 @@ function colibriSurfaceIn(o: SurfaceOptions & { config: ColibriLabConfig }, stat
     throw err
   }
 
+  // The door's listeners, kept until the cell has joined the door: a message handed on before then finds no harness, and is dropped.
+  let joined = false
+  const waiting: Parameters<SurfaceConnector['onEvent']>[0][] = []
   let writer: ReturnType<typeof startStatusWriter> | undefined
   /** What the status file holds: what the connector knows, and what this start did and found. */
   const known = (): Omit<SurfaceStatus, 'at'> => ({
@@ -369,14 +380,18 @@ function colibriSurfaceIn(o: SurfaceOptions & { config: ColibriLabConfig }, stat
         throw new StartRefused(refused, clean((err as Error).message))
       }
     },
-    onEvent: (cb) => inner.onEvent(cb),
+    onEvent: (cb) => { if (joined) inner.onEvent(cb); else waiting.push(cb) },
     // A post or a reaction that fails is the door's to deal with. It is also said here, for whoever runs the agent.
     send: (room, msg) => inner.send(room, msg).catch((err: Error) => { failedPosts++; log(`colibri: a post could not be made (${err.message.replace(/^colibri: /, '')})`); throw err }),
     facts: (q) => inner.facts(q),
     react: (room, messageId, emoji, on) => inner.react!(room, messageId, emoji, on).catch((err: Error) => { failedPosts++; log(`colibri: a reaction could not be ${on ? 'made' : 'taken back'} (${err.message.replace(/^colibri: /, '')})`); throw err }),
     close,
   }
-  return { connector, creds: { colibri: { token: grant } }, live: ['colibri'], close }
+  const agentJoined = (): void => {
+    joined = true
+    for (const cb of waiting.splice(0)) inner.onEvent(cb)
+  }
+  return { connector, creds: { colibri: { token: grant } }, live: ['colibri'], close, agentJoined }
 }
 
 /** The connector for the surface the config names, with its secret, not yet connected. */
