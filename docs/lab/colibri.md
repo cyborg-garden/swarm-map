@@ -147,8 +147,9 @@ Node's own `http`, `https`, `dns` and `crypto`. The checks on a read are in
   loads no key, signs nothing and sends nothing after that. A request made later starts anew. A server that does not say how long a session lasts is taken
   to mean five minutes.
 - **Where to sign in.** The account's server names who signs its accounts in, by origin. That
-  server's own document must carry that origin as its `issuer`, and its token and revocation
-  endpoints must be at the same origin. Otherwise the grant is not sent.
+  server's own document must carry that origin as its `issuer`, and every endpoint it names
+  that is read here (token, revocation, pushed request, authorization) must be at the same
+  origin. Otherwise the grant is not sent.
 - **Sent or not.** A request that fails before a connection stands throws `ColibriNotSent`. Any
   later failure may have reached the server.
 - **Session requests** carry the same kind of proof, bound to the request and the token.
@@ -235,7 +236,8 @@ The lab launcher (`lib/lab/pi-discord/`, see the [runbook](pi-discord.md)) reads
 a `colibri` block in place of the `discord` block. **Starting an agent on Colibri is not
 available yet.** `start` refuses such a config before it makes a folder or opens a secret file.
 `dry-run` reads the config, prints the policy record it becomes, and ends with
-`RESULT: not ready`. The dashboard keeps Discord records only and refuses a `colibri` block.
+`RESULT: not ready`. `consent` and `revoke` get and end the grant such an agent signs in with:
+see The sign-in grant. The dashboard keeps Discord records only and refuses a `colibri` block.
 
 `lib/lab/pi-discord/config.colibri.example.json` is a config that reads as it stands. Every
 account and host in it is made up. A config names one surface: `discord` or `colibri`, never
@@ -258,7 +260,7 @@ both. Everything outside the block (`agentId`, `harness`, `persona`, `memory`, `
 | `botLoopLimit` | How many bot messages in a row are answered before a person has to speak. 0 to 20, default 4. |
 
 An account is a DID: `did:plc:` and 24 lower-case letters and digits, or `did:web:` and a
-lower-case host. A list names each account once. The file holds no token, grant or key. `lib/lab/pi-discord/__tests__/colibri-config.test.ts` covers what
+lower-case host. A list names each account once. The file holds no token, grant or key: those are kept as under The sign-in grant. `lib/lab/pi-discord/__tests__/colibri-config.test.ts` covers what
 is read and refused, the policy, the answerers and the refused start.
 
 The policy record has one surface, `colibri`, shaped as the Discord one is. Its room is the
@@ -267,6 +269,80 @@ the `adminDids`, each as a user, and `approverRoles` is empty: `decide()` takes 
 request only from an admin named as a user. `colibriAnswerersOf(policy)`
 (`lib/lab/pi-discord/config.ts`) gives those same accounts in the shape of the connector's
 `answerers` option. Direct messages and invites are closed.
+
+## The sign-in grant
+
+An agent signs in with a grant that a person gives it once, in a browser, signed in as the
+agent's own account. Two commands of the launcher get and end it. **Starting an agent on
+Colibri is not available yet**: these two commands and the stores below are all that runs.
+
+```sh
+node lib/lab/pi-discord/cli.ts consent --config <file> [--paste] [--replace]
+node lib/lab/pi-discord/cli.ts revoke  --config <file>
+```
+
+The grant and the key it is bound to are kept in two files, each named by a variable, as the
+Discord token is (see the [runbook](pi-discord.md)): a full path, outside the repo, readable by
+this user only (mode 600), one line each. Neither is ever in the config.
+
+| Variable | What its file holds |
+|---|---|
+| `SMLAB_COLIBRI_GRANT_FILE` | The grant. It is replaced at every sign-in. |
+| `SMLAB_COLIBRI_DPOP_FILE` | The private key the grant is bound to, a P-256 JWK. Written by `consent`, and not again. |
+
+**`consent`** (`lib/door/connectors/colibri-consent.ts`):
+
+- **What it asks for.** The config's one room with its messages and reactions, and read access
+  to the community's members space, for roles. Nothing wider, and no right to manage a room. It
+  is the scope under Room-scoped session in The rules it keeps.
+- **Who asks.** A loopback public client, named by the room alone:
+  `http://localhost?redirect_uri=...&scope=...`. Whoever signs in with the grant later builds
+  the same name from the same config.
+- **Where.** The sign-in server is found from the agent account's own DID document, as under
+  Where to sign in. Its pushed-request and authorization endpoints are held to the same rule as
+  its token endpoint: at the server's own origin, or nothing is asked. A server with no
+  revocation endpoint is asked for no grant. Every request goes through the HTTP transport's
+  sender, so Where a request may go and No proxy hold here too.
+- **How.** It makes the key, pushes the request with PKCE and a key proof, and prints the
+  address of the consent page. It opens no browser: the operator opens the address.
+- **The answer.** The browser is sent back to a listener on 127.0.0.1, on a port the system
+  picks. The listener answers that one path once, with a page that says the tab can be closed
+  and carries nothing of the answer, and is closed when the command ends, however it ends. It
+  waits five minutes. With `--paste`, for a machine with no browser, there is no listener: the
+  browser on another machine ends on an address that does not load, and the operator pastes that
+  address into the terminal.
+- **What is checked.** The answer's `state` must be this request's and its issuer the server
+  that was found, or its code is not used. Then the code is traded for the grant, and the grant
+  is kept only when it is bound to the key, its `sub` is the config's `did`, and its scope
+  passes the connector's own `scopeProblem()` for the room. A grant that fails any of these is
+  ended at the server and nothing is written. The command says which check failed, and whether
+  the grant was ended.
+- **A grant already stored** is not overwritten. `consent --replace` ends the stored grant at
+  the server first, then asks for a new one; when the stored one cannot be ended, nothing is
+  changed.
+
+**`revoke`** ends the stored grant at the account's server and then removes the grant file. When
+the server cannot be reached or does not confirm, it says so and leaves the file. The key file
+stays; the next `consent` writes a new key.
+
+**The grant store** (`openGrantStore` in `lib/lab/pi-discord/colibri.ts`) is what a run reads
+the grant from and hands each new one to.
+
+- **One step.** A new grant is written to a temp file beside the grant file, synced, and moved
+  into place. A crash leaves the old grant or the new one whole. A temp file left by a crash is
+  removed at the next open.
+- **One process.** A grant is good for one sign-in, so one process holds the store at a time. A
+  lock file beside the grant (`<grant file>.lock`) holds the holder's pid. A second process is
+  refused with a line that names that pid; a lock whose process is gone is taken over. `consent`
+  and `revoke` take the same lock.
+- **Never in a log.** The store's `hold` option is told of each grant before it is used. The
+  door's sanitizer has a `hold()` for it (`lib/door/sanitizer.ts`), which redacts a grant that
+  arrived a moment ago like the secrets it started with.
+
+**The cursor store** (`createCursorStore`, same file) keeps the connector's cursor as
+`colibri-cursor.json` in the run's state folder, written beside the file and moved into place.
+A file that is missing or does not read as a cursor is no cursor: the connector starts as on a
+first connect, and one log line says so. See Delivered once.
 
 ## Tests
 
@@ -291,6 +367,12 @@ secret and the code against them both ways.
 addresses it sends to, sign-in and its discovery, ending a grant, account look-up, checked
 reads, socket limits, and that no secret reaches an error. Its servers are ones it starts on
 127.0.0.1.
+
+`lib/door/__tests__/colibri-consent.test.ts` covers `consent` against a sign-in server it
+starts on 127.0.0.1 (`lib/door/testing/fake-consent-server.ts`): what is asked for, each check
+on the answer, the listener, the pasted address, and that a refused grant is ended.
+`lib/lab/pi-discord/__tests__/colibri-grant.test.ts` covers the two commands, the grant store
+through a crash and a held lock, the cursor store, and that `start` still refuses.
 
 `lib/door/__tests__/colibri-http.stack.test.ts` runs the connector and the HTTP transport
 against a real AT Protocol stack on this machine: a room-pinned sign-in, a person's message
