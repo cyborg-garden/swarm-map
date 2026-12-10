@@ -13,14 +13,14 @@ import { DISCORD_DM_USERS_VAR, discordDmRefusedWarning, validIdentities } from '
 import { requireHarness } from '@/lib/harness-ref'
 import { signalComposeUpCommand } from '@/lib/signal-compose'
 import { actorName } from '@/lib/auth/identity'
-import { agentDataDirForId, nameFromId } from '@/lib/agent-identity'
+import { agentDataDirForId, nameForRow } from '@/lib/agent-identity'
 
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params
-  const { refusal } = requireHarness(id)
+  const { refusal, harness } = requireHarness(id)
   if (refusal) return refusal
   const body = await request.json()
   const { platform, config } = body as { platform: string; config: Record<string, string> }
@@ -52,7 +52,7 @@ export async function POST(
     // via the wizard, but reused numbers keep their old/generic profile).
     // Best-effort: never fail the bond if the profile update doesn't land.
     if (config.phone) {
-      const givenName = nameFromId(id)
+      const givenName = nameForRow({ id, name: harness.name })
       try {
         await fetch(`${signalUrl}/api/v1/rpc`, {
           method: 'POST',
