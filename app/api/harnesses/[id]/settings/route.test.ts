@@ -303,6 +303,7 @@ describe('Settings API — PUT reports the steps that failed', () => {
     expect(data).toMatchObject({ success: true, restarted: true, unchanged: false })
     expect(data.warnings).toHaveLength(1)
     expect(data.warnings![0]).toMatch(/Telegram admin list may not match/)
+    expect(data.warnings![0]).toMatch(/next save that includes the Telegram allowlist syncs it again/)
     expectSafe(data.warnings!)
   })
 
@@ -313,6 +314,7 @@ describe('Settings API — PUT reports the steps that failed', () => {
     expect(data).toMatchObject({ success: true, restarted: true, unchanged: false })
     expect(data.warnings).toHaveLength(1)
     expect(data.warnings![0]).toMatch(/resource limits were not recorded/)
+    expect(data.warnings![0]).toMatch(/A later save that sends these limits records them/)
     expectSafe(data.warnings!)
   })
 
@@ -327,6 +329,7 @@ describe('Settings API — PUT reports the steps that failed', () => {
     expect(data.warnings![0]).toMatch(/^resolved-identities\.json was not written/)
     // The agent reads the file too, to match a Signal phone to its UUID.
     expect(data.warnings![0]).toMatch(/may not match a Signal sender to their saved profile/)
+    expect(data.warnings![0]).toMatch(/next save that includes the surface allowlists writes it again/)
     expectSafe(data.warnings!)
   })
 
@@ -365,8 +368,23 @@ describe('Settings API — PUT reports the steps that failed', () => {
     expect(generateStandaloneCompose).not.toHaveBeenCalled()
     expect(services.harness.updateConfig).toHaveBeenCalledWith('h_test', { resources: { memory: '2g' } })
     expect(data.warnings).toHaveLength(1)
-    expect(data.warnings![0]).toMatch(/compose file was not found, so the VPN or resource-limit change was saved but is not applied/)
+    expect(data.warnings![0]).toMatch(/compose file was not found, so the VPN or resource-limit change is saved but not applied/)
+    expect(data.warnings![0]).toMatch(/stays unapplied until the compose file is back/)
+    expect(data.warnings![0]).not.toMatch(/set it back|save again/i)
     expectSafe(data.warnings!)
+  })
+
+  it('gives one warning when the missing compose file also makes the restart throw', async () => {
+    vi.mocked(services.harness.get).mockReturnValue({ id: 'h_test', name: 'test', runtime: 'hermes' } as never)
+    for (const body of [{ ...BASE, resources: { memory: '2g' } }, { ...BASE, vpnEnabled: true }]) {
+      vi.mocked(services.harness.restart).mockImplementationOnce(() => {
+        throw new Error('Harness h_test has no compose file configured')
+      })
+      const { res, data } = await save(body)
+      expect(res.status).toBe(200)
+      expect(data).toMatchObject({ success: true, restarted: false, unchanged: false })
+      expect(data.warnings).toEqual([expect.stringMatching(/compose file was not found, so the VPN or resource-limit change/)])
+    }
   })
 
   it('warns when a VPN change finds no compose file to apply it to', async () => {
@@ -407,7 +425,20 @@ describe('Settings API — PUT reports the steps that failed', () => {
     expect(data.success).toBe(true)
     expect(data.warnings).toEqual([expect.stringMatching(/remote browser link sent for CAPTCHA help was cleared/)])
     expect(data.warnings![0]).not.toContain('10642')
+    expect(data.warnings![0]).toMatch(/A save of these settings made once the compose file is back/)
     expectSafe(data.warnings!)
+  })
+
+  it('gives one warning when the link is cleared and the missing compose file makes the restart throw', async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue(
+      'GITHUB_TOKEN=sekrit-value\nVPN_ENABLED=true\nVNC_EXTERNAL_URL=http://127.0.0.1:10642\n' as never)
+    vi.mocked(services.harness.get).mockReturnValue({ id: 'h_test', name: 'test', runtime: 'hermes' } as never)
+    vi.mocked(services.harness.restart).mockImplementationOnce(() => {
+      throw new Error('Harness h_test has no compose file configured')
+    })
+    const { data } = await save({ ...BASE, vpnEnabled: true })
+    expect(data).toMatchObject({ success: true, restarted: false })
+    expect(data.warnings).toEqual([expect.stringMatching(/remote browser link sent for CAPTCHA help was cleared/)])
   })
 
   it('does not warn about the remote browser link when the VPN stays on and none was stored', async () => {
@@ -426,39 +457,68 @@ describe('Settings API — PUT reports the steps that failed', () => {
     return users
   }
 
-  it('warns with a count, not the entry, when a Telegram username did not resolve', async () => {
+  // The lookup gives the same empty answer for a wrong entry and for a service
+  // it could not reach, so the message names both and predicts nothing.
+  function expectClaimsOnlyTheLookup(warning: string) {
+    expect(warning).toMatch(/The cause may be the entry itself, or the lookup service being unreachable or not set up\./)
+    expect(warning).toMatch(/The lookup is repeated on later saves that include this allowlist\.$/)
+    expect(warning).not.toMatch(/will not|go unanswered|recognise/)
+  }
+
+  it('warns with a count, not the entry, about a Telegram username this save adds that found no match', async () => {
     vi.mocked(expandTelegramAllowlist).mockImplementationOnce(leaveUnresolved('@alice-handle'))
     const { res, data } = await save({ ...BASE, surfaces: { telegram: surface(['@alice-handle', '424242']) } })
     expect(res.status).toBe(200)
     expect(data).toMatchObject({ success: true, restarted: true, unchanged: false })
-    expect(data.warnings).toEqual([expect.stringMatching(/^1 entry in the Telegram allowlist could not be matched to a user ID/)])
+    expect(data.warnings).toEqual([expect.stringMatching(
+      /^1 entry added to the Telegram allowlist found no user ID in the lookup just now\. /)])
     expect(data.warnings![0]).not.toContain('alice')
+    expectClaimsOnlyTheLookup(data.warnings![0])
     expectSafe(data.warnings!)
   })
 
-  it('counts every Discord username that did not resolve', async () => {
+  it('counts every Discord username this save adds that found no match', async () => {
     vi.mocked(expandDiscordAllowlist).mockImplementationOnce(leaveUnresolved('bob-name', 'carol-name'))
     const { data } = await save({ ...BASE, surfaces: { discord: surface(['bob-name', 'carol-name']) } })
     expect(data.success).toBe(true)
-    expect(data.warnings).toEqual([expect.stringMatching(/^2 entries in the Discord allowlist could not be matched to a user ID/)])
+    expect(data.warnings).toEqual([expect.stringMatching(
+      /^2 entries added to the Discord allowlist found no user ID in the lookup just now\. /)])
     expect(data.warnings![0]).not.toMatch(/bob|carol/)
+    expectClaimsOnlyTheLookup(data.warnings![0])
   })
 
-  it('warns about a Signal number this save adds that did not resolve', async () => {
+  it('warns about a Signal number this save adds that found no match', async () => {
     vi.mocked(expandSignalAllowlist).mockImplementationOnce(leaveUnresolved('+15550009999'))
     const { data } = await save({ ...BASE, surfaces: { signal: surface(['+15550009999']) } })
     expect(data.success).toBe(true)
-    expect(data.warnings).toEqual([expect.stringMatching(/^1 entry added to the Signal allowlist could not be matched to a Signal account/)])
+    expect(data.warnings).toEqual([expect.stringMatching(
+      /^1 entry added to the Signal allowlist found no Signal account in the lookup just now\. /)])
     expect(data.warnings![0]).not.toContain('5550009999')
+    expectClaimsOnlyTheLookup(data.warnings![0])
   })
 
-  it('stays quiet about an unresolved Signal number that is already in the saved allowlist', async () => {
+  // One row per platform: an unresolved entry the stored allowlist already
+  // holds, alone and with its native ID stored alongside it.
+  it.each([
+    ['signal', 'SIGNAL_ALLOWED_USERS', '+15550009999', '0b3c5e7a-1111-4222-8333-444455556666', expandSignalAllowlist],
+    ['telegram', 'TELEGRAM_ALLOWED_USERS', '@alice-handle', '424242', expandTelegramAllowlist],
+    ['discord', 'DISCORD_ALLOWED_USERS', 'bob-name', '12345678901234567', expandDiscordAllowlist],
+  ] as const)('stays quiet about an unresolved %s entry that is already stored', async (platform, envVar, entry, nativeId, expand) => {
+    for (const storedList of [[entry], [entry, nativeId]]) {
+      vi.mocked(fs.readFileSync).mockReturnValue(`GITHUB_TOKEN=sekrit-value\n${envVar}=${storedList.join(',')}\n` as never)
+      vi.mocked(expand).mockImplementationOnce(leaveUnresolved(entry))
+      const { data } = await save({ ...BASE, surfaces: { [platform]: surface([...storedList]) } })
+      expect(data.success).toBe(true)
+      expect(data).not.toHaveProperty('warnings')
+    }
+  })
+
+  it('counts only the entries this save adds when a stored one is unresolved too', async () => {
     vi.mocked(fs.readFileSync).mockReturnValue(
-      'GITHUB_TOKEN=sekrit-value\nSIGNAL_ALLOWED_USERS=+15550009999\n' as never)
-    vi.mocked(expandSignalAllowlist).mockImplementationOnce(leaveUnresolved('+15550009999'))
-    const { data } = await save({ ...BASE, surfaces: { signal: surface(['+15550009999']) } })
-    expect(data.success).toBe(true)
-    expect(data).not.toHaveProperty('warnings')
+      'GITHUB_TOKEN=sekrit-value\nDISCORD_ALLOWED_USERS=bob-name,12345678901234567\n' as never)
+    vi.mocked(expandDiscordAllowlist).mockImplementationOnce(leaveUnresolved('bob-name', 'carol-name'))
+    const { data } = await save({ ...BASE, surfaces: { discord: surface(['bob-name', '12345678901234567', 'carol-name']) } })
+    expect(data.warnings).toEqual([expect.stringMatching(/^1 entry added to the Discord allowlist/)])
   })
 
   it('has no warnings key when every allowlist entry resolves', async () => {

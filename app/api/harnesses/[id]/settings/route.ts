@@ -605,6 +605,13 @@ export async function PUT(
   // failed. The refusals (4xx, 502) between here and the write do not carry it.
   const warnings: string[] = []
   const entries = (n: number) => (n === 1 ? '1 entry' : `${n} entries`)
+  // An allowlist entry whose lookup found nothing. The lookup returns the same
+  // nothing for an entry with no match and for a service it could not reach, so
+  // the message claims neither.
+  const unmatched = (n: number, list: string, target: string) =>
+    `${entries(n)} added to the ${list} allowlist found no ${target} in the lookup just now. `
+    + 'The cause may be the entry itself, or the lookup service being unreachable or not set up. '
+    + 'The lookup is repeated on later saves that include this allowlist.'
 
   // Telegram allowlist as written to the env — captured so the policy-plane
   // admin overlay (SurfaceAdminService) can be synced after the env write.
@@ -623,17 +630,15 @@ export async function PUT(
     // sealed-sender DMs identify the sender only by UUID, so a phone-only
     // allowlist silently rejects them (see expandSignalAllowlist).
     let allowedUsers = settings.allowedUsers
+    // An entry with no native ID is an ordinary state and stays one across
+    // saves, and both screens send every platform's stored allowlist back, so
+    // only an entry this save adds is reported.
+    const stored = new Set((existingEnv[vars.users] || '').split(',').map(u => u.trim()))
+    const added = (unresolved: string[]) => unresolved.filter(u => !stored.has(u)).length
     if (platform === 'signal' && allowedUsers.length > 0) {
       const unresolved: string[] = []
       allowedUsers = await expandSignalAllowlist(id, allowedUsers, unresolved)
-      // A number Signal does not know yet is an ordinary state and stays one
-      // across saves, so only a number this save adds is reported.
-      const stored = new Set((existingEnv[vars.users] || '').split(',').map(u => u.trim()))
-      const added = unresolved.filter(u => !stored.has(u)).length
-      if (added > 0) {
-        warnings.push(`${entries(added)} added to the Signal allowlist could not be matched to a Signal account, `
-          + 'so a direct message from that number may go unanswered. Save again once the number is on Signal.')
-      }
+      if (added(unresolved) > 0) warnings.push(unmatched(added(unresolved), 'Signal', 'Signal account'))
     }
     // For Discord, expand usernames to also include their resolved snowflake —
     // the runtime resolves usernames itself at on_ready, but the HSM policy
@@ -643,10 +648,7 @@ export async function PUT(
     if (platform === 'discord' && allowedUsers.length > 0) {
       const unresolved: string[] = []
       allowedUsers = await expandDiscordAllowlist(id, allowedUsers, unresolved)
-      if (unresolved.length > 0) {
-        warnings.push(`${entries(unresolved.length)} in the Discord allowlist could not be matched to a user ID, `
-          + 'so admin checks will not recognise that user. Check the spelling or use the numeric ID, then save again.')
-      }
+      if (added(unresolved) > 0) warnings.push(unmatched(added(unresolved), 'Discord', 'user ID'))
     }
     // For Telegram, expand @usernames to also include their resolved numeric
     // ID — the gateway matches numeric sender IDs verbatim, so an
@@ -655,10 +657,7 @@ export async function PUT(
       if (allowedUsers.length > 0) {
         const unresolved: string[] = []
         allowedUsers = await expandTelegramAllowlist(id, allowedUsers, unresolved)
-        if (unresolved.length > 0) {
-          warnings.push(`${entries(unresolved.length)} in the Telegram allowlist could not be matched to a user ID, `
-            + 'so the agent will not recognise that user. Check the spelling or use the numeric ID, then save again.')
-        }
+        if (added(unresolved) > 0) warnings.push(unmatched(added(unresolved), 'Telegram', 'user ID'))
       }
       // Only converge the admin overlay against a concrete allowlist. An
       // allow-all/empty policy writes '*' or '' here — syncing that would
@@ -1181,7 +1180,8 @@ export async function PUT(
       services.surfaceAdmins.syncFromAllowlist(id, 'telegram', telegramAllowlist, { who: actorName(request) })
     } catch {
       // The sync can throw after its write, so this does not say it failed.
-      warnings.push('The Telegram admin list may not match the saved allowlist. Save again to retry.')
+      warnings.push('The Telegram admin list may not match the saved allowlist. '
+        + 'The next save that includes the Telegram allowlist syncs it again.')
     }
   }
 
@@ -1198,7 +1198,8 @@ export async function PUT(
         services.harness.updateConfig(id, { resources: body.resources })
       } catch {
         warnings.push('The resource limits were not recorded for this agent, so this page may show the old values '
-          + 'and a later compose regeneration may drop them. Save again to retry.')
+          + 'and a later compose regeneration may drop them. A later save that sends these limits records them '
+          + '(enter them again if the page shows the old values).')
       }
     }
   }
@@ -1273,15 +1274,16 @@ export async function PUT(
       // cannot be discovered. The stored values now equal the request, so the
       // same save sent again finds nothing changed and regenerates nothing.
       composeSkipped = true
-      warnings.push("This agent's compose file was not found, so the VPN or resource-limit change was saved but is not "
-        + 'applied to its container. Once the agent shows as running, change that setting, save, then set it back and save again.')
+      warnings.push("This agent's compose file was not found, so the VPN or resource-limit change is saved but not "
+        + 'applied to its container. It stays unapplied until the compose file is back (the agent deployed or '
+        + 'discoverable) and that setting is changed again.')
     }
   } else if (sharedNextCompose !== null && sharedHarness?.composeFile) {
     fs.writeFileSync(sharedHarness.composeFile, sharedNextCompose, 'utf-8')
   }
   if (vncUrlLost && !composeSkipped) {
     warnings.push("This agent's compose file was not found, so the remote browser link sent for CAPTCHA help was cleared. "
-      + 'Save again once the agent shows as running to restore it.')
+      + 'A save of these settings made once the compose file is back (the agent deployed or discoverable) restores it.')
   }
 
   // Resolve identifiers to native IDs (best-effort). Only when the body
@@ -1310,7 +1312,8 @@ export async function PUT(
       // Read here for display names and inside the agent to match a Signal
       // phone to its UUID.
       warnings.push(`${path.basename(resolvedPath)} was not written, so allowlist entries may show without their `
-        + 'display names and the agent may not match a Signal sender to their saved profile. Save again to retry.')
+        + 'display names and the agent may not match a Signal sender to their saved profile. '
+        + 'The next save that includes the surface allowlists writes it again.')
     }
   }
 
@@ -1335,7 +1338,9 @@ export async function PUT(
       restarted = true
     } catch {
       // A shared-VPN change returns 502 just below; its message covers this.
-      if (!sharedVpnChanged) {
+      // A missing compose file makes the restart throw too, and the warning
+      // already given for it covers this.
+      if (!sharedVpnChanged && !composeSkipped && !vncUrlLost) {
         // The restart can throw after the recreate is spawned, so this asks
         // for a look at the agent before a second restart.
         warnings.push('The restart reported an error, so the saved settings may not be live yet. '
