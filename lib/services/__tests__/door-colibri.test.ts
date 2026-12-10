@@ -19,7 +19,7 @@ import { parseConfig, policyFor } from '@/lib/lab/pi-discord/config'
 import { AuditService } from '../audit'
 import { DoorAgentService, DoorError } from '../door-agents'
 import {
-  COLIBRI_GUIDANCE, COLIBRI_NOT_OFFERED, COLIBRI_OFF, COLIBRI_SWITCH, colibriCodesIn, colibriEnabled, colibriRoomView, colibriSecretFiles,
+  COLIBRI_GUIDANCE, colibriPageGuidance, colibriPageLines, LAUNCHER_REFUSED, COLIBRI_NOT_OFFERED, COLIBRI_OFF, COLIBRI_SWITCH, colibriCodesIn, colibriEnabled, colibriRoomView, colibriSecretFiles,
   prepareColibriSecrets, SIGN_IN_FIRST,
 } from '../door-colibri'
 import type { DoorLauncher } from '../door-launcher'
@@ -603,7 +603,7 @@ describe('what the door wrote about the room, in the view of a Colibri agent', (
       unheard: { count: 3, mayAnswer: 1, notListed: 2, noKey: 1, unreachable: 0, partial: true }, warned: ['warn-approvers-unheard', 'warn-roles-withheld'],
     })
     expect(w.svc.colibriView('h_pi_one').colibri.room).toEqual({
-      at: '2026-11-16T12:00:05.000Z', state: 'live', listed: true, announced: true, failedPosts: 2, grantStored: true,
+      at: '2026-11-16T12:00:05.000Z', state: 'live', listed: true, announced: true, failedPosts: 2, grantStored: true, waitingForAgent: false,
       unheard: { count: 3, mayAnswer: 1, notListed: 2, noKey: 1, unreachable: 0, partial: true, stale: false },
       refused: null,
       warned: [
@@ -631,12 +631,42 @@ describe('what the door wrote about the room, in the view of a Colibri agent', (
     })
     const room = colibriRoomView(w.paths().stateDir)
     expect(room).toEqual({
-      at: '2026-11-16T12:00:05.000Z', state: 'stopped', why: 'the room refused [an account] a credential and more', listed: false, announced: false, failedPosts: 0, grantStored: true,
+      at: '2026-11-16T12:00:05.000Z', state: 'stopped', why: 'the room refused [an account] a credential and more', listed: false, announced: false, failedPosts: 0, grantStored: true, waitingForAgent: false,
       unheard: { count: 0, mayAnswer: 0, notListed: 1, noKey: 0, unreachable: 0, partial: false, stale: false },
       refused: { code: 'failed', guidance: COLIBRI_GUIDANCE.failed },
       warned: [{ code: 'warn-not-listed', guidance: COLIBRI_GUIDANCE['warn-not-listed'] }],
     })
     expect(JSON.stringify(room)).not.toMatch(/did:|FAKE/)
+  })
+
+  it('says so while the door waits for the agent\'s cell to join, by the launcher\'s word and no other', async () => {
+    const w = world()
+    await filledColibri(w)
+    const waiting = { surface: 'colibri', at: '2026-11-16T12:00:05.000Z', state: 'live', listed: true, dropped: DROPPED, resync: 0 }
+    writeStatus(w, { ...waiting, waiting: 'waiting-for-agent' })
+    expect(colibriRoomView(w.paths().stateDir)?.waitingForAgent).toBe(true)
+    for (const other of [undefined, true, 'waiting', 'did:plc:someonesomeonesomeoneso']) {
+      writeStatus(w, { ...waiting, ...(other === undefined ? {} : { waiting: other }) })
+      expect(colibriRoomView(w.paths().stateDir)?.waitingForAgent, String(other)).toBe(false)
+    }
+  })
+
+  it('a page is given the same words with sentences that name what a page has: a button to sign in, and the log under More', async () => {
+    const w = world()
+    await filledColibri(w)
+    // A terminal is told of the consent command. A page has a button, and is told of that.
+    expect(COLIBRI_GUIDANCE['no-grant']).toMatch(/consent command/)
+    expect(colibriPageGuidance('no-grant')).toBe('Sign in as the bot first: use "Sign in as the bot" on this page, then start again.')
+    expect(colibriPageLines(['FAIL  no grant is stored code=no-grant', 'RESULT: not ready'], { ready: false })).toEqual([`no-grant: ${colibriPageGuidance('no-grant')}`, LAUNCHER_REFUSED])
+    for (const word of [...START_REFUSALS, ...START_WARNINGS]) {
+      const sentence = colibriPageGuidance(word)
+      expect(sentence, word).toMatch(/^[A-Z][^\n]{20,}\.$/)
+      expect(sentence, word).not.toMatch(/consent command|--replace|--local|Logs tab|did:|SMLAB_|\/Users\/|code=/)
+    }
+    writeStatus(w, { surface: 'colibri', at: '2026-11-16T12:00:05.000Z', state: 'closed', listed: true, dropped: DROPPED, resync: 0, refused: 'old-client', warned: ['warn-not-listed'] })
+    // The view a terminal reads keeps the sentence it had; the page's has the page's.
+    expect(w.svc.colibriView('h_pi_one').colibri.room?.refused).toEqual({ code: 'old-client', guidance: COLIBRI_GUIDANCE['old-client'] })
+    expect(w.svc.colibriPage('h_pi_one').colibri.room).toMatchObject({ refused: { code: 'old-client', guidance: colibriPageGuidance('old-client') }, warned: [{ code: 'warn-not-listed', guidance: COLIBRI_GUIDANCE['warn-not-listed'] }] })
   })
 
   it('a file that is not a status file is nothing on record', async () => {

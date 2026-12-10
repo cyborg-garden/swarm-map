@@ -70,20 +70,35 @@ export function dryRunLine(line: string): { code?: ColibriStartCode; text: strin
   return Object.hasOwn(START_WORDS, word) ? { code: word as ColibriStartCode, text: line.slice(at + 2) } : { text: line }
 }
 
+/** What an account id and a channel reference look like, with made-up values. Nothing is said of where another app shows them. */
+export const EXAMPLE_ACCOUNT = 'did:plc:exampleexampleexampleexa'
+export const EXAMPLE_CHANNEL = `at:space/${EXAMPLE_ACCOUNT}/social.colibri.beta.channel.text/general`
+
+/**
+ * Which refusal is acted on first, where a start is refused for more than one reason: the one that
+ * unblocks the rest. The sign-in comes first, then whether the channel lists the bot, then whether
+ * anyone who can approve is heard, then everything else in the order it was given.
+ */
+const FIRST: readonly ColibriStartCode[] = ['no-grant', 'secret-files', 'key-unreadable', 'old-client', 'locked', 'sign-in-refused', 'scope', 'sign-in-failed', 'not-listed', 'no-approver-heard', 'members-unread']
+export function inOrder<L extends { code?: ColibriStartCode }>(lines: L[]): L[] {
+  const rank = (line: L): number => { const at = line.code === undefined ? -1 : FIRST.indexOf(line.code); return at < 0 ? FIRST.length + (line.code === undefined ? 1 : 0) : at }
+  return lines.map((line, i) => ({ line, i })).sort((a, b) => rank(a.line) - rank(b.line) || a.i - b.i).map(({ line }) => line)
+}
+
 /** Why what is typed for the bot account cannot be saved, or undefined when it can. */
 export function botAccountProblem(value: string): string | undefined {
   const v = value.trim()
   if (v === '' || COLIBRI_ACCOUNT.test(v)) return undefined
-  if (!v.startsWith('did:')) return 'That looks like a handle. The account id is needed here: it starts with did:plc: or did:web:. An AT Protocol handle lookup shows it for a handle.'
-  return 'That is not a whole account id. It is did:plc: and 24 letters and digits, or did:web: and a host.'
+  if (!v.startsWith('did:')) return `That looks like a handle. The account id is needed here. It looks like ${EXAMPLE_ACCOUNT}.`
+  return `That is not a whole account id. It looks like ${EXAMPLE_ACCOUNT}.`
 }
 
 /** Why what is pasted for the channel cannot be saved, or undefined when it can. */
 export function channelProblem(value: string): string | undefined {
   const v = value.trim()
   if (v === '' || isColibriChannel(v)) return undefined
-  if (/^https?:\/\//i.test(v)) return 'A web link cannot be used yet. Paste the channel\'s reference: it starts with at:space/.'
-  return 'That is not a channel reference. It starts with at:space/, then the community\'s account id, the kind of channel and its key.'
+  if (/^https?:\/\//i.test(v)) return `A web link cannot be used yet. The channel's reference is needed. It looks like ${EXAMPLE_CHANNEL}.`
+  return `That is not a channel reference. It looks like ${EXAMPLE_CHANNEL}.`
 }
 
 /** Where under "More" a line of the rules check belongs, from the setting it names. Null for the three fields on the page itself. */
@@ -288,7 +303,7 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
 
   // ---- the one card -------------------------------------------------------
 
-  const dryRunLines = !running && view.dryRun && view.dryRun.result !== 'ready' ? view.dryRun.lines.map(dryRunLine) : []
+  const dryRunLines = !running && view.dryRun && view.dryRun.result !== 'ready' ? inOrder(view.dryRun.lines.map(dryRunLine)) : []
   const notice: Notice | null =
     // What the last thing asked for came to. A refused start that left a dry run is said by the dry run, as words.
     refusal && !(refusal.title === 'It did not start' && dryRunLines.length > 0) ? refusal
@@ -305,7 +320,8 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
       : null
 
   const status =
-    running ? `Running since ${when(view.status.startedAt)}.`
+    running && room?.waitingForAgent ? 'Starting. Waiting for the agent to join; it reads the channel once it has.'
+      : running ? `Running since ${when(view.status.startedAt)}.`
       : waiting ? 'Waiting for you to approve in the other tab…'
       : dirty ? 'You have changes that are not saved.'
       : !filled ? 'Not set up yet. Fill in the three things below, then save.'
@@ -319,17 +335,19 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
     <div className="space-y-4">
       <p role="status" aria-live="polite" className="text-sm">{status}</p>
 
+      <div className="[&_label>span:last-child]:[overflow-wrap:anywhere]">
       <Card title="Set-up">
-        <Field label="Bot account" hint={botProblem ?? 'The account the agent posts as. Its account id, not its handle: it starts with did:plc: or did:web:.'}>
+        <Field label="Bot account" hint={botProblem ?? `The account the agent posts as. Its account id, not its handle. It looks like ${EXAMPLE_ACCOUNT}.`}>
           <Text name="colibri.did" value={k.did} onChange={(did) => colibri({ did: did.trim() })} placeholder="did:plc:…" />
         </Field>
-        <Field label="Channel" hint={roomProblem ?? 'The one channel it is in. Paste the channel\'s reference: it starts with at:space/. A web link is not taken yet.'}>
+        <Field label="Channel" hint={roomProblem ?? `The one channel it is in, as its reference. A web link is not taken yet. It looks like ${EXAMPLE_CHANNEL}.`}>
           <Text name="colibri.space" value={k.space} onChange={(space) => colibri({ space: space.trim() })} placeholder="at:space/…" />
         </Field>
         <Field label="Who can approve" hint="The people whose yes counts when the agent asks to use a tool. Add each one's account id. Each needs to have posted once in the channel.">
           <TagInput values={k.adminDids} onChange={(adminDids) => colibri({ adminDids })} validate={(v) => COLIBRI_ACCOUNT.test(v) && v !== k.did} placeholder="did:plc:… then Enter" />
         </Field>
       </Card>
+      </div>
 
       <div className="flex flex-wrap items-center gap-3">
         {step === 'save' && (
@@ -510,6 +528,7 @@ function Hearing({ rules, room }: { rules: Rules; room: PageView['colibri']['roo
   const who = k.anyoneInChannel ? 'Anyone who can post in the channel' : `The ${people(listed)} you listed${k.allowedRoleKeys.length > 0 ? ', and holders of the roles you named' : ''}`
   const cannot =
     !room ? 'The channel has not been read yet. Look again in a moment.'
+      : room.waitingForAgent ? 'Anyone, for the moment: the agent has not joined yet. What is said meanwhile waits in the channel and reaches it once it has.'
       : room.state !== 'live' && room.state !== 'idle' ? 'It is not connected to the channel right now. Stop it, then start it again. Details, under More, has the reason.'
       : room.unheard === null ? 'Who can be heard is not known yet.'
       : room.unheard.count === 0 ? 'Nobody you listed. Everyone else is ignored.'

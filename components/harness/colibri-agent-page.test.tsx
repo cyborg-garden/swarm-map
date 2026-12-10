@@ -16,9 +16,9 @@ import HarnessesPage from '@/app/(dashboard)/harnesses/page'
 import { DOOR_SIGN_IN_HEADER, DOOR_SIGN_IN_VALUE } from '@/lib/auth/own-page'
 import { parseConfig } from '@/lib/lab/pi-discord/config'
 import { START_REFUSALS, START_WARNINGS } from '@/lib/lab/pi-discord/colibri'
-import { COLIBRI_GUIDANCE, COLIBRI_OFF, CONSENT_GUIDANCE, LAUNCHER_REFUSED, REVOKE_GUIDANCE, CLEARED_NOT_ENDED } from '@/lib/services/door-colibri'
+import { COLIBRI_GUIDANCE, colibriPageGuidance, COLIBRI_OFF, CONSENT_GUIDANCE, LAUNCHER_REFUSED, REVOKE_GUIDANCE, CLEARED_NOT_ENDED } from '@/lib/services/door-colibri'
 import { DOOR_PAGE_HEADERS } from './add-door-agent-dialog'
-import { botAccountProblem, channelProblem, ColibriAgentPage, dryRunLine, SIGN_IN_POLL_MS } from './colibri-agent-page'
+import { botAccountProblem, channelProblem, ColibriAgentPage, dryRunLine, EXAMPLE_ACCOUNT, EXAMPLE_CHANNEL, inOrder, SIGN_IN_POLL_MS } from './colibri-agent-page'
 
 const nav = vi.hoisted(() => ({ push: vi.fn() }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), loading: vi.fn() } }))
@@ -44,7 +44,7 @@ const DRAFT_RULES = {
 const FILLED = { ...DRAFT_RULES.colibri, space: ROOM, did: BOT, adminDids: [ADMIN] }
 const MODEL = { baseUrl: 'https://model.example.com/v1', id: 'provider/model', usdPerMTokIn: 1, usdPerMTokOut: 5 }
 const RUNNING = { state: 'running', pid: 1, startedAt: '2026-11-16T12:00:00.000Z', cellSealed: true, sealCheckedAt: '2026-11-16T11:59:00.000Z', rulesInForce: true, startedBy: 'page' }
-const LIVE = { at: '2026-11-16T12:00:05.000Z', state: 'live', listed: true, announced: false, unheard: { count: 0, mayAnswer: 0, notListed: 0, noKey: 0, unreachable: 0, partial: false, stale: false }, failedPosts: 0, grantStored: true, refused: null, warned: [] }
+const LIVE = { at: '2026-11-16T12:00:05.000Z', state: 'live', listed: true, announced: false, unheard: { count: 0, mayAnswer: 0, notListed: 0, noKey: 0, unreachable: 0, partial: false, stale: false }, failedPosts: 0, grantStored: true, waitingForAgent: false, refused: null, warned: [] }
 
 type Over = { colibri?: Record<string, unknown>; model?: Record<string, unknown>; keyFile?: string; status?: unknown; dryRun?: unknown; problems?: { rules: string[]; secrets: string[] }; signedIn?: boolean; consent?: Record<string, unknown>; room?: unknown; version?: number }
 /** What `GET .../door/colibri` answers, in one of the states the page can find an agent in. */
@@ -223,9 +223,12 @@ describe('the page of a door agent on Colibri', () => {
   it('says plainly that a handle is not the account id, and that a web link is not taken yet', async () => {
     await openPage()
     fireEvent.change(field('colibri.did'), { target: { value: 'bot.example.com' } })
-    expect(screen.getByText(/That looks like a handle\. The account id is needed here/)).toBeInTheDocument()
+    expect(screen.getByText(`That looks like a handle. The account id is needed here. It looks like ${EXAMPLE_ACCOUNT}.`)).toBeInTheDocument()
     fireEvent.change(field('colibri.space'), { target: { value: 'https://colibri.example.com/c/general' } })
-    expect(screen.getByText(/A web link cannot be used yet\. Paste the channel's reference/)).toBeInTheDocument()
+    expect(screen.getByText(`A web link cannot be used yet. The channel's reference is needed. It looks like ${EXAMPLE_CHANNEL}.`)).toBeInTheDocument()
+    // The examples are of the shape that is saved, and say nothing of where another app shows them.
+    expect([botAccountProblem(EXAMPLE_ACCOUNT), channelProblem(EXAMPLE_CHANNEL)]).toEqual([undefined, undefined])
+    expect(document.body.textContent).not.toMatch(/lookup|resolver|settings page|click|copy it from/i)
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
     expect([botAccountProblem(BOT), botAccountProblem(''), channelProblem(ROOM), channelProblem('')]).toEqual([undefined, undefined, undefined, undefined])
     expect(botAccountProblem('did:plc:short')).toMatch(/not a whole account id/)
@@ -382,6 +385,26 @@ describe('the page of a door agent on Colibri', () => {
     expect(dryRunLine(`scope: ${COLIBRI_GUIDANCE.scope}`)).toEqual({ code: 'scope', text: COLIBRI_GUIDANCE.scope })
     // Every word of the launcher's is one the page knows.
     for (const word of [...START_REFUSALS, ...START_WARNINGS]) expect(dryRunLine(`${word}: x`).code).toBe(word)
+  })
+
+  it('with several refusals the card shows the one to act on first: the sign-in, then the channel listing the bot, then who can approve, then the rest', async () => {
+    const line = (code: Parameters<typeof colibriPageGuidance>[0]) => `${code}: ${colibriPageGuidance(code)}`
+    current = SIGNED_IN({ dryRun: { at: '2026-11-16T12:01:00.000Z', result: 'not-ready', lines: [LAUNCHER_REFUSED, line('failed'), line('no-approver-heard'), line('not-listed'), line('no-grant')] } })
+    await openPage()
+    expect(card()).toHaveTextContent('Sign in as the bot first: use "Sign in as the bot" on this page, then start again.')
+    expect(card()).not.toHaveTextContent('consent command')
+    expect(card()).toHaveTextContent('4 more things come after this.')
+    const codes = (...given: Array<string | undefined>) => inOrder(given.map((code) => ({ code: code as never }))).map((l) => l.code)
+    expect(codes(undefined, 'failed', 'members-unread', 'no-approver-heard', 'not-listed', 'scope', 'no-grant')).toEqual(['no-grant', 'scope', 'not-listed', 'no-approver-heard', 'members-unread', 'failed', undefined])
+    // Words of the same rank keep the order they were given in.
+    expect(codes('stopped-early', 'failed')).toEqual(['stopped-early', 'failed'])
+  })
+
+  it('a door that waits for the agent to join says so, and says what is said meanwhile is kept for it', async () => {
+    current = SIGNED_IN({ status: RUNNING, room: { ...LIVE, waitingForAgent: true } })
+    await openPage()
+    expect(status()).toBe('Starting. Waiting for the agent to join; it reads the channel once it has.')
+    expect(screen.getByText('What it can hear').parentElement).toHaveTextContent('What is said meanwhile waits in the channel and reaches it once it has.')
   })
 
   it('a start the room refused after the dry run is one card with the word\'s sentence', async () => {

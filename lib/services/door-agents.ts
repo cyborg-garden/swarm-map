@@ -45,7 +45,7 @@ import type { DoorLauncher, GrantChild, LauncherGrantEvent, SupervisedApp } from
 import { tailLogFile } from './harness'
 import {
   COLIBRI_GUIDANCE, COLIBRI_NOT_OFFERED, colibriCodesIn, colibriEnabled, colibriGrantCommand, colibriRoomView, colibriSecretEnv, colibriSecretFiles, colibriSignedIn,
-  colibriPageLines, colibriPageSecretProblems, colibriSecretPlaceProblems, CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, consentUrlProblem, prepareColibriSecrets, REVOKE_GUIDANCE, SIGN_IN_FIRST,
+  colibriPageLines, colibriPageRoom, colibriPageSecretProblems, colibriSecretPlaceProblems, CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, consentUrlProblem, prepareColibriSecrets, REVOKE_GUIDANCE, SIGN_IN_FIRST,
   type ColibriConsentView, type ColibriRoomView, type ColibriSecretFiles, type ColibriSignOutView,
 } from './door-colibri'
 import {
@@ -529,7 +529,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
       dryRun: view.dryRun ? { ...view.dryRun, lines: colibriPageLines(view.dryRun.lines, { ready: view.dryRun.result === 'ready' }) } : null,
       problems: { rules: view.problems.rules, secrets: colibriPageSecretProblems(view.problems.secrets, place) },
       supervisor: { command: view.supervisor.command },
-      colibri: { signIn: { stored: view.colibri.signIn.stored }, consent: this.consentViewOf(id), room: view.colibri.room },
+      colibri: { signIn: { stored: view.colibri.signIn.stored }, consent: this.consentViewOf(id), room: colibriPageRoom(view.colibri.room) },
     }
   }
 

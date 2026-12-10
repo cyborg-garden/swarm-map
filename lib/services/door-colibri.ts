@@ -142,7 +142,7 @@ export const SIGN_IN_PLACE_PROBLEM = 'The folder Swarm Map keeps for the sign-in
  * sentence, and nothing at all where the dry run found nothing wrong.
  */
 export function colibriPageLines(lines: string[], o: { ready: boolean }): string[] {
-  const coded = colibriCodesIn(lines).map((code) => `${code}: ${COLIBRI_GUIDANCE[code]}`)
+  const coded = colibriCodesIn(lines).map((code) => `${code}: ${colibriPageGuidance(code)}`)
   const others = lines.some((line) => colibriCodesIn([line]).length === 0)
   return [...coded, ...(others && !o.ready ? [LAUNCHER_REFUSED] : [])]
 }
@@ -189,6 +189,38 @@ export const COLIBRI_GUIDANCE: Record<ColibriStartCode, string> = {
   'warn-members-stale': 'The member list is out of date. It is read again by itself; if this stays, restart the agent.',
 }
 
+/**
+ * The same, for a Swarm Map page, where the sentence above names a command or a tab the page of an
+ * agent on Colibri does not have. There the bot is signed in and out with a button, and the log is
+ * under More. A word that is not here is said as above.
+ */
+export const COLIBRI_PAGE_GUIDANCE: Partial<Record<ColibriStartCode, string>> = {
+  'no-grant': 'Sign in as the bot first: use "Sign in as the bot" on this page, then start again.',
+  'secret-files': 'The folder that holds the sign-in files is not safe to use. The log, under More, names what is wrong; fix that, then start again.',
+  'key-unreadable': 'The key file is damaged. Remove this app from the bot account\'s own settings, sign the bot out under More, then sign in as the bot again.',
+  'old-client': 'The stored sign-in was given for another channel, or by an older version. Sign the bot out under More, then sign in as the bot again.',
+  'sign-in-refused': 'The bot account\'s server refused the stored sign-in. Sign the bot out under More, then sign in as the bot again.',
+  'scope': 'The stored sign-in allows more or less than the agent needs. Sign the bot out under More, then sign in as the bot again.',
+  'stopped-early': 'The start was cut short before the channel was read. The log, under More, says why; then start again.',
+  'members-unread': 'The member list could not be read in time. Start again; if it says the same, sign the bot out under More and sign in as the bot again.',
+  'failed': 'The start failed for a reason Swarm Map has no advice for. The log, under More, has the line that says why.',
+}
+
+/** What to do next, as a Swarm Map page says it. */
+export function colibriPageGuidance(code: ColibriStartCode): string {
+  return COLIBRI_PAGE_GUIDANCE[code] ?? COLIBRI_GUIDANCE[code]
+}
+
+/** The room as a page is given it: the same words, each with the sentence a page says. */
+export function colibriPageRoom(room: ColibriRoomView | null): ColibriRoomView | null {
+  if (!room) return null
+  return {
+    ...room,
+    refused: room.refused ? { code: room.refused.code, guidance: colibriPageGuidance(room.refused.code) } : null,
+    warned: room.warned.map(({ code }) => ({ code, guidance: colibriPageGuidance(code) })),
+  }
+}
+
 const KNOWN_CODES: readonly string[] = [...START_REFUSALS, ...START_WARNINGS]
 
 /** The words at the end of the launcher's lines (`code=<word>`), in order, each once. A word that is not the launcher's is left out. */
@@ -230,6 +262,8 @@ export interface ColibriRoomView {
   failedPosts: number
   /** False when the newest grant could not be written to its file. */
   grantStored: boolean
+  /** True while the door waits for the agent's cell to join it: nothing the room says is read until it has. */
+  waitingForAgent: boolean
   /** Why the start was refused, with what to do next. Null when it was not. */
   refused: ColibriCoded<StartRefusal> | null
   /** What the start warned of and went on. */
@@ -261,6 +295,7 @@ export function colibriRoomView(stateDir: string): ColibriRoomView | null {
     } : null,
     failedPosts: count(s.failedPosts),
     grantStored: s.grantStored !== false,
+    waitingForAgent: s.waiting !== undefined,
     refused: s.refused ? { code: s.refused, guidance: COLIBRI_GUIDANCE[s.refused] } : null,
     warned: (s.warned ?? []).map((code) => ({ code, guidance: COLIBRI_GUIDANCE[code] })),
   }
