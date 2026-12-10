@@ -1,14 +1,8 @@
 import { NextResponse } from 'next/server'
 import fs from 'fs'
 import path from 'path'
-import os from 'os'
 import { invalidHarnessId, refuseDoorAgent, requireHarness } from '@/lib/harness-ref'
-
-function agentDataDir(harnessId: string): string {
-  const name = harnessId.replace(/^h_/, '').replace(/_/g, '-')
-  if (name === 'personal') return path.join(os.homedir(), '.hermes')
-  return path.join(os.homedir(), `.hermes-${name}`)
-}
+import { agentDataDirForId } from '@/lib/agent-identity'
 
 type ApprovedEntry = {
   user_name: string
@@ -32,7 +26,7 @@ export async function GET(
   // A door agent has none of this: its id is refused here, before anything is read.
   const invalid = invalidHarnessId(id) ?? refuseDoorAgent(id)
   if (invalid) return invalid
-  const dataDir = agentDataDir(id)
+  const dataDir = agentDataDirForId(id)
   const pairingDir = path.join(dataDir, 'platforms', 'pairing')
 
   const users: PairingUser[] = []
@@ -76,7 +70,7 @@ export async function DELETE(
     return NextResponse.json({ error: `Unknown platform: ${platform}` }, { status: 400 })
   }
 
-  const dataDir = agentDataDir(id)
+  const dataDir = agentDataDirForId(id)
   const filePath = path.join(dataDir, 'platforms', 'pairing', `${platform}-approved.json`)
 
   if (!fs.existsSync(filePath)) {

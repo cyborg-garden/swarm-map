@@ -21,6 +21,7 @@ import {
   parseFlowMaps,
 } from '@/lib/services/harness'
 import type { FallbackProvider, CascadePrimary } from '@/lib/services/harness'
+import { dataDirKeyForRow } from '@/lib/agent-identity'
 
 /**
  * applyCascadeToHarness — the ONE guarded path that writes a model cascade
@@ -355,12 +356,7 @@ export function applyCascadeToHarness(
     return { ok: false, status: 404, error: 'Harness not found' }
   }
 
-  const containerName = harness.serviceName
-    ? harness.name === 'personal'
-      ? 'hermes-personal'
-      : `hermes-${harness.name}`
-    : harness.name
-  const dataDir = guessDataDir(harness.serviceName ?? harness.name, containerName)
+  const dataDir = guessDataDir(...dataDirKeyForRow(harness))
   const configPath = path.join(dataDir, 'config.yaml')
   const writeRows = opts.fallbackProviders !== 'keep'
 

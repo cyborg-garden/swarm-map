@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { refuseRscAddress } from '@/lib/auth/open-paths'
 import { services } from '@/lib/services'
 import { AGENT_ACTOR } from '@/lib/services/audit'
 
@@ -8,12 +9,16 @@ import { AGENT_ACTOR } from '@/lib/services/audit'
  * The is-group-allowed check the swarm_map_policy plugin calls
  * (is_group_allowed → resp.json().get("allowed", False)). Mirrors the existing
  * /policy?action=group-check logic at the REST path the plugin expects. Always
- * returns 200 with a boolean so the plugin fails closed cleanly.
+ * returns 200 with a boolean so the plugin fails closed cleanly. The one
+ * exception is a groupId ending in `.rsc`, which is not served
+ * (refuseRscAddress), here or in POST.
  */
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string; platform: string; groupId: string }> },
 ) {
+  const refused = refuseRscAddress(request)
+  if (refused) return refused
   const { id, platform, groupId } = await params
   const allowed = services.surfaceAdmins.isGroupAllowed(id, platform, decodeURIComponent(groupId))
   return NextResponse.json({ allowed })
@@ -54,6 +59,8 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string; platform: string; groupId: string }> },
 ) {
+  const refused = refuseRscAddress(request)
+  if (refused) return refused
   const { id, platform, groupId } = await params
 
   let body: { addedByUserId?: unknown }

@@ -91,6 +91,13 @@ describe('DockerService read snapshot', () => {
     done: (err: Error | null, stdout: string, stderr: string) => void,
   ): FakeChild {
     const line = [cmd, ...args].join(' ')
+    // Container stats are not part of the read snapshot
+    // (docker-stats-refresh.test.ts covers them): a background stats read
+    // returns at once and is left out of the counts here.
+    if (args[0] === 'stats') {
+      done(null, '', '')
+      return { unref: vi.fn(), kill: vi.fn(), stdout: { unref: vi.fn() }, stderr: { unref: vi.fn() } }
+    }
     asyncCalls.push(line)
     let answer: string | Error
     try {

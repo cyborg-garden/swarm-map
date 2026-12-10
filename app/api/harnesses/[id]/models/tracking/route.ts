@@ -3,6 +3,7 @@ import { services } from '@/lib/services'
 import { readCascade, cascadeChain, guessDataDir } from '@/lib/services/harness'
 import { requireHarness } from '@/lib/harness-ref'
 import { actorName } from '@/lib/auth/identity'
+import { dataDirKeyForRow } from '@/lib/agent-identity'
 
 // PUT /api/harnesses/[id]/models/tracking
 //   { "provider/model": true | false, ... }
@@ -48,12 +49,7 @@ export async function PUT(
 
   const wanted = Object.entries(patch).filter(([, v]) => v).map(([k]) => k)
   if (wanted.length > 0) {
-    const containerName = harness.serviceName
-      ? harness.name === 'personal'
-        ? 'hermes-personal'
-        : `hermes-${harness.name}`
-      : harness.name
-    const chain = cascadeChain(readCascade(guessDataDir(harness.serviceName ?? harness.name, containerName)))
+    const chain = cascadeChain(readCascade(guessDataDir(...dataDirKeyForRow(harness))))
     const current = new Set(chain.map((fp) => `${fp.provider.trim().toLowerCase()}/${fp.model.trim()}`))
     const missing = wanted.filter((key) => {
       const slash = key.indexOf('/')

@@ -3,8 +3,11 @@ name: desktop
 # Build the desktop installers (macOS DMG, Windows installer, Linux AppImage
 # and deb) and smoke-test each packaged app on its own OS.
 #
-# Needs no secrets: the builds are unsigned (ad-hoc on macOS). Installers are
-# uploaded as workflow artifacts; nothing is published to a release.
+# The builds need no secrets: they are unsigned (ad-hoc on macOS). Every run
+# uploads its installers as workflow artifacts. A tag shaped like v1.2.3 also
+# publishes them to a GitHub Release under fixed, version-free file names, so
+# the releases/latest/download/<file> links never change. Only the publish job
+# holds a write token, and it runs after every build and smoke test has passed.
 #
 # Pull requests run this only when they touch the packaging. Every push to main
 # runs it too, so a server change that breaks the packaged app shows up there
@@ -26,9 +29,11 @@ permissions:
   contents: read
 
 concurrency:
-  # A newer push replaces a pull request's run. Every other run is grouped by
-  # its commit, so each commit on main and each tag keeps its own result.
-  group: desktop-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  # A newer push replaces a pull request's run. A tag run is grouped by its
+  # tag, apart from the run for the same commit on main, so a queue of main
+  # runs never displaces a release. Every other run is grouped by its commit.
+  # Only a pull request's run is ever cancelled.
+  group: desktop-${{ (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/')) && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -53,12 +58,12 @@ jobs:
             build: --linux AppImage deb --x64
             app: dist/linux-unpacked/swarm-map
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # The staged server is copied by allowlist and never includes .git,
           # but there is no reason to leave a credential in the checkout.
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
           cache: npm
@@ -114,7 +119,7 @@ jobs:
           echo "$out"
           echo "$out" | grep -q '^SMOKE OK'
       - name: Upload installers
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: swarm-map-${{ matrix.name }}
           path: |
@@ -124,3 +129,99 @@ jobs:
             desktop/dist/*.deb
           if-no-files-found: error
           retention-days: 14
+
+  publish:
+    name: Publish release
+    # Tag pushes only. A pull request, a push to main and a manual run stop at
+    # the workflow artifacts above.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    # Every matrix leg must have built and passed its smoke test.
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Check the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # The same shape the build accepts as a version. Any other v* tag
+          # would publish installers that carry the wrong version.
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::Tag '$TAG' is not shaped like v1.2.3, so nothing is published."
+            exit 1
+          fi
+      - name: Download the installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: swarm-map-*
+          path: installers
+          merge-multiple: true
+      - name: Give the installers their fixed names
+        run: |
+          set -euo pipefail
+          mkdir release
+          # Each line maps one built installer to its published name. A pattern
+          # must match exactly one file, and no installer may be left over, so
+          # a changed build output fails here and not as a broken link.
+          while read -r pattern name; do
+            matches=()
+            for f in installers/$pattern; do
+              [ -e "$f" ] && matches+=("$f")
+            done
+            if [ "${#matches[@]}" -ne 1 ]; then
+              echo "::error::Expected one installer matching '$pattern', found ${#matches[@]}."
+              exit 1
+            fi
+            mv "${matches[0]}" "release/$name"
+          done <<'MAP'
+          swarm-map-*-mac-arm64.dmg Swarm-Map-mac-arm64.dmg
+          swarm-map-*-mac-x64.dmg Swarm-Map-mac-x64.dmg
+          swarm-map-*-win-x64.exe Swarm-Map-windows-x64.exe
+          swarm-map-*-linux-x86_64.AppImage Swarm-Map-linux-x64.AppImage
+          swarm-map-*-linux-amd64.deb Swarm-Map-linux-x64.deb
+          MAP
+          left=$(find installers -type f | sort)
+          if [ -n "$left" ]; then
+            echo "::error::Installers with no published name:"
+            echo "$left"
+            exit 1
+          fi
+          (cd release && sha256sum Swarm-Map-* > SHA256SUMS && cat SHA256SUMS)
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # A tag with a suffix (v1.2.3-rc.1) is a pre-release and never takes
+          # the Latest flag. A plain version takes it only when no published
+          # stable release has a higher version, so a backport or a re-run of
+          # an old tag never moves releases/latest/download/<file> backwards.
+          if [[ "$TAG" == *-* ]]; then
+            flags=(--prerelease --latest=false)
+          else
+            released=$(gh release list --limit 1000 --json tagName,isDraft,isPrerelease \
+              --jq '.[] | select(.isDraft or .isPrerelease | not) | .tagName')
+            highest=$(printf '%s\n' "$released" "$TAG" \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+            if [ "$highest" = "$TAG" ]; then
+              flags=(--prerelease=false --latest)
+            else
+              echo "Published release $highest is newer than $TAG, so Latest stays where it is."
+              flags=(--prerelease=false --latest=false)
+            fi
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # A re-run for the same tag replaces the files and keeps the notes.
+            # It also publishes a draft that an interrupted run left behind.
+            gh release upload "$TAG" release/* --clobber
+            gh release edit "$TAG" --draft=false "${flags[@]}"
+          else
+            gh release create "$TAG" release/* --verify-tag \
+              --title "Swarm Map $TAG" "${flags[@]}" --notes \
+              "Desktop installers for macOS, Windows and Linux. The builds are unsigned: see [Installing](https://github.com/$GH_REPO/blob/$TAG/docs/desktop.md#installing) for what your OS asks on first launch. \`SHA256SUMS\` lists the checksum of each file."
+          fi

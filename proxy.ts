@@ -39,6 +39,9 @@ import {
  *    the per-user is-admin / is-group-allowed booleans below (they carry no
  *    secrets). Dashboard reads ride the same-origin cookie once logged in.
  *  - /api/auth/login and /api/auth/logout are excluded (establish/clear session).
+ *  - PLAIN ADDRESS ONLY: every path that is open above is open at the route's
+ *    own address and nowhere else. A request made any other way needs a
+ *    session like any gated one (atPlainAddress).
  *
  * FAIL CLOSED: if HSM_OPERATOR_TOKEN is unset/empty, gated requests are REFUSED
  * with 503 rather than served open — a missing operator secret must never
@@ -49,18 +52,28 @@ import {
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 const READ_METHODS = new Set(['GET', 'HEAD'])
 
-function requiresAuth(method: string, pathname: string): boolean {
-  if (MUTATING_METHODS.has(method)) {
-    if (method === 'POST' && OPEN_PATHS.agentPost.some((re) => re.test(pathname))) {
-      return false
-    }
-    return true
-  }
+// Next sets this header itself on a request that was not made at the route's
+// own address, and drops any copy a client sends.
+const NEXT_DATA_HEADER = 'x-nextjs-data'
+
+/** True when the request was made at the route's own address. */
+function atPlainAddress(request: NextRequest): boolean {
+  return !request.headers.has(NEXT_DATA_HEADER)
+}
+
+/** True for a path this gate serves without a session (lib/auth/open-paths.ts). */
+function isOpenPath(method: string, pathname: string): boolean {
+  if (OPEN_PATHS.excluded.has(pathname)) return true
+  if (method === 'POST') return OPEN_PATHS.agentPost.some((re) => re.test(pathname))
   if (READ_METHODS.has(method)) {
-    if (OPEN_PATHS.publicGet.has(pathname)) return false
-    return !OPEN_PATHS.agentGet.some((re) => re.test(pathname))
+    return OPEN_PATHS.publicGet.has(pathname) || OPEN_PATHS.agentGet.some((re) => re.test(pathname))
   }
-  return false // OPTIONS and other non-mutating verbs
+  return false
+}
+
+function requiresAuth(method: string): boolean {
+  // OPTIONS and other non-mutating verbs pass.
+  return MUTATING_METHODS.has(method) || READ_METHODS.has(method)
 }
 
 // Managing who may sign in is the owner's alone, for reads as well as writes.
@@ -81,13 +94,13 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   const method = request.method.toUpperCase()
   const pathname = request.nextUrl.pathname
 
-  // Auth endpoints establish/clear the session; never gate them.
-  if (OPEN_PATHS.excluded.has(pathname)) {
+  // The open paths (sign-in and sign-out, the Docker probe, the agents' own
+  // calls) pass with no session, at their plain address only.
+  if (atPlainAddress(request) && isOpenPath(method, pathname)) {
     return pass(request)
   }
 
-  // Ordinary reads (agents' policy/is-admin reads, dashboard reads) pass ungated.
-  if (!requiresAuth(method, pathname)) {
+  if (!requiresAuth(method)) {
     return pass(request)
   }
 

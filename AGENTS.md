@@ -105,6 +105,12 @@ Each agent gets `~/.hermes-{name}/` containing:
 - `memories/` — agent memory files
 - `skills/` — installed tools/skills (discovered by Swarm Map)
 
+### Agent Identity
+
+An agent's fleet id, compose service, container and data folder are all derived from its name, in `lib/agent-identity.ts`: `scout-alpha` is `h_scout_alpha`, `hermes-scout-alpha` and `~/.hermes-scout-alpha`. Call its functions; never write `'h_' + name.replace(...)`, `id.replace(/^h_/, ...)` or a `.hermes-<name>` join inline. A guard in `lib/__tests__/agent-identity-sites.test.ts` reads every `.ts`, `.tsx` and `.mjs` file under `app/`, `lib/` and `scripts/` line by line and fails on the inline forms it lists. It is a pattern match, not a proof: when a new spelling turns up, add it to the guard's rules. A line that only looks like a conversion (a CSS slug, an image tag) ends with `// identity-guard: ok <reason>`.
+
+A name survives the trip to an id and back only when it is lowercase letters, digits and single hyphens. Where a stored row is at hand, read its name with `nameForRow` instead of rebuilding it from the id. The module keeps two pairs of variants that differ on purpose, and each site uses the one it always has: `idFromNewName` also folds whitespace, and `newAgentDataDir` has no `personal` case.
+
 ### Surfaces / Integrations
 
 Platform connections (Signal, Telegram, Mattermost, Discord, Slack) are managed per-harness in the Surfaces tab of the harness detail page; each platform has a setup dialog. The platforms, their env vars and their policy fields are defined once in `lib/surfaces/registry.ts`. Connection state is discovered from agent `.env` files.
@@ -200,7 +206,7 @@ curl -X PUT http://host:3002/api/harnesses/h_example/models \
   -d '{"cascade":["claude-sonnet-4-6","claude-haiku-4-5","qwen3:8b"]}'
 ```
 
-Requests need a session: sign in at `/login` (or `POST /api/auth/login`) with `HSM_OPERATOR_TOKEN` or a named account's sign-in code, and send the `hsm_session` cookie. `proxy.ts` gates every mutating route and most reads, and fails closed (503) when the token is unset. Only a short allowlist of agent-readable GET paths is open.
+Requests need a session: sign in at `/login` (or `POST /api/auth/login`) with `HSM_OPERATOR_TOKEN` or a named account's sign-in code, and send the `hsm_session` cookie. `proxy.ts` gates every mutating route and most reads, and fails closed (503) when the token is unset. Only a short allowlist of agent-readable GET paths is open. Each open path answers only at its plain address.
 
 `proxy.ts` also tells a route handler who the request is from. Pass `actorName(request)` (`lib/auth/identity.ts`) as `who` to any service method that writes an audit entry; `identityFromHeaders(request.headers)` gives the whole identity. A path with no sign-in records `AGENT_ACTOR`, and background work its own fixed name. A value from the request body is never `who`. Never read the `x-sm-actor-*` headers any other way, and never set them: the proxy removes what a client sends. Accounts live in `lib/auth/accounts.ts`. Roles are `owner` and `admin`; a route only owners may call uses `requireOwner` and is listed in `OWNER_ONLY_PATHS` in `proxy.ts`.
 
