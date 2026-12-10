@@ -134,7 +134,7 @@ async function call(file: string, method: string, id: string | undefined, body?:
 const CONSENT = './[id]/door/consent/route.ts'
 const REVOKE = './[id]/door/revoke/route.ts'
 const VIEW = './[id]/door/colibri/route.ts'
-const create = (surface?: string, name = 'pi-one') => call('./door/route.ts', 'POST', undefined, { name, ...(surface ? { surface } : {}) }, {})
+const create = (surface?: string, name = 'pi-one', headers: Record<string, string> = surface === 'colibri' ? SIGN_IN : {}) => call('./door/route.ts', 'POST', undefined, { name, ...(surface ? { surface } : {}) }, headers)
 const save = (rules: unknown, id = 'h_pi_one', s: unknown = { modelKeyFile: secrets.modelKeyFile }) => call('./[id]/door/rules/route.ts', 'PUT', id, { rules, secrets: s, version: 1 }, {})
 const filled = async (): Promise<void> => { await create('colibri'); expect((await save(COLIBRI_RULES)).status).toBe(200) }
 const auditLines = (): string => { try { return fs.readFileSync(path.join(DATA_DIR, 'audit.jsonl'), 'utf8') } catch { return '' } }
@@ -146,8 +146,26 @@ describe('making an agent on Colibri', () => {
     expect((await call('./route.ts', 'GET', undefined)).json.find((h: Body) => h.id === 'h_pi_one')).toMatchObject({ platform: 'colibri', status: 'stopped' })
   })
 
+  it('without the header, or from another origin, a Colibri agent is not made and nothing is written', async () => {
+    for (const headers of [{}, { 'x-sm-door': '1' }, { ...SIGN_IN, origin: 'http://localhost:5199', host: 'localhost:4100' }, { ...SIGN_IN, 'sec-fetch-site': 'same-site' }] as Record<string, string>[]) {
+      const r = await create('colibri', 'pi-one', headers)
+      expect([r.status, r.json], JSON.stringify(headers)).toEqual([403, { error: 'This request did not come from a Swarm Map page' }])
+    }
+    // As a page on another port would send it: a body that needs no preflight.
+    const plain = await call('./door/route.ts', 'POST', undefined, { name: 'pi-one', surface: 'colibri' }, { 'content-type': 'text/plain' })
+    expect(plain.status).toBe(403)
+    expect(fs.existsSync(paths.dir)).toBe(false)
+    expect(auditLines()).toBe('')
+  })
+
+  it('a Discord agent is made as before, with no header: surface left out, or named', async () => {
+    expect((await create(undefined)).json).toEqual({ id: 'h_pi_one', name: 'pi-one', runtime: 'pi' })
+    const named = await create('discord', 'pi-two', {})
+    expect([named.status, named.json]).toEqual([201, { id: 'h_pi_two', name: 'pi-two', runtime: 'pi', surface: 'discord' }])
+  })
+
   it('refuses a surface it has no door for', async () => {
-    const r = await create('matrix')
+    const r = await create('matrix', 'pi-one', SIGN_IN)
     expect([r.status, r.json.error]).toEqual([400, 'Swarm Map has no door for "matrix". Only: discord, colibri'])
   })
 })
