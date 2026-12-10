@@ -286,9 +286,10 @@ apart.
 - **The line** is the agent's name and two fixed words: `<persona.name> is here.` A name with an
   `@` in it is passed over for `agentId`, so the line mentions nobody. Nothing in it comes from
   the model or from the cell, which has not joined yet. Because the name is posted, the config of
-  an agent on Colibri takes a plain one, 40 characters at most: letters of any script with their
-  marks, digits, spaces, `-`, an apostrophe, and a full stop that no letter or digit follows
-  (`Dr. Bot`, and not `pi.example`). It is kept and posted in its composed form (NFC).
+  an agent on Colibri takes a plain one: letters of any script with their marks, three marks in a
+  row at most, digits, spaces, `-`, an apostrophe, and a full stop that no letter, digit or mark
+  follows (`Dr. Bot`, and not `pi.example`). It is kept and posted in its composed form (NFC),
+  and that form is 40 characters at most.
 - **It is sent as any message is**, through the connector's own send: the one room, the scope,
   the limits on sending, and the look for the post in the room afterwards all hold for it. It
   does not pass the door, so the start writes its receipt: rule `start.announce`, with the room
