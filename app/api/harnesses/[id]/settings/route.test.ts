@@ -238,6 +238,113 @@ describe('Settings API — PUT', () => {
   })
 })
 
+// A step that fails after the .env is written does not fail the save. The
+// response keeps its success fields and names the step in `warnings`.
+describe('Settings API — PUT reports the steps that failed', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.spyOn(os, 'homedir').mockReturnValue('/home/test')
+    vi.spyOn(fs, 'existsSync').mockReturnValue(true)
+    vi.spyOn(fs, 'statSync').mockReturnValue({ mtimeMs: 1111.0 } as unknown as fs.Stats)
+    vi.spyOn(fs, 'readFileSync').mockReturnValue('GITHUB_TOKEN=sekrit-value\n' as never)
+    vi.spyOn(fs, 'writeFileSync').mockImplementation(() => {})
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  const BASE = {
+    dmPolicy: 'approved-only',
+    groupInvitePolicy: 'approved-only',
+    mentionGating: true,
+    commandApprovalAdminOnly: true,
+    memoryScope: 'channel',
+  }
+  // An error whose text holds what a warning must never repeat.
+  const leaky = () => new Error('EACCES /home/test/.hermes-test/.env GITHUB_TOKEN=sekrit-value')
+
+  async function save(body: unknown) {
+    const res = await PUT(makeRequest(body), makeParams('h_test'))
+    const data = await res.json() as {
+      success?: boolean; restarted?: boolean; unchanged?: boolean; version?: string; warnings?: string[]
+    }
+    return { res, data }
+  }
+
+  function expectSafe(warnings: string[]) {
+    for (const w of warnings) {
+      expect(w).not.toContain('sekrit-value')
+      expect(w).not.toContain('GITHUB_TOKEN')
+      expect(w).not.toContain('/home/test')
+      expect(w).not.toContain('EACCES')
+    }
+  }
+
+  it('a clean save has no warnings key', async () => {
+    const { res, data } = await save({ ...BASE, surfaces: {} })
+    expect(res.status).toBe(200)
+    expect(data).toMatchObject({ success: true, restarted: true, unchanged: false })
+    expect(data).not.toHaveProperty('warnings')
+  })
+
+  it('warns when the Telegram admin list could not be synced', async () => {
+    vi.mocked(services.surfaceAdmins.syncFromAllowlist).mockImplementationOnce(() => { throw leaky() })
+    const { res, data } = await save({
+      ...BASE,
+      surfaces: {
+        telegram: { allowedUsers: ['424242'], adminUsers: [], allowedGroups: [], allowAll: false, allowAllGroups: false },
+      },
+    })
+    expect(res.status).toBe(200)
+    expect(data).toMatchObject({ success: true, restarted: true, unchanged: false })
+    expect(data.warnings).toHaveLength(1)
+    expect(data.warnings![0]).toMatch(/Telegram admin list was not updated/)
+    expectSafe(data.warnings!)
+  })
+
+  it('warns when the resource limits could not be recorded', async () => {
+    vi.mocked(services.harness.updateConfig).mockImplementationOnce(() => { throw leaky() })
+    const { res, data } = await save({ ...BASE, resources: { memory: '2g' } })
+    expect(res.status).toBe(200)
+    expect(data).toMatchObject({ success: true, restarted: true, unchanged: false })
+    expect(data.warnings).toHaveLength(1)
+    expect(data.warnings![0]).toMatch(/resource limits were not recorded/)
+    expectSafe(data.warnings!)
+  })
+
+  it('warns when resolved-identities.json could not be written, naming the file without its directory', async () => {
+    vi.mocked(fs.writeFileSync).mockImplementation((file) => {
+      if (String(file).endsWith('resolved-identities.json')) throw leaky()
+    })
+    const { res, data } = await save({ ...BASE, surfaces: {} })
+    expect(res.status).toBe(200)
+    expect(data).toMatchObject({ success: true, restarted: true, unchanged: false })
+    expect(data.warnings).toHaveLength(1)
+    expect(data.warnings![0]).toMatch(/^resolved-identities\.json was not written/)
+    expectSafe(data.warnings!)
+  })
+
+  it('warns when the restart could not be started, and still reports the save', async () => {
+    vi.mocked(services.harness.restart).mockImplementationOnce(() => { throw leaky() })
+    const { res, data } = await save({ ...BASE, surfaces: {} })
+    expect(res.status).toBe(200)
+    expect(data).toMatchObject({ success: true, restarted: false, unchanged: false })
+    expect(typeof data.version).toBe('string')
+    expect(data.warnings).toHaveLength(1)
+    expect(data.warnings![0]).toMatch(/restart could not be started/)
+    expectSafe(data.warnings!)
+  })
+
+  it('carries every failed step, in the order the steps run', async () => {
+    vi.mocked(services.harness.updateConfig).mockImplementationOnce(() => { throw leaky() })
+    vi.mocked(services.harness.restart).mockImplementationOnce(() => { throw leaky() })
+    const { res, data } = await save({ ...BASE, resources: { cpus: '2' } })
+    expect(res.status).toBe(200)
+    expect(data.success).toBe(true)
+    expect(data.warnings).toHaveLength(2)
+    expect(data.warnings![0]).toMatch(/resource limits/)
+    expect(data.warnings![1]).toMatch(/restart could not be started/)
+  })
+})
+
 describe('Settings API — GET mention-gating reflects the runtime', () => {
   beforeEach(() => {
     vi.clearAllMocks()

@@ -1117,6 +1117,12 @@ export async function PUT(
     }
   }
 
+  // Steps below that fail without failing the save each add one line here, and
+  // the response carries them as `warnings`. Every message is fixed text: a
+  // caught error can quote .env lines or host paths, so none is echoed. The key
+  // is present only when a step failed.
+  const warnings: string[] = []
+
   const envUnchanged = content === originalContent
   if (!envUnchanged) {
     // Pre-write recheck: the 409 at the top of the handler races the async
@@ -1145,7 +1151,9 @@ export async function PUT(
   if (telegramAllowlist !== undefined) {
     try {
       services.surfaceAdmins.syncFromAllowlist(id, 'telegram', telegramAllowlist, { who: actorName(request) })
-    } catch {}
+    } catch {
+      warnings.push('The Telegram admin list was not updated to match the saved allowlist. Save again to retry.')
+    }
   }
 
   // Per-harness resource limits (compose deploy.resources.limits — NOT env vars).
@@ -1157,7 +1165,12 @@ export async function PUT(
     const prev = services.harness.get(id)?.resources
     resourcesChanged = norm(prev) !== norm(body.resources)
     if (resourcesChanged) {
-      try { services.harness.updateConfig(id, { resources: body.resources }) } catch {}
+      try {
+        services.harness.updateConfig(id, { resources: body.resources })
+      } catch {
+        warnings.push('The resource limits were not recorded for this agent, so this page may show the old values '
+          + 'and a later compose regeneration may drop them. Save again to retry.')
+      }
     }
   }
 
@@ -1252,7 +1265,9 @@ export async function PUT(
     const resolvedPath = path.join(dataDir, 'resolved-identities.json')
     try {
       fs.writeFileSync(resolvedPath, JSON.stringify(resolvedMap, null, 2), { mode: 0o600 })
-    } catch {}
+    } catch {
+      warnings.push(`${path.basename(resolvedPath)} was not written, so allowlist entries may show without their display names.`)
+    }
   }
 
   // Recreate the container so the updated .env (and, for VPN changes, the
@@ -1271,7 +1286,15 @@ export async function PUT(
   // runs.)
   let restarted = false
   if (!envUnchanged || vpnChanged || resourcesChanged || sharedVpnChanged) {
-    try { services.harness.restart(id, 'recreate', { who: actorName(request) }); restarted = true } catch {}
+    try {
+      services.harness.restart(id, 'recreate', { who: actorName(request) })
+      restarted = true
+    } catch {
+      // A shared-VPN change returns 502 just below; its message covers this.
+      if (!sharedVpnChanged) {
+        warnings.push('The restart could not be started, so the saved settings may not be live yet. Restart the agent to apply them.')
+      }
+    }
   }
   // A group change that was written but not applied leaves the RUNNING agent
   // in its old namespace (a trust-boundary mismatch) while the file and GET
@@ -1285,6 +1308,7 @@ export async function PUT(
         written: true,
         restarted: false,
         version: settingsVersion(envPath, id),
+        ...(warnings.length > 0 ? { warnings } : {}),
       },
       { status: 502 },
     )
@@ -1296,5 +1320,6 @@ export async function PUT(
     unchanged: envUnchanged && !vpnChanged && !resourcesChanged && !sharedVpnChanged,
     // Fresh token so clients can keep editing without a refetch.
     version: settingsVersion(envPath, id),
+    ...(warnings.length > 0 ? { warnings } : {}),
   })
 }

@@ -174,6 +174,10 @@ useEffect(() => {
           setSettings(prev => (prev ? { ...prev, version: data.version } : prev))
         }
       }
+      // Parts of a save that did not happen. What was written stands.
+      if (Array.isArray(data.warnings)) {
+        for (const warning of data.warnings) toast.warning(String(warning), { duration: 15000 })
+      }
     } catch {
       toast.error('Network error')
     } finally {
