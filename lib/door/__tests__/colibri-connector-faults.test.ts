@@ -1108,7 +1108,7 @@ describe('Colibri connector: stopping, limits and what is held', () => {
   it('[scoped auth] a session with a right to manage a room is not used', () => {
     const room = 'at:space/did:plc:org/social.colibri.beta.channel.text/general'
     const members = 'at:space/did:plc:org/social.colibri.beta.community.members/self'
-    const own = 'space:social.colibri.beta.channel.text?authority=did:plc:org&skey=general'
+    const own = `space:social.colibri.beta.channel.text?authority=did:plc:org&skey=general&collection=${MESSAGE}`
     const read = 'space:social.colibri.beta.community.members?authority=did:plc:org&skey=self&action=read'
     expect(scopeProblem(`atproto ${own} ${read}`, room, [members])).toBeUndefined()
     expect(scopeProblem(`atproto ${own}&manage=members ${read}`, room, [members])).toBe('the session carries a right to manage a room')
