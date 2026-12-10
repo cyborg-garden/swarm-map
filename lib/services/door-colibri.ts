@@ -32,6 +32,7 @@
 import fs from 'fs'
 import path from 'path'
 import type { ConsentFailure } from '@/lib/door/connectors/colibri-consent'
+import type { HandleRefusal } from '@/lib/door/connectors/colibri-handle'
 import {
   DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, START_REFUSALS, START_WARNINGS, type RevokeFailure, type StartRefusal, type StartWarning,
 } from '@/lib/lab/pi-discord/colibri'
@@ -356,6 +357,45 @@ export const REVOKE_GUIDANCE: Record<RevokeFailure, string> = {
   'not-confirmed': 'The bot account\'s server did not confirm that the sign-in is ended, so it is kept. Check the network, then sign the bot out again.',
   'nothing-stored': 'No sign-in files are on this machine for this bot, so there is nothing to clear.',
   'failed': 'Signing the bot out failed for a reason Swarm Map has no advice for. Signing the bot out from a terminal on this machine says why.',
+}
+
+/**
+ * What the page is told when a handle typed for the bot account, or for someone who can approve,
+ * was not taken (lib/door/connectors/colibri-handle.ts). One sentence each, in the page's words:
+ * an account id, a handle, a look-up. Nothing a host, a name server or the directory sent is in
+ * any of them. A new word does not compile until it has one here.
+ */
+export const LOOK_UP_GUIDANCE: Record<HandleRefusal | 'too-many', string> = {
+  'not-a-handle': 'That is not a handle. A handle looks like name.example.com.',
+  'no-account': 'No account was found for that handle. Check how it is written, or type the account id.',
+  'two-accounts': 'That handle points at two different accounts, so neither was taken. Type the account id.',
+  'not-read': 'The account that handle points at could not be read just now. Try again, or type the account id.',
+  'not-named': 'The account that handle points at does not name the handle as its own, so it was not taken. Type the account id.',
+  'proxy': 'Handles cannot be looked up here, because this Swarm Map sends its requests through a proxy. Type the account id.',
+  'too-many': 'Too many handles were looked up in a short time. Wait a minute, then try again.',
+}
+
+/** How many handles one signed-in person may look up at once, and how soon one more is allowed. */
+export const LOOK_UPS_AT_ONCE = 6
+export const LOOK_UP_EVERY_MS = 10_000
+/**
+ * Whether `who` may look one more handle up now. Each person has a small allowance that fills
+ * again with time, kept in memory, so a page cannot use the dashboard to ask many hosts in a row.
+ */
+export function lookUpAllowance(o: { atOnce?: number; everyMs?: number; now?: () => number } = {}): (who: string) => boolean {
+  const atOnce = o.atOnce ?? LOOK_UPS_AT_ONCE
+  const everyMs = o.everyMs ?? LOOK_UP_EVERY_MS
+  const now = o.now ?? Date.now
+  const left = new Map<string, { n: number; at: number }>()
+  return (who) => {
+    const had = left.get(who)
+    const n = had === undefined ? atOnce : Math.min(atOnce, had.n + (now() - had.at) / everyMs)
+    left.delete(who)
+    // Whoever asked longest ago is forgotten first, and starts over with a full allowance.
+    if (left.size >= 500) left.delete(left.keys().next().value as string)
+    left.set(who, { n: n >= 1 ? n - 1 : n, at: now() })
+    return n >= 1
+  }
 }
 
 /** What is said when the launcher gave an address for the consent page that Swarm Map does not hand on. */

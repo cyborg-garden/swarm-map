@@ -37,7 +37,9 @@ import { parseConfig, policyFor, reducedRoomsOf, systemPromptFor } from '@/lib/l
 import { SEARCH_KEY_FILE_ENV } from '@/lib/lab/pi-discord/secrets'
 import { harnessFacts, isLauncherHarness, LAUNCHER_HARNESSES } from '@/lib/lab/pi-discord/harnesses'
 import { CONSENT_FAILURES, CONSENT_WAIT_MS, type ConsentFailure } from '@/lib/door/connectors/colibri-consent'
+import { lookUpHandle, type HandleAnswer } from '@/lib/door/connectors/colibri-handle'
 import { REVOKE_FAILURES, type RevokeFailure } from '@/lib/lab/pi-discord/colibri'
+import { colibriHandle } from '@/lib/lab/pi-discord/colibri-typed'
 import { doorAgentName, doorNameClash, doorNameTaken } from '@/lib/door-agent-name'
 import type { Harness } from '@/lib/types'
 import { SYSTEM_ACTOR, type ActorOpts, type AuditService } from './audit'
@@ -45,7 +47,7 @@ import type { DoorLauncher, GrantChild, LauncherGrantEvent, SupervisedApp } from
 import { tailLogFile } from './harness'
 import {
   COLIBRI_GUIDANCE, COLIBRI_NOT_OFFERED, colibriCodesIn, colibriEnabled, colibriGrantCommand, colibriRoomView, colibriSecretEnv, colibriSecretFiles, colibriSignedIn,
-  COLIBRI_STOP_SAYS_MORE, colibriPageLines, colibriPageRoom, colibriPageSecretProblems, colibriSecretPlaceProblems, CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, consentUrlProblem, prepareColibriSecrets, REVOKE_GUIDANCE, SIGN_IN_FIRST,
+  COLIBRI_STOP_SAYS_MORE, colibriPageLines, colibriPageRoom, colibriPageSecretProblems, colibriSecretPlaceProblems, CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, consentUrlProblem, LOOK_UP_GUIDANCE, lookUpAllowance, prepareColibriSecrets, REVOKE_GUIDANCE, SIGN_IN_FIRST,
   type ColibriConsentView, type ColibriRoomView, type ColibriSecretFiles, type ColibriSignOutView,
 } from './door-colibri'
 import {
@@ -145,6 +147,17 @@ interface ConsentJob {
   over: Promise<void>
 }
 
+/** How handles are looked up. The defaults are the real look-up and its allowance; tests name their own. */
+export interface LookUpSettings {
+  /** Find the account a handle stands for. Default: `lookUpHandle`, over the network. */
+  handle?: (typed: string, o: { plcUrl?: string }) => Promise<HandleAnswer>
+  /** How many look-ups one person may make at once. */
+  atOnce?: number
+  /** How soon one more is allowed. */
+  everyMs?: number
+  now?: () => number
+}
+
 const CONSENT_UNDER_WAY = 'A sign-in as the bot is under way for this agent. Finish it in the browser, or cancel it, then try again'
 
 /**
@@ -174,11 +187,15 @@ export class DoorAgentService implements DoorRuntimeAdapter {
   // The sign-in as the bot of each agent on Colibri that had one since Swarm Map came up. One at a time per agent.
   private consents = new Map<string, ConsentJob>()
   private consentSettings: Required<ConsentSettings>
+  private lookUpHandle: NonNullable<LookUpSettings['handle']>
+  private lookUpAllowed: (who: string) => boolean
 
   constructor(o: {
     storage: Storage; audit: AuditService; dataDir: string; launcher: DoorLauncher
-    repoRoot: string; nameTaken: (name: string) => boolean; now?: () => Date; consent?: ConsentSettings
+    repoRoot: string; nameTaken: (name: string) => boolean; now?: () => Date; consent?: ConsentSettings; lookUp?: LookUpSettings
   }) {
+    this.lookUpHandle = o.lookUp?.handle ?? lookUpHandle
+    this.lookUpAllowed = lookUpAllowance(o.lookUp)
     this.consentSettings = { allowLoopbackUrl: false, startWaitMs: 60_000, waitMs: CONSENT_WAIT_MS + 60_000, cancelWaitMs: 45_000, ...o.consent }
     this.storage = o.storage
     this.audit = o.audit
@@ -572,6 +589,26 @@ export class DoorAgentService implements DoorRuntimeAdapter {
       ...(job.endedAt !== undefined ? { endedAt: job.endedAt } : {}),
       signedIn,
     }
+  }
+
+  /**
+   * The account a handle stands for, for the page of an agent on Colibri: the account id and the
+   * handle, or a refusal in one sentence. The handle is looked up from here, never by the page, and
+   * is taken only if the account names it back; `did:plc` documents are read at the directory this
+   * agent's record names. Nothing is saved and nothing is changed. What is typed is checked before
+   * anything is asked, and each person may look up only so many in a row. A person is counted by
+   * `actorId`, the id of the signed-in account (or the one id the shared operator token has), and
+   * never by the name the account shows, which two accounts can share and one can change.
+   */
+  async colibriLookUp(id: string, typed: unknown, opts: { actorId?: string } = {}): Promise<{ account: string; handle: string }> {
+    const record = this.colibriRecord(id)
+    if (typeof typed !== 'string' || colibriHandle(typed) === undefined) throw new DoorError(422, LOOK_UP_GUIDANCE['not-a-handle'])
+    // A call with no account behind it shares one allowance.
+    if (!this.lookUpAllowed(opts.actorId ?? 'unknown')) throw new DoorError(429, LOOK_UP_GUIDANCE['too-many'])
+    let found: HandleAnswer
+    try { found = await this.lookUpHandle(typed, { plcUrl: record.rules.colibri.plcUrl }) } catch { found = { ok: false, why: 'not-read' } }
+    if (!found.ok) throw new DoorError(422, LOOK_UP_GUIDANCE[found.why])
+    return { account: found.did, handle: found.handle }
   }
 
   /** How the sign-in as the bot of an agent on Colibri stands: under way, or how the last one ended. */

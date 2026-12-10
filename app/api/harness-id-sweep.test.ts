@@ -174,6 +174,7 @@ const OTHER_FIELDS: Record<string, string> = {
   './harnesses/[id]/door/rules/route.ts': 'rules secrets version',
   './harnesses/[id]/door/memory/route.ts': '?all ?room files room',
   './harnesses/[id]/door/revoke/route.ts': 'local',
+  './harnesses/[id]/door/lookup/route.ts': 'handle',
   './harnesses/[id]/image/route.ts': 'imageRef',
   './harnesses/[id]/logs/route.ts': '?lines ?source',
   './harnesses/[id]/models/route.ts': 'cascade chain expected_chain expected_fallback_providers fallback_providers model provider set_primary',
@@ -303,6 +304,7 @@ const SERVES_DOOR = new Set([
   './harnesses/[id]/door/colibri/route.ts',
   './harnesses/[id]/door/consent/route.ts',
   './harnesses/[id]/door/revoke/route.ts',
+  './harnesses/[id]/door/lookup/route.ts',
 ])
 // The sweep stubs fs writes; the stored rows are put in place with the real one.
 const realWriteFileSync = fs.writeFileSync

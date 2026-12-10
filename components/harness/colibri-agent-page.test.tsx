@@ -16,9 +16,9 @@ import HarnessesPage from '@/app/(dashboard)/harnesses/page'
 import { DOOR_SIGN_IN_HEADER, DOOR_SIGN_IN_VALUE } from '@/lib/auth/own-page'
 import { parseConfig } from '@/lib/lab/pi-discord/config'
 import { START_REFUSALS, START_WARNINGS } from '@/lib/lab/pi-discord/colibri'
-import { COLIBRI_GUIDANCE, colibriPageGuidance, COLIBRI_OFF, CONSENT_GUIDANCE, LAUNCHER_REFUSED, REVOKE_GUIDANCE, CLEARED_NOT_ENDED } from '@/lib/services/door-colibri'
+import { COLIBRI_GUIDANCE, colibriPageGuidance, COLIBRI_OFF, CONSENT_GUIDANCE, LAUNCHER_REFUSED, LOOK_UP_GUIDANCE, REVOKE_GUIDANCE, CLEARED_NOT_ENDED } from '@/lib/services/door-colibri'
 import { DOOR_PAGE_HEADERS } from './add-door-agent-dialog'
-import { botAccountProblem, channelProblem, ColibriAgentPage, dryRunLine, EXAMPLE_ACCOUNT, EXAMPLE_CHANNEL, inOrder, SIGN_IN_POLL_MAX_MS, SIGN_IN_POLL_MS, signInAddress, signInPollMs } from './colibri-agent-page'
+import { botAccountProblem, channelProblem, ColibriAgentPage, dryRunLine, EXAMPLE_ACCOUNT, EXAMPLE_CHANNEL, EXAMPLE_HANDLE, inOrder, SIGN_IN_POLL_MAX_MS, SIGN_IN_POLL_MS, signInAddress, signInPollMs } from './colibri-agent-page'
 
 const nav = vi.hoisted(() => ({ push: vi.fn() }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), loading: vi.fn() } }))
@@ -156,6 +156,19 @@ const openMore = () => openSection('More')
 const confirm = (label: string) => fireEvent.click([...document.querySelectorAll('dialog button')].find((b) => b.textContent === label) as HTMLElement)
 const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
 const pageHeader = { 'X-SM-Door': 'sign-in' }
+/** Every other word for the bot account, the channel and who can approve, and the names the parts under them go by. None is the page's own. */
+const banned = /\b(admins?|rooms?|writers?|grants?|consent|oauth|launcher|announce[sd]?)\b|\b(the|its|this|that) space\b/i
+const jargon = /\bDIDs?\b|at:space|\bPLC\b|\bDNS\b|resolv|\bdirectory\b|\bdocument\b|well-known|alsoKnownAs|\bTXT\b/
+/** What the page says outside More. What is typed into a field, and an example of what to type, is a value and not the page's wording. */
+const said = (): string => {
+  const copy = document.body.cloneNode(true) as HTMLElement
+  for (const el of copy.querySelectorAll('input, details > :not(summary)')) el.remove()
+  return (copy.textContent ?? '').replaceAll(EXAMPLE_CHANNEL, '').replaceAll(EXAMPLE_ACCOUNT, '').replace(/did:plc:[a-z0-9]+/g, '')
+}
+const LOOKUP = `POST /api/harnesses/${ID}/door/lookup`
+const LINK = 'https://colibri.social/app/c/did:plc:orgoorgoorgoorgoorgoorgo/social.colibri.beta.channel.text/general'
+const inField = (label: string) => within(screen.getByText(label).closest('label') as HTMLElement)
+const approverBox = (): HTMLInputElement => screen.getByText('Who can approve').closest('label')!.querySelector('input') as HTMLInputElement
 
 describe('choosing where a new door agent will be', () => {
   async function openDialog(): Promise<HTMLElement> {
@@ -214,6 +227,201 @@ describe('choosing where a new door agent will be', () => {
   })
 })
 
+describe('a handle and a link, on the page of a door agent on Colibri', () => {
+  it('a handle typed for the bot account offers Look up; the look-up fills in the account id, shows the handle beside it, and only the id is saved', async () => {
+    await openPage()
+    expect(screen.queryByRole('button', { name: 'Look up' })).toBeNull()
+    fireEvent.change(field('colibri.did'), { target: { value: '@Name.Example.com' } })
+    expect(inField('Bot account').getByText('That is a handle. Look it up to fill in the account id.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    expect(sent).toEqual([])
+    answers[LOOKUP] = { status: 200, body: { account: BOT, handle: 'name.example.com' } }
+    fireEvent.click(inField('Bot account').getByRole('button', { name: 'Look up' }))
+    await waitFor(() => expect(field('colibri.did').value).toBe(BOT))
+    expect(sent).toEqual([{ url: `/api/harnesses/${ID}/door/lookup`, method: 'POST', headers: { 'Content-Type': 'application/json', ...pageHeader }, body: { handle: '@Name.Example.com' } }])
+    expect(inField('Bot account').getByText('name.example.com')).toBeInTheDocument()
+    expect(inField('Bot account').getByText('Looked up from this handle. The account id is what is saved.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Look up' })).toBeNull()
+    expect(status()).toBe('You have changes that are not saved.')
+    // What is saved is the account id. The handle is a label on this page and is in no request but the look-up.
+    fireEvent.change(field('colibri.space'), { target: { value: ROOM } })
+    fireEvent.change(approverBox(), { target: { value: ADMIN } })
+    fireEvent.keyDown(approverBox(), { key: 'Enter' })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(sent).toHaveLength(2))
+    expect((sent[1].body as { rules: typeof DRAFT_RULES }).rules.colibri).toMatchObject({ did: BOT, space: ROOM, adminDids: [ADMIN] })
+    expect(JSON.stringify(sent[1].body)).not.toMatch(/example\.com/i)
+    // Another account typed over it has no handle beside it.
+    fireEvent.change(field('colibri.did'), { target: { value: ADMIN } })
+    expect(inField('Bot account').queryByText('name.example.com')).toBeNull()
+  })
+
+  it('an account id typed directly makes no request and offers no look-up, for the bot account and for who can approve', async () => {
+    await openPage()
+    fireEvent.change(field('colibri.did'), { target: { value: BOT } })
+    fireEvent.change(approverBox(), { target: { value: ADMIN } })
+    expect(screen.queryByRole('button', { name: 'Look up' })).toBeNull()
+    fireEvent.keyDown(approverBox(), { key: 'Enter' })
+    expect(screen.getByText(ADMIN)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Look up' })).toBeNull()
+    await wait(20)
+    expect(sent).toEqual([])
+    expect(asks.filter((url) => url.includes('lookup'))).toEqual([])
+  })
+
+  it('a handle that is refused is said under the field in the route\'s sentence, stays in the field, and can be looked up again', async () => {
+    await openPage()
+    fireEvent.change(field('colibri.did'), { target: { value: 'name.example.com' } })
+    answers[LOOKUP] = { status: 422, body: { error: LOOK_UP_GUIDANCE['not-named'], details: ['REMOTE-TEXT-not-for-the-page'] } }
+    fireEvent.click(inField('Bot account').getByRole('button', { name: 'Look up' }))
+    expect(await inField('Bot account').findByText(LOOK_UP_GUIDANCE['not-named'])).toBeInTheDocument()
+    expect(field('colibri.did').value).toBe('name.example.com')
+    expect(inField('Bot account').getByRole('button', { name: 'Look up' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    expect(document.body.textContent).not.toContain('REMOTE-TEXT')
+    // Typing again takes the sentence away.
+    fireEvent.change(field('colibri.did'), { target: { value: 'other.example.com' } })
+    expect(screen.queryByText(LOOK_UP_GUIDANCE['not-named'])).toBeNull()
+    // An answer that is no account id and no handle, and no answer at all, are one plain sentence each. Nothing is filled in.
+    for (const [answer, say] of [
+      [{ status: 200, body: { account: 'did:plc:short', handle: 'other.example.com' } }, 'The handle could not be looked up. Try again, or type the account id.'],
+      [{ status: 200, body: { account: BOT, handle: '<b>other</b>' } }, 'The handle could not be looked up. Try again, or type the account id.'],
+      [{ status: 500, body: {} }, 'The handle could not be looked up. Try again, or type the account id.'],
+      [() => { throw new Error('offline') }, 'Swarm Map did not answer. Try again.'],
+    ] as [typeof answers[string], string][]) {
+      answers[LOOKUP] = answer
+      fireEvent.click(inField('Bot account').getByRole('button', { name: 'Look up' }))
+      expect(await inField('Bot account').findByText(say)).toBeInTheDocument()
+      await waitFor(() => expect(inField('Bot account').getByRole('button', { name: 'Look up' })).toBeEnabled())
+      expect(field('colibri.did').value).toBe('other.example.com')
+      fireEvent.change(field('colibri.did'), { target: { value: 'other.example.com ' } })
+    }
+  })
+
+  it('while a handle is looked up the three fields wait, and one look-up is out at a time', async () => {
+    await openPage()
+    fireEvent.change(field('colibri.did'), { target: { value: 'name.example.com' } })
+    answers[LOOKUP] = { status: 200, body: { account: BOT, handle: 'name.example.com' } }
+    delays[LOOKUP] = 60
+    const button = inField('Bot account').getByRole('button', { name: 'Look up' })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    expect(await screen.findByRole('button', { name: 'Looking up…' })).toBeDisabled()
+    expect(field('colibri.did').closest('fieldset')).toBeDisabled()
+    await waitFor(() => expect(field('colibri.did').value).toBe(BOT))
+    expect(atOnce[LOOKUP]).toBe(1)
+    expect(field('colibri.did').closest('fieldset')).not.toBeDisabled()
+  })
+
+  it('a handle typed for who can approve offers Look up; the look-up adds the account id with the handle beside it, and empties the box', async () => {
+    current = READY({ colibri: { ...FILLED, adminDids: [] } })
+    await openPage()
+    fireEvent.change(approverBox(), { target: { value: '@ada.example.com' } })
+    expect(inField('Who can approve').getByText('That is a handle. Look it up to add the account id.')).toBeInTheDocument()
+    // Enter does not add a handle, and asks nothing.
+    fireEvent.keyDown(approverBox(), { key: 'Enter' })
+    expect(inField('Who can approve').getByText('That is a handle. Look it up to add the account id.')).toBeInTheDocument()
+    expect(approverBox().value).toBe('@ada.example.com')
+    expect(sent).toEqual([])
+    answers[LOOKUP] = { status: 200, body: { account: ADMIN, handle: 'ada.example.com' } }
+    fireEvent.click(inField('Who can approve').getByRole('button', { name: 'Look up' }))
+    expect(await inField('Who can approve').findByText(`${ADMIN} (ada.example.com)`)).toBeInTheDocument()
+    expect(sent[0]).toMatchObject({ url: `/api/harnesses/${ID}/door/lookup`, headers: pageHeader, body: { handle: '@ada.example.com' } })
+    expect(approverBox().value).toBe('')
+    expect(screen.queryByRole('button', { name: 'Look up' })).toBeNull()
+    expect(inField('Who can approve').getByText(/The people whose yes counts/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(sent).toHaveLength(2))
+    expect((sent[1].body as { rules: typeof DRAFT_RULES }).rules.colibri.adminDids).toEqual([ADMIN])
+    expect(JSON.stringify(sent[1].body)).not.toMatch(/ada\.example/)
+  })
+
+  it('a handle that comes to the bot account is not added to who can approve, and one that is refused says why under that field', async () => {
+    current = READY()
+    await openPage()
+    fireEvent.change(approverBox(), { target: { value: 'bot.example.com' } })
+    answers[LOOKUP] = { status: 200, body: { account: BOT, handle: 'bot.example.com' } }
+    fireEvent.click(inField('Who can approve').getByRole('button', { name: 'Look up' }))
+    expect(await inField('Who can approve').findByText('That is the bot account. The bot cannot approve its own requests.')).toBeInTheDocument()
+    expect(inField('Who can approve').queryByText(new RegExp(`${BOT} \\(`))).toBeNull()
+    answers[LOOKUP] = { status: 429, body: { error: LOOK_UP_GUIDANCE['too-many'] } }
+    await waitFor(() => expect(inField('Who can approve').getByRole('button', { name: 'Look up' })).toBeEnabled())
+    fireEvent.click(inField('Who can approve').getByRole('button', { name: 'Look up' }))
+    expect(await inField('Who can approve').findByText(LOOK_UP_GUIDANCE['too-many'])).toBeInTheDocument()
+    expect(inField('Bot account').queryByText(LOOK_UP_GUIDANCE['too-many'])).toBeNull()
+    // Nothing was added, so nothing is to be saved.
+    expect(status()).toBe('Saved. Next: sign in as the bot.')
+  })
+
+  it('a link to the channel on Colibri is read as its reference as it is pasted, with no request', async () => {
+    await openPage()
+    fireEvent.change(field('colibri.space'), { target: { value: ` ${LINK}\n` } })
+    expect(field('colibri.space').value).toBe(ROOM)
+    expect(inField('Channel').getByText('Read from the link you pasted. This reference is what is saved.')).toBeInTheDocument()
+    fireEvent.change(field('colibri.space'), { target: { value: `${LINK}/m/3mabcde2fgh2k` } })
+    expect(field('colibri.space').value).toBe(ROOM)
+    // Typed as a reference, it is the reference, and nothing is said of a link.
+    fireEvent.change(field('colibri.space'), { target: { value: ROOM.replace('general', 'other') } })
+    expect(field('colibri.space').value).toBe(ROOM.replace('general', 'other'))
+    expect(inField('Channel').queryByText(/Read from the link/)).toBeNull()
+    // Any other link stays as typed and is refused in one sentence.
+    for (const other of [LINK.replace('https://colibri.social', 'https://colibri.example.com'), LINK.replace('https:', 'http:'), `${LINK}/members`, `${LINK}?x=1`, 'https://colibri.social/app/c/community.example.com/social.colibri.beta.channel.text/general']) {
+      fireEvent.change(field('colibri.space'), { target: { value: other } })
+      expect(field('colibri.space').value).toBe(other)
+      expect(inField('Channel').getByText(`That link is not one to a channel on colibri.social. Paste a link to the channel, or its reference. It looks like ${EXAMPLE_CHANNEL}.`)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    }
+    await wait(20)
+    expect(sent).toEqual([])
+  })
+
+  it('what the page says of a handle, a look-up and a link uses the page\'s own words, in every state and for every refusal', async () => {
+    const check = () => {
+      expect(said().match(banned)?.[0], said()).toBeUndefined()
+      expect(said().match(jargon)?.[0], said()).toBeUndefined()
+    }
+    for (const sentence of Object.values(LOOK_UP_GUIDANCE)) {
+      expect(sentence.match(banned)?.[0], sentence).toBeUndefined()
+      expect(sentence.match(jargon)?.[0], sentence).toBeUndefined()
+      expect(sentence).toMatch(/handle/i)
+    }
+    expect(Object.keys(LOOK_UP_GUIDANCE).length).toBeGreaterThanOrEqual(7)
+    await openPage()
+    check()
+    // A handle typed, for each field; then each refusal; then looked up.
+    fireEvent.change(field('colibri.did'), { target: { value: 'name.example.com' } })
+    fireEvent.change(approverBox(), { target: { value: 'ada.example.com' } })
+    expect(screen.getAllByRole('button', { name: 'Look up' })).toHaveLength(2)
+    check()
+    for (const at of ['Bot account', 'Who can approve']) {
+      for (const sentence of [...Object.values(LOOK_UP_GUIDANCE), undefined]) {
+        answers[LOOKUP] = { status: 422, body: sentence === undefined ? {} : { error: sentence } }
+        await waitFor(() => expect(inField(at).getByRole('button', { name: 'Look up' })).toBeEnabled())
+        fireEvent.click(inField(at).getByRole('button', { name: 'Look up' }))
+        await inField(at).findByText(sentence ?? 'The handle could not be looked up. Try again, or type the account id.')
+        check()
+      }
+    }
+    answers[LOOKUP] = { status: 200, body: { account: BOT, handle: 'name.example.com' } }
+    await waitFor(() => expect(inField('Bot account').getByRole('button', { name: 'Look up' })).toBeEnabled())
+    fireEvent.click(inField('Bot account').getByRole('button', { name: 'Look up' }))
+    await inField('Bot account').findByText('name.example.com')
+    check()
+    answers[LOOKUP] = { status: 200, body: { account: ADMIN, handle: 'ada.example.com' } }
+    await waitFor(() => expect(inField('Who can approve').getByRole('button', { name: 'Look up' })).toBeEnabled())
+    fireEvent.click(inField('Who can approve').getByRole('button', { name: 'Look up' }))
+    await inField('Who can approve').findByText(/ada\.example\.com\)/)
+    check()
+    // A link read, and a link refused.
+    fireEvent.change(field('colibri.space'), { target: { value: LINK } })
+    check()
+    fireEvent.change(field('colibri.space'), { target: { value: 'https://colibri.example.com/c/general' } })
+    check()
+    fireEvent.change(field('colibri.did'), { target: { value: 'not an account' } })
+    check()
+  })
+})
+
 describe('the page of a door agent on Colibri', () => {
   it('an agent on Colibri gets this page, and asks for nothing of the Discord one', async () => {
     const params = Promise.resolve({ id: ID })
@@ -234,19 +442,22 @@ describe('the page of a door agent on Colibri', () => {
     for (const jargon of [/\bDID\b/, /\bgrant\b/i, /\bconsent\b/i, /OAuth/i, /\bspace\b(?!\/)/]) expect(document.body.textContent).not.toMatch(jargon)
   })
 
-  it('says plainly that a handle is not the account id, and that a web link is not taken yet', async () => {
+  it('says plainly what is neither an account id nor a handle, and what link a channel is read from', async () => {
     await openPage()
-    fireEvent.change(field('colibri.did'), { target: { value: 'bot.example.com' } })
-    expect(screen.getByText(`That looks like a handle. The account id is needed here. It looks like ${EXAMPLE_ACCOUNT}.`)).toBeInTheDocument()
+    fireEvent.change(field('colibri.did'), { target: { value: 'not an account' } })
+    expect(screen.getByText(`That is not an account id or a handle. An account id looks like ${EXAMPLE_ACCOUNT}. A handle looks like ${EXAMPLE_HANDLE}.`)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Look up' })).toBeNull()
     fireEvent.change(field('colibri.space'), { target: { value: 'https://colibri.example.com/c/general' } })
-    expect(screen.getByText(`A web link cannot be used yet. The channel's reference is needed. It looks like ${EXAMPLE_CHANNEL}.`)).toBeInTheDocument()
-    // The examples are of the shape that is saved, and say nothing of where another app shows them.
+    expect(screen.getByText(`That link is not one to a channel on colibri.social. Paste a link to the channel, or its reference. It looks like ${EXAMPLE_CHANNEL}.`)).toBeInTheDocument()
+    // The examples are of the shape that is saved.
     expect([botAccountProblem(EXAMPLE_ACCOUNT), channelProblem(EXAMPLE_CHANNEL)]).toEqual([undefined, undefined])
     expect(document.body.textContent).not.toMatch(/lookup|resolver|settings page|click|copy it from/i)
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
     expect([botAccountProblem(BOT), botAccountProblem(''), channelProblem(ROOM), channelProblem('')]).toEqual([undefined, undefined, undefined, undefined])
     expect(botAccountProblem('did:plc:short')).toMatch(/not a whole account id/)
+    expect(botAccountProblem(EXAMPLE_HANDLE)).toBe('That is a handle. Look it up to fill in the account id.')
     expect(channelProblem('at:space/did:plc:orgoorgoorgoorgoorgoorgo/social.colibri.beta.community.members/self')).toMatch(/not a channel reference/)
+    expect(sent).toEqual([])
   })
 
   it('saves the three fields as rules the launcher takes, against the version it loaded', async () => {
@@ -330,7 +541,7 @@ describe('the page of a door agent on Colibri', () => {
     const add = (value: string) => { fireEvent.change(box, { target: { value } }); fireEvent.keyDown(box, { key: 'Enter' }) }
     add(BOT)
     expect(screen.getByText('That is the bot account. The bot cannot approve its own requests.')).toBeInTheDocument()
-    add('someone.example.com')
+    add('not an account')
     expect(screen.getByText(`That is not an account id, so it was not added. It looks like ${EXAMPLE_ACCOUNT}.`)).toBeInTheDocument()
     expect(screen.queryByText('did:plc:secondsecondsecondsecond')).toBeNull()
     add('did:plc:secondsecondsecondsecond')
@@ -438,13 +649,6 @@ describe('the page of a door agent on Colibri', () => {
   })
 
   it('nothing the page says outside More uses another word for the bot account, the channel or who can approve, in any state and for any word', async () => {
-    const banned = /\b(admins?|rooms?|writers?|grants?|consent|oauth|launcher|announce[sd]?)\b|\b(the|its|this|that) space\b/i
-    const said = (): string => {
-      // What is typed into a field, and an example of what to type, is a value and not the page's wording.
-      const copy = document.body.cloneNode(true) as HTMLElement
-      for (const el of copy.querySelectorAll('input, details > :not(summary)')) el.remove()
-      return (copy.textContent ?? '').replaceAll(EXAMPLE_CHANNEL, '').replaceAll(EXAMPLE_ACCOUNT, '').replace(/did:plc:[a-z0-9]+/g, '')
-    }
     const states: Array<() => ReturnType<typeof page>> = [
       NEW, NEEDS_MODEL, () => READY(), () => SIGNED_IN(), () => SIGNED_IN({ status: RUNNING, room: LIVE }), () => SIGNED_IN({ status: RUNNING, room: { ...LIVE, waitingForAgent: true } }),
       () => READY({ consent: { state: 'waiting', url: CONSENT_PAGE } }), () => READY({ consent: { state: 'waiting', url: 'http://plain.example.com/' } }),

@@ -19,7 +19,8 @@ import { DATA_DIR } from '@/lib/services/data-dir'
 import { Storage } from '@/lib/services/storage'
 import { AuditService } from '@/lib/services/audit'
 import { DoorAgentService } from '@/lib/services/door-agents'
-import { COLIBRI_NOT_OFFERED, COLIBRI_OFF, COLIBRI_SWITCH, colibriSecretFiles, CONSENT_GUIDANCE, REVOKE_GUIDANCE } from '@/lib/services/door-colibri'
+import { COLIBRI_NOT_OFFERED, COLIBRI_OFF, COLIBRI_SWITCH, colibriSecretFiles, CONSENT_GUIDANCE, LOOK_UP_GUIDANCE, LOOK_UPS_AT_ONCE, LOOK_UP_EVERY_MS, REVOKE_GUIDANCE } from '@/lib/services/door-colibri'
+import { HANDLE_REFUSALS, type HandleAnswer } from '@/lib/door/connectors/colibri-handle'
 import { doorAgentPaths } from '@/lib/services/door-record'
 import type { DoorLauncher, LauncherGrantEvent } from '@/lib/services/door-launcher'
 import { proxy } from '@/proxy'
@@ -52,6 +53,7 @@ const FAKE_STATE = 'FAKE-STATE-not-real-0005'
 const CONSENT_PAGE = 'https://signin.example.com/oauth/authorize?client_id=x&request_uri=urn%3Areq-1'
 const MADE_UP = new RegExp([FAKE_GRANT, FAKE_KEY_D, FAKE_MODEL_KEY, FAKE_DISCORD_LINE, FAKE_CODE, FAKE_STATE].join('|'))
 const SIGN_IN = { 'x-sm-door': 'sign-in' }
+const LOOKED_UP = 'did:plc:lookeduplookeduplookedup'
 
 const keysDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'door-colibri-routes-keys-')))
 const repoDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'door-colibri-routes-repo-')))
@@ -66,6 +68,10 @@ let live: boolean
 let responses: string[]
 let children: StubChild[]
 let revokeAnswer: { code: number | null; events: LauncherGrantEvent[] }
+/** What a look-up of a handle comes to, every look-up that was made, and the clock its allowance runs on. */
+let lookUpAnswer: HandleAnswer
+let lookUps: [string, { plcUrl?: string }][]
+let clock: number
 const paths = doorAgentPaths(DATA_DIR, 'h_pi_one')
 const files = colibriSecretFiles(DATA_DIR, 'h_pi_one')
 /** As the launcher's `consent` leaves the two files. */
@@ -107,12 +113,16 @@ beforeEach(() => {
   calls = []; responses = []; children = []
   live = false
   revokeAnswer = { code: 0, events: [{ event: 'revoked' }] }
+  lookUpAnswer = { ok: true, did: LOOKED_UP, handle: 'name.example.com' }
+  lookUps = []
+  clock = 0
   const harness = { list: () => [], get: () => undefined, nameTaken: () => false }
   state.services = {
     harness,
     doorAgents: new DoorAgentService({
       storage, audit: new AuditService(storage), dataDir: DATA_DIR, launcher, repoRoot: repoDir,
       nameTaken: harness.nameTaken, now: () => new Date('2026-11-16T12:00:00Z'),
+      lookUp: { handle: async (typed, o) => { lookUps.push([typed, o]); return lookUpAnswer }, now: () => clock },
     }),
   }
   vi.stubEnv(COLIBRI_SWITCH, '1')
@@ -134,6 +144,8 @@ async function call(file: string, method: string, id: string | undefined, body?:
 const CONSENT = './[id]/door/consent/route.ts'
 const REVOKE = './[id]/door/revoke/route.ts'
 const VIEW = './[id]/door/colibri/route.ts'
+const LOOKUP = './[id]/door/lookup/route.ts'
+const lookUp = (handle: unknown, headers: Record<string, string> = SIGN_IN) => call(LOOKUP, 'POST', 'h_pi_one', { handle }, headers)
 const create = (surface?: string, name = 'pi-one', headers: Record<string, string> = surface === 'colibri' ? SIGN_IN : {}) => call('./door/route.ts', 'POST', undefined, { name, ...(surface ? { surface } : {}) }, headers)
 const save = (rules: unknown, id = 'h_pi_one', s: unknown = { modelKeyFile: secrets.modelKeyFile }) => call('./[id]/door/rules/route.ts', 'PUT', id, { rules, secrets: s, version: 1 }, {})
 const filled = async (): Promise<void> => { await create('colibri'); expect((await save(COLIBRI_RULES)).status).toBe(200) }
@@ -299,31 +311,130 @@ describe('signing the bot out', () => {
   })
 })
 
-describe('a request that did not come from a Swarm Map page', () => {
-  const CHANGING: [string, string][] = [[CONSENT, 'POST'], [CONSENT, 'DELETE'], [REVOKE, 'POST']]
+describe('looking a handle up', () => {
+  it('answers with the account id and the handle as it was checked, and nothing else the look-up held', async () => {
+    await filled()
+    const before = auditLines()
+    lookUpAnswer = { ok: true, did: LOOKED_UP, handle: 'name.example.com', note: 'REMOTE-TEXT-not-for-the-page', document: { service: [] } } as HandleAnswer
+    const r = await lookUp('@Name.Example.com')
+    expect([r.status, r.json]).toEqual([200, { account: LOOKED_UP, handle: 'name.example.com' }])
+    expect(lookUps).toEqual([['@Name.Example.com', { plcUrl: undefined }]])
+    // Nothing is saved, and nothing is written down.
+    expect(auditLines()).toBe(before)
+    expect((await call(VIEW, 'GET', 'h_pi_one')).json.record.rules.colibri.did).toBe(COLIBRI_RULES.colibri.did)
+  })
 
-  it.each(CHANGING)('%s %s without the header is refused, and nothing is run', async (file, method) => {
+  it('reads the account at the directory the agent\'s own record names', async () => {
+    await create('colibri')
+    expect((await save({ ...COLIBRI_RULES, colibri: { ...COLIBRI_RULES.colibri, plcUrl: 'https://directory.example.org' } })).status).toBe(200)
+    await lookUp('name.example.com')
+    expect(lookUps).toEqual([['name.example.com', { plcUrl: 'https://directory.example.org' }]])
+  })
+
+  it.each(HANDLE_REFUSALS)('a handle refused with "%s" is one plain sentence, and nothing else', async (why) => {
+    await filled()
+    lookUpAnswer = { ok: false, why, note: 'REMOTE-TEXT-not-for-the-page' } as HandleAnswer
+    const r = await lookUp('name.example.com')
+    expect([r.status, r.json]).toEqual([422, { error: LOOK_UP_GUIDANCE[why] }])
+    expect(LOOK_UP_GUIDANCE[why]).toMatch(/^[A-Z][^\n]{20,160}\.$/)
+  })
+
+  it('a look-up that breaks is the same plain sentence as an account that could not be read', async () => {
+    await filled()
+    state.services.doorAgents = new DoorAgentService({
+      storage: new Storage(DATA_DIR), audit: new AuditService(new Storage(DATA_DIR)), dataDir: DATA_DIR, launcher, repoRoot: repoDir, nameTaken: () => false,
+      lookUp: { handle: async () => { throw new Error('REMOTE-TEXT-not-for-the-page at /a/path') } },
+    })
+    const r = await lookUp('name.example.com')
+    expect([r.status, r.json]).toEqual([422, { error: LOOK_UP_GUIDANCE['not-read'] }])
+  })
+
+  it('asks nothing for what is not a handle: an account id, an address in numbers, a link, a name with a path, and no text at all', async () => {
+    await filled()
+    for (const typed of [COLIBRI_RULES.colibri.did, '127.0.0.1', 'localhost', 'https://name.example.com', 'name.example.com/xrpc', 'name.example.com:8080', 'user@name.example.com', '', 5, null, undefined, ['name.example.com'], { handle: 'name.example.com' }, 'n'.repeat(4000)]) {
+      const r = await lookUp(typed)
+      expect([JSON.stringify(typed)?.slice(0, 40), r.status, r.json]).toEqual([JSON.stringify(typed)?.slice(0, 40), 422, { error: LOOK_UP_GUIDANCE['not-a-handle'] }])
+    }
+    // A body that is no JSON object is the same.
+    const mod = (await import(/* @vite-ignore */ LOOKUP)) as Record<string, Handler>
+    const res = await mod.POST(new Request('http://localhost:4100/api/x', { method: 'POST', headers: SIGN_IN, body: 'handle=name.example.com' }), { params: Promise.resolve({ id: 'h_pi_one' }) })
+    expect([res.status, await res.json()]).toEqual([422, { error: LOOK_UP_GUIDANCE['not-a-handle'] }])
+    expect(lookUps).toEqual([])
+  })
+
+  it('lets one person look up a few in a row and then says to wait; time gives one more, and what was no handle cost nothing', async () => {
+    await filled()
+    for (let i = 0; i < 20; i++) expect((await lookUp('not a handle')).status).toBe(422)
+    for (let i = 0; i < LOOK_UPS_AT_ONCE; i++) expect((await lookUp(`name${i}.example.com`)).status, String(i)).toBe(200)
+    const r = await lookUp('one-more.example.com')
+    expect([r.status, r.json]).toEqual([429, { error: LOOK_UP_GUIDANCE['too-many'] }])
+    expect((await lookUp('one-more.example.com')).status).toBe(429)
+    expect(lookUps).toHaveLength(LOOK_UPS_AT_ONCE)
+    clock += LOOK_UP_EVERY_MS
+    expect((await lookUp('one-more.example.com')).status).toBe(200)
+    expect((await lookUp('one-more.example.com')).status).toBe(429)
+    // A refused handle costs as much as one that was taken.
+    clock += LOOK_UP_EVERY_MS * 100
+    lookUpAnswer = { ok: false, why: 'no-account' }
+    for (let i = 0; i < LOOK_UPS_AT_ONCE; i++) expect((await lookUp(`name${i}.example.com`)).status).toBe(422)
+    expect((await lookUp('one-more.example.com')).status).toBe(429)
+  })
+
+  it('counts each signed-in person on their own', async () => {
+    await filled()
+    const as = (name: string) => ({ ...SIGN_IN, 'x-sm-actor-id': name, 'x-sm-actor-name': name, 'x-sm-actor-role': 'admin' })
+    for (let i = 0; i < LOOK_UPS_AT_ONCE; i++) expect((await lookUp('name.example.com', as('ada'))).status).toBe(200)
+    expect((await lookUp('name.example.com', as('ada'))).status).toBe(429)
+    expect((await lookUp('name.example.com', as('grace'))).status).toBe(200)
+  })
+
+  it('counts by the account, not by the name it shows: two accounts with one name are counted apart, and one account under two names is counted once', async () => {
+    await filled()
+    const as = (id: string, name: string) => ({ ...SIGN_IN, 'x-sm-actor-id': id, 'x-sm-actor-name': name, 'x-sm-actor-role': 'admin' })
+    for (let i = 0; i < LOOK_UPS_AT_ONCE; i++) expect((await lookUp('name.example.com', as('acct_one', 'Ada'))).status).toBe(200)
+    expect((await lookUp('name.example.com', as('acct_one', 'Ada'))).status).toBe(429)
+    expect((await lookUp('name.example.com', as('acct_two', 'Ada'))).status).toBe(200)
+    // A new name does not give the first account a new allowance.
+    expect((await lookUp('name.example.com', as('acct_one', 'Grace'))).status).toBe(429)
+    // The shared operator token is one person, however many pages use it.
+    const operator = { ...SIGN_IN, 'x-sm-actor-id': 'operator', 'x-sm-actor-name': 'operator', 'x-sm-actor-role': 'owner' }
+    for (let i = 0; i < LOOK_UPS_AT_ONCE; i++) expect((await lookUp('name.example.com', operator)).status).toBe(200)
+    expect((await lookUp('name.example.com', operator)).status).toBe(429)
+  })
+
+  it('is not for an agent whose id is not one, or is not listed', async () => {
+    await filled()
+    expect((await call(LOOKUP, 'POST', '../etc', { handle: 'name.example.com' })).status).toBe(400)
+    expect((await call(LOOKUP, 'POST', 'h_nobody', { handle: 'name.example.com' })).status).toBe(404)
+    expect(lookUps).toEqual([])
+  })
+})
+
+describe('a request that did not come from a Swarm Map page', () => {
+  const CHANGING: [string, string, unknown?][] = [[CONSENT, 'POST'], [CONSENT, 'DELETE'], [REVOKE, 'POST'], [LOOKUP, 'POST', { handle: 'name.example.com' }]]
+
+  it.each(CHANGING)('%s %s without the header is refused, and nothing is run', async (file, method, body) => {
     await filled()
     signedIn()
     for (const headers of [{}, { 'x-sm-door': '1' }, { 'x-sm-doors': 'sign-in' }, { 'x-sm-sign-out': 'everywhere' }] as Record<string, string>[]) {
-      const r = await call(file, method, 'h_pi_one', undefined, headers)
+      const r = await call(file, method, 'h_pi_one', body, headers)
       expect([r.status, r.json], JSON.stringify(headers)).toEqual([403, { error: 'This request did not come from a Swarm Map page' }])
     }
-    expect(calls).toEqual([])
+    expect([calls, lookUps]).toEqual([[], []])
     expect(auditLines()).not.toMatch(/sign-in|sign-out/)
   })
 
-  it.each(CHANGING)('%s %s from another port of this machine is refused even with the header, and nothing is run', async (file, method) => {
+  it.each(CHANGING)('%s %s from another port of this machine is refused even with the header, and nothing is run', async (file, method, body) => {
     await filled()
     signedIn()
     for (const origin of ['http://localhost:5199', 'http://127.0.0.1:4100', 'https://localhost:4101', 'http://evil.example.com', 'null', 'not an origin']) {
-      const r = await call(file, method, 'h_pi_one', undefined, { ...SIGN_IN, origin, host: 'localhost:4100' })
+      const r = await call(file, method, 'h_pi_one', body, { ...SIGN_IN, origin, host: 'localhost:4100' })
       expect(r.status, origin).toBe(403)
     }
     for (const site of ['same-site', 'cross-site']) {
-      expect((await call(file, method, 'h_pi_one', undefined, { ...SIGN_IN, 'sec-fetch-site': site })).status, site).toBe(403)
+      expect((await call(file, method, 'h_pi_one', body, { ...SIGN_IN, 'sec-fetch-site': site })).status, site).toBe(403)
     }
-    expect(calls).toEqual([])
+    expect([calls, lookUps]).toEqual([[], []])
   })
 
   it('a request from the page\'s own origin goes through, with or without an Origin header', async () => {
@@ -353,11 +464,11 @@ describe('with the switch off', () => {
     signedIn()
     vi.stubEnv(COLIBRI_SWITCH, '')
     const before = auditLines()
-    for (const [file, method, body] of [[VIEW, 'GET'], [CONSENT, 'GET'], [CONSENT, 'POST'], [CONSENT, 'DELETE'], [REVOKE, 'POST'], [REVOKE, 'POST', { local: true }]] as [string, string, unknown?][]) {
+    for (const [file, method, body] of [[VIEW, 'GET'], [CONSENT, 'GET'], [CONSENT, 'POST'], [CONSENT, 'DELETE'], [REVOKE, 'POST'], [REVOKE, 'POST', { local: true }], [LOOKUP, 'POST', { handle: 'name.example.com' }], [LOOKUP, 'POST', { handle: 'not a handle' }]] as [string, string, unknown?][]) {
       const r = await call(file, method, 'h_pi_one', body)
       expect([r.status, r.json], `${method} ${file}`).toEqual([409, { error: COLIBRI_OFF }])
     }
-    expect(calls).toEqual([])
+    expect([calls, lookUps]).toEqual([[], []])
     expect(auditLines()).toBe(before)
   })
 
@@ -368,7 +479,8 @@ describe('with the switch off', () => {
     for (const [file, method] of [[VIEW, 'GET'], [CONSENT, 'GET'], [CONSENT, 'POST'], [CONSENT, 'DELETE'], [REVOKE, 'POST']]) {
       expect((await call(file, method, 'h_pi_one')).status, `${method} ${file}`).toBe(409)
     }
-    expect(calls).toEqual([])
+    expect((await lookUp('name.example.com')).status).toBe(409)
+    expect([calls, lookUps]).toEqual([[], []])
   })
 })
 
@@ -423,6 +535,7 @@ describe('authorisation comes before any of it', () => {
     ['POST', '/api/harnesses/h_pi_one/door/consent'],
     ['DELETE', '/api/harnesses/h_pi_one/door/consent'],
     ['POST', '/api/harnesses/h_pi_one/door/revoke'],
+    ['POST', '/api/harnesses/h_pi_one/door/lookup'],
   ])('%s %s needs the operator session', async (method, p) => {
     process.env.HSM_OPERATOR_TOKEN = TOKEN
     try { expect((await proxy(req(p, method))).status).toBe(401) } finally { delete process.env.HSM_OPERATOR_TOKEN }
