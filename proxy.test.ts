@@ -25,7 +25,7 @@ function req(path: string, method: string, cookie?: string): NextRequest {
   return new NextRequest(new URL(`http://localhost:3000${path}`), { method, headers })
 }
 
-/** The same request as Next hands it to the gate when it was made under /_next/data/. */
+/** A request carrying the mark Next puts on one not made at the route address. */
 function dataReq(path: string, method: string, cookie?: string, mark = '1'): NextRequest {
   const request = req(path, method, cookie)
   request.headers.set('x-nextjs-data', mark)
@@ -82,11 +82,18 @@ describe('proxy auth gate — token SET', () => {
   it('GET /api/health/docker → passes ungated (pre-auth readiness probe)', async () => {
     expect(passedThrough(await proxy(req('/api/health/docker', 'GET')))).toBe(true)
   })
+  it('POST /api/health/docker → 401 (the probe is open for reads only)', async () => {
+    expect((await proxy(req('/api/health/docker', 'POST'))).status).toBe(401)
+  })
+  it.each(['/api/harnesses', '/api/keys', '/api/settings'])('HEAD %s → 401 (a read like GET)', async (p) => {
+    expect((await proxy(req(p, 'HEAD'))).status).toBe(401)
+  })
+  it('HEAD on an agent read path → passes ungated, like GET', async () => {
+    expect(passedThrough(await proxy(req(AGENT_GROUPS, 'HEAD')))).toBe(true)
+  })
 
   // --- open paths answer at their plain address only ---
-  // Next serves a route under /_next/data/ as well, hands the gate the plain
-  // route path, and marks the request with a header it sets itself.
-  describe('a request Next marks as made under /_next/data/', () => {
+  describe('a request Next marks as not made at the route address', () => {
     const OPEN: Array<[string, string]> = [
       ['GET', AGENT_GROUPS],
       ['GET', AGENT_ADMIN],
@@ -218,7 +225,7 @@ describe('proxy auth gate — token UNSET (fail-closed)', () => {
   it('GET /api/health/docker still passes — the wizard must check Docker before login', async () => {
     expect(passedThrough(await proxy(req('/api/health/docker', 'GET')))).toBe(true)
   })
-  it('an open path asked for under /_next/data/ → 503, like any gated request', async () => {
+  it('an open path not asked for at its route address → 503, like any gated request', async () => {
     expect((await proxy(dataReq(AGENT_ADMIN, 'GET'))).status).toBe(503)
     expect((await proxy(dataReq(AGENT_GROUPS, 'POST'))).status).toBe(503)
     expect((await proxy(dataReq('/api/health/docker', 'GET'))).status).toBe(503)
