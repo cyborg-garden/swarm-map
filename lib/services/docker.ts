@@ -51,39 +51,262 @@ export const HOST_INFO_TIMEOUT_MS = 5000
  */
 export const READ_SNAPSHOT_TTL_MS = 2000
 
+/**
+ * The oldest discovery answer a reader is ever given. Between the TTL and
+ * this age a reader gets the held answer at once while a background refresh
+ * replaces it; past this age the reader asks Docker itself.
+ */
+export const READ_SNAPSHOT_MAX_STALE_MS = 10_000
+
+/** How many `docker` processes one background refresh runs at a time. */
+export const READ_REFRESH_CONCURRENCY = 4
+
+/**
+ * One discovery read: the `docker` argv, its time limit, how its output
+ * becomes the answer, and the answer a failed read gives. The blocking read
+ * and the background read both run from this one description, so they give
+ * the same answer for the same output.
+ */
+type DockerRead<T> = {
+  args: string[]
+  timeoutMs: number
+  parse: (stdout: string) => T
+  failed: () => T
+}
+
+function readSync<T>(read: DockerRead<T>): T {
+  try {
+    return read.parse(execFileSync('docker', read.args, { stdio: 'pipe', timeout: read.timeoutMs }).toString())
+  } catch {
+    return read.failed()
+  }
+}
+
+/**
+ * The same read without blocking the event loop. Never rejects: a failure is
+ * the read's `failed` answer, as in readSync. The child, its pipes and the
+ * time-limit timer are all unref'd, so a read in flight never holds the
+ * process open.
+ */
+async function readAsync<T>(read: DockerRead<T>): Promise<T> {
+  try {
+    const stdout = await new Promise<string>((resolve, reject) => {
+      const limit: { timer?: ReturnType<typeof setTimeout> } = {}
+      let done = false
+      const child = execFile('docker', read.args, { encoding: 'utf8' }, (err, out) => {
+        done = true
+        clearTimeout(limit.timer)
+        if (err) reject(err)
+        else resolve(out)
+      })
+      child.unref()
+      for (const pipe of [child.stdout, child.stderr]) {
+        (pipe as { unref?: () => void } | null)?.unref?.()
+      }
+      if (done) return
+      limit.timer = setTimeout(() => child.kill(), read.timeoutMs)
+      limit.timer.unref()
+    })
+    return read.parse(stdout)
+  } catch {
+    return read.failed()
+  }
+}
+
+const availableRead: DockerRead<boolean> = {
+  args: ['version'],
+  timeoutMs: 5000,
+  parse: () => true,
+  failed: () => false,
+}
+
+const composeProjectsRead: DockerRead<ComposeProject[]> = {
+  args: ['compose', 'ls', '--format', 'json'],
+  timeoutMs: 10000,
+  parse: (output) => {
+    const parsed = JSON.parse(output)
+    const items = Array.isArray(parsed) ? parsed : [parsed]
+    return items.map((p: Record<string, string>) => ({
+      name: p.Name,
+      status: p.Status,
+      configFiles: p.ConfigFiles ? p.ConfigFiles.split(',').map((f) => f.trim()) : [],
+    }))
+  },
+  failed: () => [],
+}
+
+function containersRead(composeFile: string): DockerRead<ContainerInfo[]> {
+  return {
+    args: ['compose', '-f', composeFile, 'ps', '--format', 'json'],
+    timeoutMs: 10000,
+    parse: (output) => {
+      const parsed = JSON.parse(output)
+      const items = Array.isArray(parsed) ? parsed : [parsed]
+
+      return items.map((c: Record<string, string>) => ({
+        name: c.Name,
+        service: c.Service,
+        state: c.State,
+      }))
+    },
+    failed: () => [],
+  }
+}
+
+function projectContainersRead(projectName: string): DockerRead<ContainerDetails[]> {
+  return {
+    args: ['compose', '-p', projectName, 'ps', '--format', 'json'],
+    timeoutMs: 10000,
+    parse: (output) => {
+      // docker compose ps outputs one JSON object per line (not a JSON array)
+      const lines = output.trim().split('\n').filter((l) => l.trim())
+      const items = lines.map((line) => {
+        try {
+          return JSON.parse(line)
+        } catch {
+          return null
+        }
+      }).filter(Boolean)
+
+      return items.map((c: Record<string, unknown>) => {
+        const publishers = (c.Publishers as Array<Record<string, number>> | null) ?? []
+        const ports = publishers
+          .filter((p) => p.PublishedPort > 0)
+          .map((p) => ({ published: p.PublishedPort, target: p.TargetPort }))
+
+        // Extract config files from Labels if available
+        const labels = c.Labels as string | null
+        let composeFile: string | undefined
+        let project: string | undefined
+        if (labels) {
+          const cfMatch = labels.match(/com\.docker\.compose\.project\.config_files=([^,]+)/)
+          if (cfMatch) composeFile = cfMatch[1]
+          const projMatch = labels.match(/com\.docker\.compose\.project=([^,]+)/)
+          if (projMatch) project = projMatch[1]
+        }
+
+        return {
+          name: c.Name as string,
+          service: c.Service as string,
+          state: c.State as string,
+          status: c.Status as string,
+          ports,
+          composeFile,
+          project,
+        }
+      })
+    },
+    failed: () => [],
+  }
+}
+
+type SnapshotEntry = {
+  /** When the read that gave `data` returned. */
+  ts: number
+  /** When a reader last asked for this answer. */
+  lastRead: number
+  data: unknown
+  read: DockerRead<unknown>
+}
+
 export class DockerService {
   // Short-lived snapshot of the reads harness discovery makes. One discovery
-  // is several blocking `docker` calls, and a single page load or settings
-  // save runs discovery many times over; inside the TTL they all share one
-  // answer per call. Failures are kept too, so a dead daemon is not re-probed
-  // by a blocking exec on every call.
+  // is several `docker` calls, and a single page load or settings save runs
+  // discovery many times over; inside the TTL they all share one answer per
+  // call. Failures are kept too, so a dead daemon is not re-probed on every
+  // call.
+  //
+  // What a reader gets depends on the age of the held answer:
+  //   - none held (first read, or after invalidateReads()), or one held for
+  //     READ_SNAPSHOT_MAX_STALE_MS or longer: the reader runs the blocking
+  //     read itself and gets a new answer.
+  //   - younger than READ_SNAPSHOT_TTL_MS: the held answer.
+  //   - in between: the held answer at once, and a background refresh starts.
+  //     The refresh re-reads every answer still in use without blocking the
+  //     event loop, READ_REFRESH_CONCURRENCY processes at a time, and swaps
+  //     the new answers in together when the last one returns. One refresh
+  //     runs at a time.
   //
   // Freshness: every method of this class that changes container state calls
   // invalidateReads() on entry and again on the way out, thrown or not, and
   // each detached restart step calls it when it exits. Code that runs a
   // state-changing `docker` command itself must call invalidateReads() too.
+  // invalidateReads() also retires a refresh in flight: its answers describe
+  // Docker before the change and are thrown away.
   //
   // A change made by another process is seen late by at most
-  // READ_SNAPSHOT_TTL_MS plus the time the read itself took: an answer is
-  // stamped when its read returns. Each read has its own stamp, so one
-  // discovery can pair a new answer with one up to a TTL older. An answer
-  // stamped later than the current clock reading (the system clock was set
-  // back) is not reused.
+  // READ_SNAPSHOT_MAX_STALE_MS plus the time one read takes. A reader that
+  // polls every P ms sees it about max(TTL, P) late: the poll after the
+  // change starts the refresh and the one after that reads its result. An
+  // answer is stamped when its read returns. An answer stamped later than the
+  // current clock reading (the system clock was set back) is not reused.
   //
   // Held per instance, so two DockerService objects never share an answer.
-  private readSnapshot = new Map<string, { ts: number; data: unknown }>()
+  private readSnapshot = new Map<string, SnapshotEntry>()
+  /** Goes up on every invalidateReads(); a refresh started under an older value writes nothing. */
+  private readGeneration = 0
+  private refreshing = false
 
-  private snapshotRead<T>(key: string, read: () => T): T {
+  private snapshotRead<T>(key: string, read: DockerRead<T>): T {
     const hit = this.readSnapshot.get(key)
     if (hit) {
-      const age = Date.now() - hit.ts
-      if (age >= 0 && age < READ_SNAPSHOT_TTL_MS) return structuredClone(hit.data) as T
+      const now = Date.now()
+      const age = now - hit.ts
+      if (age >= 0 && age < READ_SNAPSHOT_MAX_STALE_MS) {
+        hit.lastRead = now
+        if (age >= READ_SNAPSHOT_TTL_MS) this.refreshInBackground()
+        return structuredClone(hit.data) as T
+      }
     }
-    const data = read()
-    this.readSnapshot.set(key, { ts: Date.now(), data })
+    const data = readSync(read)
+    const ts = Date.now()
+    this.readSnapshot.set(key, { ts, lastRead: ts, data, read })
     // Callers get their own copy: changing a returned row never changes what
     // the next caller is given.
     return structuredClone(data)
+  }
+
+  private refreshInBackground(): void {
+    if (this.refreshing) return
+    this.refreshing = true
+    // refreshReads() cannot reject by construction; the catch keeps a defect
+    // in it from ever becoming an unhandled rejection.
+    void this.refreshReads().catch(() => {}).then(() => {
+      this.refreshing = false
+    })
+  }
+
+  private async refreshReads(): Promise<void> {
+    const generation = this.readGeneration
+    const started = Date.now()
+    const targets: Array<[string, SnapshotEntry]> = []
+    for (const [key, entry] of this.readSnapshot) {
+      // An answer nobody has asked for in READ_SNAPSHOT_MAX_STALE_MS is past
+      // the age any reader would be given, so it is dropped, not re-read.
+      const idle = started - entry.lastRead
+      if (idle >= 0 && idle < READ_SNAPSHOT_MAX_STALE_MS) targets.push([key, entry])
+      else this.readSnapshot.delete(key)
+    }
+
+    const answers: Array<{ ts: number; data: unknown } | undefined> = new Array(targets.length)
+    let next = 0
+    const worker = async () => {
+      while (next < targets.length && generation === this.readGeneration) {
+        const i = next++
+        const data = await readAsync(targets[i][1].read)
+        answers[i] = { ts: Date.now(), data }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(READ_REFRESH_CONCURRENCY, targets.length) }, worker))
+
+    if (generation !== this.readGeneration) return
+    targets.forEach(([key, entry], i) => {
+      const answer = answers[i]
+      // A reader that passed the age limit meanwhile has put its own, newer
+      // answer here: that one stays.
+      if (!answer || this.readSnapshot.get(key) !== entry) return
+      this.readSnapshot.set(key, { ts: answer.ts, lastRead: entry.lastRead, data: answer.data, read: entry.read })
+    })
   }
 
   /**
@@ -91,6 +314,7 @@ export class DockerService {
    * Call it after anything that changes container state outside this class.
    */
   invalidateReads(): void {
+    this.readGeneration++
     this.readSnapshot.clear()
   }
 
@@ -105,14 +329,7 @@ export class DockerService {
   }
 
   isAvailable(): boolean {
-    return this.snapshotRead('isAvailable', () => {
-      try {
-        execFileSync('docker', ['version'], { stdio: 'pipe', timeout: 5000 })
-        return true
-      } catch {
-        return false
-      }
-    })
+    return this.snapshotRead('isAvailable', availableRead)
   }
 
   /**
@@ -177,104 +394,15 @@ export class DockerService {
   }
 
   listContainers(composeFile: string): ContainerInfo[] {
-    return this.snapshotRead(`listContainers\0${composeFile}`, () => this.readContainers(composeFile))
-  }
-
-  private readContainers(composeFile: string): ContainerInfo[] {
-    try {
-      const output = execFileSync(
-        'docker',
-        ['compose', '-f', composeFile, 'ps', '--format', 'json'],
-        { stdio: 'pipe', timeout: 10000 }
-      ).toString()
-
-      const parsed = JSON.parse(output)
-      const items = Array.isArray(parsed) ? parsed : [parsed]
-
-      return items.map((c: Record<string, string>) => ({
-        name: c.Name,
-        service: c.Service,
-        state: c.State,
-      }))
-    } catch {
-      return []
-    }
+    return this.snapshotRead(`listContainers\0${composeFile}`, containersRead(composeFile))
   }
 
   listComposeProjects(): ComposeProject[] {
-    return this.snapshotRead('listComposeProjects', () => this.readComposeProjects())
-  }
-
-  private readComposeProjects(): ComposeProject[] {
-    try {
-      const output = execFileSync('docker', ['compose', 'ls', '--format', 'json'], {
-        stdio: 'pipe',
-        timeout: 10000,
-      }).toString()
-      const parsed = JSON.parse(output)
-      const items = Array.isArray(parsed) ? parsed : [parsed]
-      return items.map((p: Record<string, string>) => ({
-        name: p.Name,
-        status: p.Status,
-        configFiles: p.ConfigFiles ? p.ConfigFiles.split(',').map((f) => f.trim()) : [],
-      }))
-    } catch {
-      return []
-    }
+    return this.snapshotRead('listComposeProjects', composeProjectsRead)
   }
 
   inspectContainers(projectName: string): ContainerDetails[] {
-    return this.snapshotRead(`inspectContainers\0${projectName}`, () => this.readProjectContainers(projectName))
-  }
-
-  private readProjectContainers(projectName: string): ContainerDetails[] {
-    try {
-      const output = execFileSync(
-        'docker',
-        ['compose', '-p', projectName, 'ps', '--format', 'json'],
-        { stdio: 'pipe', timeout: 10000 }
-      ).toString()
-
-      // docker compose ps outputs one JSON object per line (not a JSON array)
-      const lines = output.trim().split('\n').filter((l) => l.trim())
-      const items = lines.map((line) => {
-        try {
-          return JSON.parse(line)
-        } catch {
-          return null
-        }
-      }).filter(Boolean)
-
-      return items.map((c: Record<string, unknown>) => {
-        const publishers = (c.Publishers as Array<Record<string, number>> | null) ?? []
-        const ports = publishers
-          .filter((p) => p.PublishedPort > 0)
-          .map((p) => ({ published: p.PublishedPort, target: p.TargetPort }))
-
-        // Extract config files from Labels if available
-        const labels = c.Labels as string | null
-        let composeFile: string | undefined
-        let project: string | undefined
-        if (labels) {
-          const cfMatch = labels.match(/com\.docker\.compose\.project\.config_files=([^,]+)/)
-          if (cfMatch) composeFile = cfMatch[1]
-          const projMatch = labels.match(/com\.docker\.compose\.project=([^,]+)/)
-          if (projMatch) project = projMatch[1]
-        }
-
-        return {
-          name: c.Name as string,
-          service: c.Service as string,
-          state: c.State as string,
-          status: c.Status as string,
-          ports,
-          composeFile,
-          project,
-        }
-      })
-    } catch {
-      return []
-    }
+    return this.snapshotRead(`inspectContainers\0${projectName}`, projectContainersRead(projectName))
   }
 
   // Short-TTL cache for batch stats. `docker stats` fans out one API request
