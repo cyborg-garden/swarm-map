@@ -641,7 +641,9 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     delete job.url
     delete job.child
     job.endedAt = this.now().toISOString()
-    this.audit.append({ who: job.who, what: 'door:sign-in', target: name, meta: { outcome: job.state, ...(job.code !== undefined ? { code: job.code } : {}) } })
+    // The actor the job was handed: whoever started the sign-in, or whoever cancelled it.
+    const { who } = job
+    this.audit.append({ who, what: 'door:sign-in', target: name, meta: { outcome: job.state, ...(job.code !== undefined ? { code: job.code } : {}) } })
   }
 
   /**
