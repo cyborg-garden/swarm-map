@@ -11,7 +11,9 @@ laptop or workstation where you want Swarm Map without a checkout or a terminal.
 
 ## Installing
 
-Each link always points at the newest release:
+Each link downloads from the release marked Latest, which is the newest stable
+desktop release. A link answers 404 while the repository holds no desktop
+release.
 
 | OS | Download |
 | --- | --- |
@@ -187,9 +189,10 @@ installers as workflow artifacts, which GitHub keeps for 14 days.
 Push a tag shaped like `v1.2.3` on the commit to release. The tag sets the
 installers' version. Once all three builds pass their smoke tests, the workflow
 publishes the installers and a `SHA256SUMS` file to a GitHub Release for that
-tag, under the fixed names in [Installing](#installing), and marks it Latest.
-The download links read the Latest release, so they serve the new build from
-then on.
+tag, under the fixed names in [Installing](#installing). The release takes the
+Latest flag when no published stable release has a higher version, and the
+download links read the Latest release, so they serve the new build from then
+on. A backport of an older version is published and leaves Latest alone.
 
 A tag with a suffix, such as `v1.2.3-rc.1`, publishes a pre-release and leaves
 Latest alone. A `v*` tag of any other shape fails the publish step. Pushes to
