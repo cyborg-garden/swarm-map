@@ -146,17 +146,24 @@ async function run(): Promise<void> {
     say(`${new Date().toISOString()} ${out}`)
   }
   let running: Awaited<ReturnType<typeof start>> | undefined
+  // A Colibri start holds the grant's lock and may be in the middle of a sign-in, which spends the grant. A signal
+  // that comes then takes down what there is, keeps the grant the sign-in brings, and ends as a start that failed.
+  let halt: (() => Promise<void>) | undefined
   let stopping = false
   const stop = async (code: number): Promise<void> => {
     if (stopping) return
     stopping = true
+    if (!running && halt) {
+      await halt()
+      process.exit(1)
+    }
     await running?.stop()
     process.exit(code)
   }
   process.on('SIGINT', () => { void stop(0) })
   process.on('SIGTERM', () => { void stop(0) })
   try {
-    running = await start({ config, secrets, stateDir, log, onFatal: (why) => { log(`${why}. Stopping.`); void stop(1) } })
+    running = await start({ config, secrets, stateDir, log, onFatal: (why) => { log(`${why}. Stopping.`); void stop(1) }, ...('colibri' in config ? { starting: (h: () => Promise<void>) => { halt = h } } : {}) })
   } catch (err) {
     fail(`start: ${[secrets.discordToken, secrets.modelKey, secrets.searchKey ?? ''].filter((s) => s.length >= 8).reduce((m, s) => m.split(s).join('[redacted]'), (err as Error).message)}`)
   }

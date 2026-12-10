@@ -304,6 +304,8 @@ export interface SurfaceStatus {
   unheard?: { count: number; mayAnswer: number; notListed: number; noKey: number; partial?: true; stale?: true }
   /** Present when this start posted its one line as the agent, because the room did not list it. */
   announced?: true
+  /** How many posts and reactions of the agent's the room did not take, when any. */
+  failedPosts?: number
   /** Present, and false, when the newest grant could not be written to its file. */
   grantStored?: false
 }
@@ -325,6 +327,8 @@ export function surfaceStatusOf(s: ColibriStatus): Omit<SurfaceStatus, 'at'> {
 export interface StatusWriter {
   /** Look now, and write if what is known changed and a write is due. */
   look(): void
+  /** Write what is known now if it changed, due or not. */
+  flush(): void
   /** Write what is known now if it changed, due or not, and stop looking. */
   stop(): void
 }
@@ -367,7 +371,7 @@ export function startStatusWriter(o: { stateDir: string; read: () => Omit<Surfac
   const timer = setInterval(() => write(false), o.lookMs ?? 1_000)
   timer.unref?.()
   write(true)
-  return { look: () => write(false), stop() { clearInterval(timer); write(true) } }
+  return { look: () => write(false), flush: () => write(true), stop() { clearInterval(timer); write(true) } }
 }
 
 /** The status file of a run, or undefined when there is none that reads as one. */
@@ -399,6 +403,7 @@ export function surfaceStatusLines(s: SurfaceStatus | undefined): string[] {
   lines.push(`left out: ${many(d.byFloor + d.byCap, 'record', 'records')} (${d.byFloor} older than a new writer's first listing or beyond its newest few, ${d.byCap} beyond what is held); answers not counted: ${d.reactions} reaction(s), ${d.replies} repl${d.replies === 1 ? 'y' : 'ies'}, ${d.early} dated before the request, ${d.unjudged} that could not be judged`)
   if (s.resync > 0) lines.push(`reading whole: ${many(s.resync, 'writer\'s repo', 'writers\' repos')}, because its log stopped adding up`)
   if (s.announced) lines.push('announced: this start posted one line as the agent, because the room did not list it')
+  if (s.failedPosts) lines.push(`posts: ${many(s.failedPosts, 'post or reaction', 'posts or reactions')} of the agent's could not be made; the log says why`)
   if (s.grantStored === false) lines.push('grant: the newest grant could NOT be written to its file. Once this run stops, a new consent is needed')
   return lines
 }

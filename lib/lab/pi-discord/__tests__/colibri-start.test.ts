@@ -20,8 +20,10 @@ import { createSanitizer } from '../../../door/sanitizer.ts'
 import { colibriBench, STAFF_ROLE, type ColibriBench } from '../../../door/testing/colibri-rig.ts'
 import { startEchoShim, type EchoShim } from '../../../door/testing/echo-shim.ts'
 import { assertFakeColibri } from '../../../door/testing/fake-colibri.ts'
-import { DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, startStatusWriter, surfaceStatusFile, surfaceStatusOf, type SurfaceStatus } from '../colibri.ts'
+import { browse, FAKE_AGENT, FAKE_ROOM, startConsentServer, type ConsentServer } from '../../../door/testing/fake-consent-server.ts'
+import { consentCommand, DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, startStatusWriter, surfaceStatusFile, surfaceStatusOf, type SurfaceStatus } from '../colibri.ts'
 import { colibriAnswerersOf, parseConfig, policyFor, type ColibriLabConfig } from '../config.ts'
+import { startSecrets } from '../launch.ts'
 import { announceLine, roomGuard, surfaceFor, type StartSurface } from '../surfaces.ts'
 
 // A made-up key of the right shape. The fake asks for no key proof.
@@ -37,8 +39,10 @@ interface World {
   lines: string[]
   fatal: string[]
   sanitizer: ReturnType<typeof createSanitizer>
+  /** A transport a test made for this world. */
+  slow?: ColibriTransport
   /** The surface a start makes for this config. `over` replaces the fake's transport. */
-  surface(over?: { transport?: ColibriTransport; statusEveryMs?: number }): StartSurface
+  surface(over?: { transport?: ColibriTransport; statusEveryMs?: number; guardWaitMs?: number; receipts?: ReceiptLog }): StartSurface
   /** A door on that surface, with an echo shim where the cell would be. Throws what a start would throw. */
   up(over?: Parameters<World['surface']>[0]): Promise<{ surface: StartSurface; door: Door; shim: EchoShim; receipts: ReceiptLog }>
 }
@@ -83,15 +87,15 @@ function world(extra: Record<string, unknown> = {}, o: { admins?: (b: ColibriBen
     surface(over = {}) {
       const s = surfaceFor({
         config, secrets: { discordToken: '', modelKey: 'unused-model-key' }, stateDir, env, log: (line) => lines.push(line), onFatal: (why) => fatal.push(why),
-        hold: (secret) => sanitizer.hold(secret),
-        colibri: { transport: over.transport ?? bench.fake.transport(), connector: { pollMs: 15, now: bench.fake.now, listingSlackMs: 0 }, guardWaitMs: 60, statusLookMs: 5, statusEveryMs: over.statusEveryMs ?? 30_000 },
+        hold: (secret) => sanitizer.hold(secret), receipts: over.receipts,
+        colibri: { transport: over.transport ?? bench.fake.transport(), connector: { pollMs: 15, now: bench.fake.now, listingSlackMs: 0 }, guardWaitMs: over.guardWaitMs ?? 60, closeWaitMs: 2000, statusLookMs: 5, statusEveryMs: over.statusEveryMs ?? 30_000 },
       })
       surfaces.push(s)
       return s
     },
     async up(over) {
-      const surface = w.surface(over)
       const receipts = createReceiptLog()
+      const surface = w.surface({ ...over, receipts })
       const brainToken = `cell-${randomBytes(8).toString('hex')}`
       const door = await createDoor({ policy: policyFor(config), connectors: [surface.connector], creds: surface.creds, live: surface.live, receipts, brainToken, sanitizer })
       const shim = await startEchoShim({ port: door.brainPort, token: brainToken })
@@ -112,9 +116,10 @@ const agentHasPosted = (w: World): void => { w.bench.fake.say(w.bench.agent, w.b
 /** The line a start posts as the agent where the room does not list it. */
 const HERE = 'pi-lab is here.'
 /** The fake's transport, changed for one kind of request. */
-const transportWith = (w: World, change: (nsid: string, res: Awaited<ReturnType<ColibriTransport['xrpc']>>) => Awaited<ReturnType<ColibriTransport['xrpc']>>): ColibriTransport => {
+type Answer = Awaited<ReturnType<ColibriTransport['xrpc']>>
+const transportWith = (w: World, change: (nsid: string, res: Answer, req: Parameters<ColibriTransport['xrpc']>[0]) => Answer): ColibriTransport => {
   const t = w.bench.fake.transport()
-  return { refresh: (g, o) => t.refresh(g, o), credentialKey: () => t.credentialKey(), forget: () => t.forget(), xrpc: async (req) => change(req.nsid, await t.xrpc(req)) }
+  return { refresh: (g, o) => t.refresh(g, o), credentialKey: () => t.credentialKey(), forget: () => t.forget(), xrpc: async (req) => change(req.nsid, await t.xrpc(req), req) }
 }
 /** A room that never lists the agent, whatever it posts: its account may not write there as far as the list goes. */
 const neverListed = (w: World): ColibriTransport => transportWith(w, (nsid, res) => (nsid === 'com.atproto.space.listWriters' && res.ok && Array.isArray(res.body.repos)
@@ -315,13 +320,114 @@ describe('what a Colibri start refuses, and what it only warns of', () => {
     ])
   })
 
-  it('[U:colibri-start] a sign-in the server refuses fails the start with the reason, and lets go of the lock', async () => {
-    const w = world()
-    writeFileSync(w.env[GRANT_FILE_ENV], 'FAKECOLIBRI-00000000-not-a-grant\n', { mode: 0o600 })
+  it('[U:colibri-start] an admin the room lists whose account has no key to vouch for its repo cannot be heard, and that is known before the agent acts: refused as the only admin, a warning as one of two', async () => {
+    const w = world(ASKS)
+    agentHasPosted(w)
+    w.bench.fake.noKeyHosts.add(w.bench.root)
     const err = await thrown(w.up())
-    expect(err.message).toMatch(/^colibri: /)
+    expect(err.message).toMatch(/^Colibri: none of the 1 admin\(s\) can be heard in the room, so nobody could say yes to a tool\./)
+    expect(readSurfaceStatus(w.stateDir)?.unheard).toMatchObject({ count: 1, mayAnswer: 1, noKey: 1 })
+    // Only the account's key was looked up. No record of the admin's was asked for.
+    expect(w.bench.fake.calls.filter((c) => c.nsid.endsWith('listRepoOps') && c.space === w.bench.room)).toEqual([])
+
+    const two = world(ASKS, { admins: (b) => [b.root, b.alice] })
+    agentHasPosted(two)
+    two.bench.fake.say(two.bench.alice, two.bench.room, 'an admin who can be heard')
+    two.bench.fake.noKeyHosts.add(two.bench.root)
+    await two.up()
+    expect(two.lines.filter((l) => l.includes('WARNING'))).toEqual(['colibri: WARNING: 1 of the 2 admin(s) cannot be heard in the room, and cannot say yes to a tool until they have posted once in the channel'])
+  })
+
+  it('[U:colibri-start] the start waits for the member records to be read to their end: a first read that fails is tried again, and the room is judged on the read that got through', async () => {
+    const w = world(ASKS)
+    agentHasPosted(w)
+    let failed = 0
+    const slowMembers = transportWith(w, (nsid, res, req) => (req.params?.space !== undefined && req.params.space !== w.bench.room && /listRepoOps|getLatestCommit/.test(nsid) && failed++ < 2 ? { ok: false, status: 503, body: {} } : res))
+    await w.up({ transport: slowMembers, guardWaitMs: 4000 })
+    expect(failed).toBeGreaterThanOrEqual(2)
+    expect(readSurfaceStatus(w.stateDir)).toMatchObject({ state: 'live', unheard: { count: 0, mayAnswer: 0 } })
+    expect(w.lines.filter((l) => l.includes('WARNING'))).toEqual([])
+  })
+
+  it('[U:colibri-start] a grant for less than the agent does in its room is refused at the start, with where to get a new one', async () => {
+    const w = world()
+    const less = w.bench.scope.replace('&action=read&action=create&action=delete', '&action=read')
+    expect(less).not.toBe(w.bench.scope)
+    writeFileSync(w.env[GRANT_FILE_ENV], `${w.bench.fake.grant(w.bench.agent, less)}\n`, { mode: 0o600 })
+    const err = await thrown(w.up())
+    expect(err.message).toBe('colibri: the session leaves out what the agent needs to do in its room (create, delete). The grant is not one this agent can run on. Run consent --replace to end it and get a new one')
+    expect(existsSync(lockFile(w))).toBe(false)
+    // Said by the connector while the start was still under way: the start fails with the reason, and nothing is told a second time.
+    expect(w.fatal).toEqual([])
+  })
+
+  it('[U:colibri-start] a sign-in the server refuses fails the start with the reason and where to get a new grant, and lets go of the lock', async () => {
+    const w = world()
+    writeFileSync(w.env[GRANT_FILE_ENV], `${w.bench.token}-r-unknown\n`, { mode: 0o600 })
+    const err = await thrown(w.up())
+    expect(err.message).toBe("colibri: the sign-in was refused. The stored grant is spent, ended or not this account's. Run consent --replace to get a new one")
     expect(existsSync(lockFile(w))).toBe(false)
     expect(w.fatal).toEqual([])
+  })
+
+  it('[U:colibri-start] a stop that comes in the middle of the sign-in waits for it: the grant it brings is in the file, the lock is let go of, and the start fails', async () => {
+    const w = world()
+    const t = w.bench.fake.transport()
+    let answer: () => void = () => {}
+    const asked = new Promise<void>((sent) => {
+      const slow: ColibriTransport = { credentialKey: () => t.credentialKey(), forget: () => t.forget(), xrpc: (req) => t.xrpc(req), refresh: async (g, o) => { const got = await t.refresh(g, o); sent(); await new Promise<void>((go) => { answer = go }); return got } }
+      w.slow = slow
+    })
+    const s = w.surface({ transport: w.slow })
+    const connecting = thrown(s.connector.connect(s.creds.colibri!))
+    await asked
+    // The server has taken the grant and issued the next. The answer has not come back yet, and the stop comes now.
+    const closing = s.close!()
+    let closed = false
+    void closing.then(() => { closed = true })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect([closed, existsSync(lockFile(w)), grantNow(w)]).toEqual([false, true, w.bench.token])
+    answer()
+    await closing
+    expect((await connecting).message).toMatch(/^(colibri|Colibri): /)
+    expect([grantNow(w) !== w.bench.token, grantNow(w).startsWith('FAKECOLIBRI-'), w.bench.fake.liveGrants(w.bench.agent), existsSync(lockFile(w))]).toEqual([true, true, 1, false])
+    // The next start signs in with what was kept.
+    await w.up()
+  })
+
+  it('[U:colibri-start] once the agent runs, a stop for good by the connector is told to whoever runs it, in words and with no account in them', async () => {
+    const w = world()
+    await w.up()
+    expect(w.fatal).toEqual([])
+    w.bench.fake.removeMember(w.bench.room, w.bench.agent)
+    w.bench.fake.revokeCredentials(w.bench.agent)
+    w.bench.fake.say(w.bench.alice, w.bench.room, 'after the agent was taken out of the room')
+    await expect.poll(() => w.fatal.length, { timeout: 4000 }).toBeGreaterThan(0)
+    expect(w.fatal).toEqual(['Colibri stopped the agent: the room refused this account a credential'])
+    expect(readSurfaceStatus(w.stateDir)?.state).not.toBe('live')
+  })
+
+  it('[U:colibri-start] a post the room does not take while the agent runs is said in the log and counted for status', async () => {
+    const w = world()
+    const { shim, receipts } = await w.up({ statusEveryMs: 20 })
+    w.bench.fake.failNext('com.atproto.space.createRecord', 403, 'Forbidden', 50)
+    w.bench.fake.say(w.bench.alice, w.bench.room, { text: '@agent hello there', mention: [w.bench.agent] })
+    await expect.poll(() => shim.heard.length, { timeout: 4000 }).toBe(1)
+    await expect.poll(() => w.lines.filter((l) => l.startsWith('colibri: a post could not be made (')).length, { timeout: 4000 }).toBeGreaterThan(0)
+    await expect.poll(() => readSurfaceStatus(w.stateDir)?.failedPosts ?? 0, { timeout: 4000 }).toBeGreaterThan(0)
+    expect(receipts.all().some((r) => r.event.kind === 'outbound' && r.verdict === 'drop')).toBe(true)
+  })
+
+  it('[U:colibri-start] the one line of a first start has a receipt of its own: where, how long, and why, and none of its text', async () => {
+    const w = world(ASKS)
+    const { receipts } = await w.up()
+    const mine = receipts.all().filter((r) => r.rule === 'start.announce')
+    expect(mine.map((r) => [r.verdict, r.event.kind, r.event.surface, r.event.room, r.event.bytes, r.why])).toEqual([['deliver', 'outbound', 'colibri', w.bench.room, Buffer.byteLength(HERE), 'The start posted its one fixed line as the agent, because the room did not list the agent as a writer.']])
+    expect(JSON.stringify(mine)).not.toContain(HERE)
+    // A room that lists the agent gets no line and no receipt.
+    const listed = world(ASKS)
+    agentHasPosted(listed)
+    expect((await listed.up()).receipts.all().filter((r) => r.rule === 'start.announce')).toEqual([])
   })
 })
 
@@ -490,5 +596,62 @@ describe('surface-status.json', () => {
     await expect.poll(() => shim.heard.length, { timeout: 4000 }).toBe(1)
     await expect.poll(() => readSurfaceStatus(w.stateDir)?.listed, { timeout: 4000 }).toBe(true)
     expect(readFileSync(surfaceStatusFile(w.stateDir), 'utf8')).not.toMatch(/did:/)
+  })
+})
+
+describe('the secrets a Colibri start holds', () => {
+  const servers: ConsentServer[] = []
+  afterEach(async () => { for (const server of servers.splice(0)) await server.close() })
+
+  it('[U:colibri-start] a Colibri run holds no bot token from its first line: the model key, the search key when there is one, and no empty secret', () => {
+    const w = world()
+    expect(startSecrets({ config: w.config, secrets: { discordToken: '', modelKey: 'model-key-fake' } })).toEqual(['model-key-fake'])
+    expect(startSecrets({ config: w.config, secrets: { discordToken: '', modelKey: 'model-key-fake', searchKey: 'search-key-fake' } })).toEqual(['model-key-fake', 'search-key-fake'])
+    const discord = parseConfig({
+      agentId: 'pi-lab', discord: { guildId: '100000000000000002', channelId: '100000000000000003', adminUserIds: ['100000000000000004'] },
+      budget: { monthlyUsd: 5 }, model: { baseUrl: 'https://model.example/v1', id: 'lab/model', usdPerMTokIn: 1, usdPerMTokOut: 2 },
+    })
+    if (!discord.config) throw new Error(discord.errors.join('; '))
+    expect(startSecrets({ config: discord.config, secrets: { discordToken: 'bot-token-fake', modelKey: 'model-key-fake' } })).toEqual(['bot-token-fake', 'model-key-fake'])
+  })
+
+  it('[U:colibri-start] the private key the grant is bound to is told to the sanitizer when it is read, and is in no line', async () => {
+    // A grant and a real key, from the consent command against a server on this machine. The start then signs in over HTTP.
+    const server = await startConsentServer()
+    servers.push(server)
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'smlab-colibri-start-key-'))
+    dirs.push(dir)
+    const stateDir = path.join(dir, 'state')
+    mkdirSync(stateDir, { mode: 0o700 })
+    const env = { [GRANT_FILE_ENV]: path.join(dir, 'grant'), [DPOP_FILE_ENV]: path.join(dir, 'dpop.jwk') }
+    await consentCommand({
+      colibri: { space: FAKE_ROOM, did: FAKE_AGENT, plcUrl: server.base }, env, repoRoot: path.resolve(import.meta.dirname, '..', '..', '..', '..'), net: { allowLoopbackHttp: true, waitMs: 2000 },
+      say: (line: string): void => { if (line.trim().startsWith(`${server.base}/oauth/authorize`)) void browse(server.approve(line.trim())).catch(() => {}) },
+    })
+    const d = (JSON.parse(readFileSync(env[DPOP_FILE_ENV], 'utf8')) as { d: string }).d
+    const parsed = parseConfig({
+      agentId: 'pi-lab', colibri: { space: FAKE_ROOM, did: FAKE_AGENT, adminDids: ['did:plc:adminadminadminadminadmi'] },
+      budget: { monthlyUsd: 5 }, model: { baseUrl: 'https://model.example/v1', id: 'lab/model', usdPerMTokIn: 1, usdPerMTokOut: 2 },
+    }, { colibri: true })
+    if (!parsed.config || !('colibri' in parsed.config)) throw new Error(parsed.errors.join('; '))
+    const config: ColibriLabConfig = { ...parsed.config, colibri: { ...parsed.config.colibri, plcUrl: server.base } }
+    const lines: string[] = []
+    const sanitizer = createSanitizer()
+    const told: string[] = []
+    const s = surfaceFor({
+      config, secrets: { discordToken: '', modelKey: 'unused-model-key' }, stateDir, env, log: (line) => lines.push(line),
+      hold: (secret) => { told.push(secret); sanitizer.hold(secret) },
+      colibri: { allowLoopbackHttp: true, connector: { requestTimeoutMs: 2000 }, guardWaitMs: 60, closeWaitMs: 2000 },
+    })
+    surfaces.push(s)
+    expect(told).not.toContain(d)
+    // The sign-in is sent, signed with the key. This server takes no stored grant, so the start ends there.
+    const asked = server.count('/oauth/token')
+    const err = await thrown(s.connector.connect(s.creds.colibri!))
+    expect(server.count('/oauth/token')).toBe(asked + 1)
+    expect(err.message).toMatch(/^colibri: the sign-in was refused\./)
+    expect(told).toContain(d)
+    expect(sanitizer.run('outbound', `key ${d}`, { posture: 'team', room: { id: FAKE_ROOM, kind: 'channel' } }).text).not.toContain(d)
+    for (const line of [...lines, err.message]) expect(line).not.toContain(d)
   })
 })

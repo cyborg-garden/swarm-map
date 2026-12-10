@@ -103,6 +103,12 @@ export interface StartOptions {
   env?: Record<string, string | undefined>
   /** Called if the surface refuses the agent for good, with why in words for whoever runs it. The caller should stop. */
   onFatal?: (why: string) => void
+  /**
+   * Handed the way to stop a start that is still under way, as soon as there is something to take
+   * down. Calling it closes what was made so far, waits for a Colibri sign-in that is under way so
+   * that the grant it brings is kept, and makes the start fail.
+   */
+  starting?: (stop: () => Promise<void>) => void
   cellReadyMs?: number
   /** How long the cell has to reach the door before it is started again, once. */
   cellRedialMs?: number
@@ -155,6 +161,15 @@ export async function joinCell(d: JoinDeps, o: { redialMs: number; readyMs: numb
 }
 
 /** Bring one agent up. Either everything is up when this returns, or nothing is left running. */
+/**
+ * The secrets a start holds from its first line: what no cell may be given and no line may carry.
+ * A Colibri run holds no bot token, and the empty one in its place is left out: an empty secret
+ * would match everywhere.
+ */
+export function startSecrets(o: Pick<StartOptions, 'config' | 'secrets'>): string[] {
+  return [...('colibri' in o.config ? [] : [o.secrets.discordToken]), o.secrets.modelKey, ...(o.secrets.searchKey ? [o.secrets.searchKey] : [])]
+}
+
 export async function start(o: StartOptions): Promise<Running> {
   // What this machine holds for the surface is looked at first: before a folder, Docker, a cell or a door.
   const unfit = startProblem(o.config, o.env)
@@ -199,7 +214,7 @@ export async function start(o: StartOptions): Promise<Running> {
   const [brainPort, routePort] = [await freePort(), await freePort()]
   if (o.config.tools?.web?.search === true && !o.secrets.searchKey) throw new Error('web search is on, but there is no search key')
   // A Colibri run holds no bot token. Its grant is told to the sanitizer when it is read, and again each time it changes.
-  const secrets = [...('colibri' in o.config ? [] : [o.secrets.discordToken]), o.secrets.modelKey, ...(o.secrets.searchKey ? [o.secrets.searchKey] : [])]
+  const secrets = startSecrets(o)
   // What the cell holds is no use off this machine, but none of it belongs in a channel either.
   const cellHeld = [brainToken, `PLACEHOLDER-${cellNonce}`, cellNonce]
 
@@ -286,6 +301,10 @@ export async function start(o: StartOptions): Promise<Running> {
     o.log(left.length === 0 ? `stopped: the door is closed and the ${second ? 'two cells are' : 'cell is'} gone` : `stopped the door, but these containers are still there: ${left.join(', ')}`)
   }
 
+  // A stop asked for while the start is still under way: what there is so far is taken down, and the start fails.
+  o.starting?.(stop)
+  const halted = (): void => { if (stopped) throw new Error('stopped before the agent was started') }
+
   try {
     // Written first, so `stop` can clean up whatever happens next.
     writeFileSync(runFile(stateDir), JSON.stringify({ pid: process.pid, project, agentId: policy.agentId, policyHash: policy.hash, startedAt: new Date().toISOString(), ...(second ? { reducedProject: second.project } : {}), ...(o.brokenCell ? { brokenCell: o.brokenCell } : {}) } satisfies RunRecord) + '\n', { mode: 0o600 })
@@ -331,8 +350,9 @@ export async function start(o: StartOptions): Promise<Running> {
       o.log(`second cell up and sealed (${second.project}), with no shell or file tools, for ${reducedRooms.length} channel(s) with fewer tools`)
     }
 
-    surface = surfaceFor({ ...o, stateDir, hold: (secret) => sanitizer.hold(secret) })
-    door = await createDoor({
+    halted()
+    surface = surfaceFor({ ...o, stateDir, receipts, hold: (secret) => sanitizer.hold(secret) })
+    const made = await createDoor({
       policy, connectors: [surface.connector], creds: surface.creds, live: surface.live,
       receipts, brainToken, brainPort, sanitizer, memory, keptScratch: keep, status: statusOf(o.config),
       ...(o.config.tools?.web?.search === true && o.secrets.searchKey ? { search: { key: o.secrets.searchKey } } : {}), turnDeadlineMs: turnSecondsOf(o.config) * 1000,
@@ -342,6 +362,9 @@ export async function start(o: StartOptions): Promise<Running> {
         onCellRefused: (cell: string, why: string) => { o.log(`the door turned away ${cell === 'reduced' ? 'the second cell' : 'the cell'}: ${why}`) },
       } : {}),
     })
+    // A stop that came while the door was being made found no door to close.
+    if (stopped) { await made.close().catch(() => {}); halted() }
+    door = made
     await joinCell({
       ready: (ms) => withTimeout(door!.shimConnected().then(() => true), ms, '').catch(() => false),
       stopStart: (what) => cellStopStart(project, what),

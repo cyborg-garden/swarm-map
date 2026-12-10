@@ -59,6 +59,16 @@ describe('reading a Colibri config', () => {
     expect('discord' in config).toBe(false)
   })
 
+  it('[U:colibri-config] the persona name of an agent on Colibri is plain, since a first start posts it in the room: no address, markup, mention, or character that ends a line', () => {
+    const named = (name: string): string[] => errorsOf({}, { persona: { name } })
+    const refused = ["persona.name: for an agent on Colibri, letters, digits, spaces, - and ' only, starting with a letter or a digit. The name is posted in the room at a first start"]
+    for (const name of ['Pi', 'Pi the helper', "Ember's 2nd-helper", 'Ωmega', 'pi-lab']) expect([name, named(name)]).toEqual([name, []])
+    for (const name of ['https://example.com', 'www.example.com', 'pi.example.com', '<b>Pi</b>', '[Pi](x)', '**Pi**', '_Pi_', '`Pi`', '@did:plc:someone', '#Pi', 'Pi\u2028here', 'Pi\u2029here', 'Pi\u0085here', 'Pi\u200bhere', '-Pi', 'Pi!']) expect([name, named(name)]).toEqual([name, refused])
+    expect(named('P'.repeat(41))).toEqual(['persona.name: one line, 1 to 40 characters'])
+    // A Discord agent's name is held to one line, as before.
+    expect(parseConfig({ agentId: 'pi-lab', persona: { name: 'Pi (the helper)!' }, discord: { guildId: '100000000000000002', channelId: '100000000000000003', adminUserIds: ['100000000000000004'] }, budget: { monthlyUsd: 5 }, model: { baseUrl: 'https://model.example/v1', id: 'lab/model', usdPerMTokIn: 1, usdPerMTokOut: 2 } }).errors).toEqual([])
+  })
+
   it('[U:colibri-config] every setting is kept as written', () => {
     const block = {
       space: SPACE, did: AGENT, adminDids: [ADMIN], allowedDids: [MEMBER], allowedRoleKeys: ['moderator'], botRoster: [OTHER_BOT], mentionNames: ['pi', 'Pi the helper'],

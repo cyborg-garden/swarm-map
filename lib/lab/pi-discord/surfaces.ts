@@ -24,6 +24,7 @@ import { consentClientId } from '../../door/connectors/colibri-consent.ts'
 import { createColibriHttpTransport, type Resolver } from '../../door/connectors/colibri-http.ts'
 import { createColibriConnector, type ColibriOptions, type ColibriStatus, type ColibriTransport } from '../../door/connectors/colibri.ts'
 import { createDiscordConnector } from '../../door/connectors/discord.ts'
+import type { ReceiptLog } from '../../door/receipts.ts'
 import { createCursorStore, DPOP_FILE_ENV, GRANT_FILE_ENV, grantFileProblem, openGrantStore, readDpopKey, startStatusWriter, storedGrantProblem, surfaceStatusOf } from './colibri.ts'
 import { approvalSecondsOf, channelIdsOf, colibriAnswerersOf, policyFor, type ColibriLabConfig, type LabConfig } from './config.ts'
 import type { StartOptions } from './launch.ts'
@@ -58,6 +59,8 @@ export interface ColibriTestKnobs {
   connector?: Partial<ColibriOptions>
   /** How long the start waits for the member records to be read to their end. Default 30 seconds. */
   guardWaitMs?: number
+  /** How long a stop waits for a sign-in that is under way. Default 15 seconds. */
+  closeWaitMs?: number
   /** How often the status file may be written, and how often what is known is looked at. Defaults 30 seconds and one second. */
   statusEveryMs?: number
   statusLookMs?: number
@@ -139,6 +142,15 @@ export function roomGuard(s: Pick<ColibriStatus, 'listed' | 'unheard'>, o: { ask
 type SurfaceOptions = Pick<StartOptions, 'config' | 'secrets' | 'log' | 'discord' | 'onFatal'> & Partial<Pick<StartOptions, 'stateDir' | 'colibri' | 'env'>> & {
   /** Told of every secret the surface comes to hold after the start: the door's sanitizer. */
   hold?: (secret: string) => void
+  /** The run's receipts. The one line a start posts as the agent does not pass the door, so the surface writes its receipt. */
+  receipts?: ReceiptLog
+}
+
+/** What to do about a sign-in the connector would not use, said after its reason. */
+function signInAdvice(message: string): string {
+  if (/^colibri: the sign-in was refused/.test(message)) return `${message}. The stored grant is spent, ended or not this account's. Run consent --replace to get a new one`
+  if (/^colibri: the session /.test(message)) return `${message}. The grant is not one this agent can run on. Run consent --replace to end it and get a new one`
+  return message
 }
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms) })
@@ -168,28 +180,49 @@ function colibriSurface(o: SurfaceOptions & { config: ColibriLabConfig }): Start
   let grantStored = true
   let started = false
   let announced = false
+  let failedPosts = 0
+  /** Sign-ins that are under way. Each may bring a new grant, and the one it was sent with is spent by then. */
+  const signingIn = new Set<Promise<unknown>>()
+  let kept: string | undefined
+  const keep = (next: string): void => {
+    // The connector hands on the grant the transport already wrote. Once is enough.
+    if (next === kept) return
+    kept = next
+    // Known as a secret first, and only then written: nothing in between can put it in a line.
+    hold(next)
+    try { store.rotate(next); grantStored = true } catch (err) {
+      grantStored = false
+      log(`colibri: the grant the last sign-in brought could NOT be stored (${(err as Error).message}). This run goes on with it; once it stops, a new consent is needed`)
+    }
+  }
   let inner: ReturnType<typeof createColibriConnector>
   let grant: string
   try {
     grant = store.read()
-    const transport = knobs.transport ?? createColibriHttpTransport({
+    const made = knobs.transport ?? createColibriHttpTransport({
       did: colibri.did, clientId: consentClientId(colibri.space), plcUrl: colibri.plcUrl, env,
       loadDpopKey: () => { const key = readDpopKey(env, REPO); if (typeof key.d === 'string') hold(key.d); return key },
       allowLoopbackHttp: knobs.allowLoopbackHttp, resolve: knobs.resolve,
     })
+    // Every sign-in passes here. The grant it brings is written as soon as it is in hand, whoever still
+    // waits for the answer, so a stop in the middle of a sign-in does not lose it.
+    const transport: ColibriTransport = {
+      ...made,
+      credentialKey: () => made.credentialKey(), xrpc: (req) => made.xrpc(req), forget: () => made.forget(),
+      ...(made.revokeGrant ? { revokeGrant: (g, opts) => made.revokeGrant!(g, opts) } : {}),
+      refresh: (g, opts) => {
+        const asked = made.refresh(g, opts).then((got) => { if (got.ok) keep(got.refreshToken); return got })
+        const tracked = asked.catch(() => {}).finally(() => { signingIn.delete(tracked) })
+        signingIn.add(tracked)
+        return asked
+      },
+    }
     inner = createColibriConnector({
       transport, space: colibri.space, did: colibri.did, botRoster: colibri.botRoster, mentionNames: colibri.mentionNames,
       // Who the door lets answer a request, so that the connector says which of them it cannot hear.
       answerers: admins,
       cursor: createCursorStore(stateDir, log),
-      onGrantRotated: (next) => {
-        // Known as a secret first, and only then written: nothing in between can put it in a line.
-        hold(next)
-        try { store.rotate(next); grantStored = true } catch (err) {
-          grantStored = false
-          log(`colibri: the grant the last sign-in brought could NOT be stored (${(err as Error).message}). This run goes on with it; once it stops, a new consent is needed`)
-        }
-      },
+      onGrantRotated: keep,
       log,
       // Called for a stop that is for good, and also for things the connector only says out loud while it runs on.
       // While the start is still under way, the start itself fails with the reason, so nothing is told here.
@@ -207,6 +240,8 @@ function colibriSurface(o: SurfaceOptions & { config: ColibriLabConfig }): Start
     if (closed) return
     closed = true
     await inner.close().catch(() => {})
+    // A sign-in that was under way spent the stored grant. It is waited for, so that what it brings is in the file before the lock is let go of.
+    if (signingIn.size > 0) await Promise.race([Promise.all([...signingIn]), pause(knobs.closeWaitMs ?? 15_000)])
     writer?.stop()
     // The grant stays in its file for the next start. Only the lock is let go of.
     store.close()
@@ -216,10 +251,12 @@ function colibriSurface(o: SurfaceOptions & { config: ColibriLabConfig }): Start
     id: inner.id,
     async connect(creds) {
       try {
-        await inner.connect(creds)
+        if (closed) throw new Error('Colibri: stopped before the agent was started')
+        try { await inner.connect(creds) } catch (err) { throw new Error(signInAdvice((err as Error).message)) }
+        if (closed) throw new Error('Colibri: stopped before the agent was started')
         writer = startStatusWriter({
           stateDir, log, everyMs: knobs.statusEveryMs, lookMs: knobs.statusLookMs,
-          read: () => ({ ...surfaceStatusOf(inner.status()), ...(announced ? { announced: true as const } : {}), ...(grantStored ? {} : { grantStored: false as const }) }),
+          read: () => ({ ...surfaceStatusOf(inner.status()), ...(announced ? { announced: true as const } : {}), ...(failedPosts > 0 ? { failedPosts } : {}), ...(grantStored ? {} : { grantStored: false as const }) }),
         })
         // Nobody listens yet, so nothing the room says has reached the agent. The room and the member
         // records are read to their end first, and the start is refused where a yes could not be heard.
@@ -236,9 +273,16 @@ function colibriSurface(o: SurfaceOptions & { config: ColibriLabConfig }): Start
         let tried: Announced = 'off'
         if (!now.listed && colibri.announce) {
           try {
-            await inner.send({ id: colibri.space, kind: 'channel' }, { text: announceLine(o.config) })
+            const line = announceLine(o.config)
+            const sent = await inner.send({ id: colibri.space, kind: 'channel' }, { text: line })
             announced = true
             log('colibri: the room did not list the agent as a writer, so one line was posted as the agent')
+            // It did not pass the door, so the door wrote no receipt for it. This is the one.
+            o.receipts?.write({
+              ts: new Date().toISOString(), agentId: policy.agentId, policyHash: policy.hash,
+              event: { kind: 'outbound', surface: 'colibri', room: colibri.space, messageId: sent.id, bytes: Buffer.byteLength(line) },
+              verdict: 'deliver', rule: 'start.announce', why: 'The start posted its one fixed line as the agent, because the room did not list the agent as a writer.',
+            })
             let reads = 0
             while (reads < ANNOUNCE_READS && inner.status().state === 'live' && !inner.status().listed) {
               await pause(Math.min(500, waitMs))
@@ -256,15 +300,18 @@ function colibriSurface(o: SurfaceOptions & { config: ColibriLabConfig }): Start
         for (const line of warn) log(`colibri: WARNING: ${line}`)
         if (refuse) throw new Error(`Colibri: ${refuse}`)
         started = true
+        // What the room was judged on is what `status` shows from the first moment.
+        writer.flush()
       } catch (err) {
         await close()
         throw new Error(clean((err as Error).message))
       }
     },
     onEvent: (cb) => inner.onEvent(cb),
-    send: (room, msg) => inner.send(room, msg),
+    // A post or a reaction that fails is the door's to deal with. It is also said here, for whoever runs the agent.
+    send: (room, msg) => inner.send(room, msg).catch((err: Error) => { failedPosts++; log(`colibri: a post could not be made (${err.message.replace(/^colibri: /, '')})`); throw err }),
     facts: (q) => inner.facts(q),
-    react: (room, messageId, emoji, on) => inner.react!(room, messageId, emoji, on),
+    react: (room, messageId, emoji, on) => inner.react!(room, messageId, emoji, on).catch((err: Error) => { failedPosts++; log(`colibri: a reaction could not be ${on ? 'made' : 'taken back'} (${err.message.replace(/^colibri: /, '')})`); throw err }),
     close,
   }
   return { connector, creds: { colibri: { token: grant } }, live: ['colibri'], close }

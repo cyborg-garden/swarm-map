@@ -253,6 +253,8 @@ const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/
 
 // One line of ordinary text: no line break or other control character to start a new instruction with.
 const ONE_LINE = /^[^\u0000-\u001f\u007f]*$/
+/** A persona name that is posted in a Colibri room as it stands. */
+const COLIBRI_NAME = /^[\p{L}\p{N}][\p{L}\p{N} '-]*$/u
 
 const DEFAULTS: Record<string, unknown> = {
   allowedUserIds: [], allowedRoleIds: [], anyoneInChannel: false, mentionRequired: true,
@@ -357,6 +359,9 @@ export function parseConfig(raw: unknown, opts: { allowLoopbackModel?: boolean; 
 
   if (typeof root.agentId !== 'string' || !AGENT_ID.test(root.agentId)) errors.push('agentId: lower-case letters, digits and dashes, 2 to 31 characters')
   if (typeof p.name !== 'string' || p.name.trim() === '' || p.name.length > 40 || !ONE_LINE.test(p.name)) errors.push('persona.name: one line, 1 to 40 characters')
+  // On Colibri the name is posted in the room, in the one line of a first start (surfaces.ts). So it is plain there:
+  // no address, no markup, no mention, and no character that ends a line or cannot be seen.
+  else if (onColibri && !COLIBRI_NAME.test(p.name.trim())) errors.push("persona.name: for an agent on Colibri, letters, digits, spaces, - and ' only, starting with a letter or a digit. The name is posted in the room at a first start")
   if (typeof p.description !== 'string' || p.description.length > 600 || !ONE_LINE.test(p.description)) errors.push('persona.description: one line, up to 600 characters')
   const document = typeof p.document === 'string' ? normalisePersona(p.document) : p.document
   if (document !== undefined) { const problem = personaDocumentProblem(document); if (problem) errors.push(problem) }
