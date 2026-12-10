@@ -359,6 +359,8 @@ export class DoorAgentService implements DoorRuntimeAdapter {
       }
       if (record && rulesProblems(record).length === 0) await this.stopDoor(record)
       fs.rmSync(doorAgentPaths(this.dataDir, id).dir, { recursive: true, force: true })
+      // What is remembered of its last sign-in goes with it: an agent made again under this name has none.
+      this.consents.delete(id)
       this.storage.write(HARNESSES_FILE, this.storage.read<Row[]>(HARNESSES_FILE, []).filter((r) => r?.id !== id))
       this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'door:remove', target: record?.name ?? row.name ?? id })
       return { removed: true as const }

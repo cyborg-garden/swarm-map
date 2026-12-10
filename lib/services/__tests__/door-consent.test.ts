@@ -392,6 +392,17 @@ describe('saving rules, and removing, around a sign-in', () => {
     expect((await save(w, { did: 'did:plc:otherotherotherotherothe', space: FAKE_ROOM.replace('/garden', '/greenhouse') }, 3)).record.version).toBe(4)
   })
 
+  it('an agent that is removed and made again under the same name starts with no sign-in on record', async () => {
+    const w = world()
+    await filled(w)
+    await w.svc.consentStart('h_pi_one')
+    children[0].say({ event: 'failed', code: 'denied' })
+    children[0].end(1)
+    await expect.poll(() => w.svc.consentState('h_pi_one').state).toBe('failed')
+    await w.svc.remove('h_pi_one')
+    await filled(w)
+    expect(w.svc.consentState('h_pi_one')).toEqual({ state: 'none', signedIn: false })
+  })
 })
 
 describe('the address of the consent page', () => {
