@@ -309,8 +309,6 @@ function colibriSurface(o: SurfaceOptions & { config: ColibriLabConfig }): Start
         // What the room was judged on is what `status` shows from the first moment.
         writer.flush()
       } catch (err) {
-        // A close that came first found no status writer to stop.
-        writer?.stop()
         await close()
         throw new Error(clean((err as Error).message))
       }
