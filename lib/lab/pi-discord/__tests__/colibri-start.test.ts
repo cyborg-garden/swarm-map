@@ -23,7 +23,7 @@ import { assertFakeColibri } from '../../../door/testing/fake-colibri.ts'
 import { browse, FAKE_AGENT, FAKE_ROOM, startConsentServer, type ConsentServer } from '../../../door/testing/fake-consent-server.ts'
 import { consentCommand, cursorFile, DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, refusalOf, START_REFUSALS, START_WARNINGS, startStatusWriter, surfaceStatusFile, surfaceStatusLines, surfaceStatusOf, type SurfaceStatus } from '../colibri.ts'
 import { colibriAnswerersOf, parseConfig, policyFor, type ColibriLabConfig } from '../config.ts'
-import { onSignal, openDoor, prepareStateDir, REPO_ROOT, start, startSecrets, startStatusFor, STOPPED_EARLY } from '../launch.ts'
+import { joinThenRead, onSignal, openDoor, prepareStateDir, REPO_ROOT, start, startSecrets, startStatusFor, STOPPED_EARLY } from '../launch.ts'
 import { announceLine, roomGuard, startRefusal, surfaceFor, type StartSurface } from '../surfaces.ts'
 
 // A made-up key of the right shape. The fake asks for no key proof.
@@ -781,6 +781,52 @@ describe('the grant of a running Colibri agent', () => {
     // What the launcher does when the cell did not reach the door in time: it closes the surface.
     await s.close?.()
     expect([readSurfaceStatus(w.stateDir)?.waiting, existsSync(lockFile(w)), handed]).toEqual([undefined, false, []])
+  })
+
+  it('[U:colibri-start] the door is told the cell has joined only after every cell has, and is not told when one does not', async () => {
+    const order: string[] = []
+    const told = { agentJoined: () => { order.push('told') } }
+    await joinThenRead(told, [async () => { order.push('first') }, async () => { await new Promise((r) => setTimeout(r, 5)); order.push('second') }])
+    expect(order).toEqual(['first', 'second', 'told'])
+    order.length = 0
+    await expect(joinThenRead(told, [async () => { order.push('first') }, async () => { throw new Error('the cell did not reach the door in time') }])).rejects.toThrow('did not reach the door')
+    expect(order).toEqual(['first'])
+    // A surface that hands on from its connect has nothing to be told.
+    await joinThenRead({}, [async () => {}])
+    await joinThenRead(undefined, [async () => {}])
+
+    // With the surface of a Colibri start: what was said while the agent was down is handed on once the cells have joined, and not before.
+    const w = world()
+    agentHasPosted(w)
+    const s = w.surface()
+    const handed: unknown[] = []
+    await s.connector.connect(s.creds.colibri!)
+    s.connector.onEvent((event) => { handed.push(event) })
+    w.bench.fake.say(w.bench.alice, w.bench.room, { text: '@agent hello', mention: [w.bench.agent] })
+    try {
+      await joinThenRead(s, [async () => { await new Promise((r) => setTimeout(r, 150)); expect(handed).toEqual([]) }])
+      for (let i = 0; i < 100 && handed.length === 0; i++) await new Promise((r) => setTimeout(r, 20))
+      expect(handed).toHaveLength(1)
+      expect(readSurfaceStatus(w.stateDir)?.waiting).toBeUndefined()
+    } finally { await s.close?.() }
+  })
+
+  it('[U:colibri-start] told twice that the cell has joined, the door listens once: a message is handed on once', async () => {
+    const w = world()
+    agentHasPosted(w)
+    const s = w.surface()
+    const handed: unknown[] = []
+    await s.connector.connect(s.creds.colibri!)
+    s.connector.onEvent((event) => { handed.push(event) })
+    try {
+      s.agentJoined?.()
+      s.agentJoined?.()
+      w.bench.fake.say(w.bench.alice, w.bench.room, { text: '@agent hello', mention: [w.bench.agent] })
+      for (let i = 0; i < 100 && handed.length === 0; i++) await new Promise((r) => setTimeout(r, 20))
+      await new Promise((r) => setTimeout(r, 150))
+      expect(handed).toHaveLength(1)
+      expect(w.lines.filter((l) => l.includes('has joined the door, and the room is read from here on'))).toHaveLength(1)
+    } finally { await s.close?.() }
   })
 
   it('[U:colibri-start] a grant that cannot be written is said in plain words and shown by status, and the run goes on', async () => {

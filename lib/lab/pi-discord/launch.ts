@@ -150,6 +150,16 @@ export interface JoinDeps {
 }
 
 /**
+ * The cells join the door, each in turn, and only then is the surface told the agent is there: from
+ * then on what the room says is read for it. A cell that does not join throws, and the surface is
+ * not told. A surface that hands on from its connect has nothing to be told.
+ */
+export async function joinThenRead(surface: Pick<StartSurface, 'agentJoined'> | undefined, joins: ReadonlyArray<() => Promise<void>>): Promise<void> {
+  for (const join of joins) await join()
+  surface?.agentJoined?.()
+}
+
+/**
  * The cell joins the door. The cell was started before the door was listening, so that it could be
  * looked at first. The relay takes the cell's dial whether or not the door is there yet, and a cell
  * that said hello to nobody does not dial again. If it is not heard from `redialMs` after the door is
@@ -435,24 +445,23 @@ async function startChecked(o: StartOptions): Promise<Running> {
       } : {}),
       }),
     })
-    await joinCell({
-      ready: (ms) => withTimeout(door!.shimConnected().then(() => true), ms, '').catch(() => false),
-      stopStart: (what) => cellStopStart(project, what),
-      sealProblems: () => runningCellProblems(project, networksWritten(file), 'own', gate),
-      pause: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-      now: Date.now, log: o.log,
-    }, { redialMs: o.cellRedialMs ?? 3_000, readyMs: o.cellReadyMs ?? 60_000, force: o.redialCell === true })
-    if (second && secondFile) {
-      await joinCell({
+    // Only once they have joined is the room read for the agent: a message handed on before its cell had joined would find no harness, and be dropped.
+    await joinThenRead(surface, [
+      () => joinCell({
+        ready: (ms) => withTimeout(door!.shimConnected().then(() => true), ms, '').catch(() => false),
+        stopStart: (what) => cellStopStart(project, what),
+        sealProblems: () => runningCellProblems(project, networksWritten(file), 'own', gate),
+        pause: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        now: Date.now, log: o.log,
+      }, { redialMs: o.cellRedialMs ?? 3_000, readyMs: o.cellReadyMs ?? 60_000, force: o.redialCell === true }),
+      ...(second && secondFile ? [() => joinCell({
         ready: (ms) => withTimeout(door!.reducedConnected!().then(() => true), ms, '').catch(() => false),
         stopStart: (what) => cellStopStart(second.project, what),
         sealProblems: () => runningCellProblems(second.project, networksWritten(secondFile), 'reduced'),
         pause: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-        now: Date.now, log: (line) => o.log(`second cell: ${line}`),
-      }, { redialMs: o.cellRedialMs ?? 3_000, readyMs: o.cellReadyMs ?? 60_000 })
-    }
-    // Only now is the room read for the agent: a message handed on before its cell had joined would find no harness, and be dropped.
-    surface?.agentJoined?.()
+        now: Date.now, log: (line: string) => o.log(`second cell: ${line}`),
+      }, { redialMs: o.cellRedialMs ?? 3_000, readyMs: o.cellReadyMs ?? 60_000 })] : []),
+    ])
     // Put back once the cell has joined the door and is the cell that stays: a cell that is started again
     // comes back with an empty folder (it is in memory), and one that has not joined yet may be about to be.
     restoreScratch()
