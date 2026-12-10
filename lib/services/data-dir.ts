@@ -27,10 +27,15 @@ type Env = Record<string, string | undefined>
  * The data folder. Reads the environment at call time, so a caller that must
  * honour a `DATA_DIR` set after import (a test, a script) calls this; a caller
  * that wants the folder the running server opened uses `DATA_DIR`.
+ *
+ * Always absolute: a relative `DATA_DIR` is taken from the working directory,
+ * which is where the state files open, so the compose root and the stored
+ * `settings.dataDir` that follow it are absolute too (compose mounts and the
+ * shared VPN need absolute paths).
  */
 export function resolveDataDir(env: Env = process.env): string {
   return env.DATA_DIR
-    ? env.DATA_DIR.replace('~', os.homedir())
+    ? path.resolve(env.DATA_DIR.replace('~', os.homedir()))
     : path.join(os.homedir(), DEFAULT_DIR_NAME)
 }
 

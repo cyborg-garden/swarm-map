@@ -32,6 +32,17 @@ describe('resolveDataDir', () => {
     expect(resolveDataDir({ DATA_DIR: '~/elsewhere' })).toBe(path.join(HOME, 'elsewhere'))
   })
 
+  it('is absolute for a relative DATA_DIR: the folder the state files open from the working directory', () => {
+    for (const rel of ['./data', 'data', 'data/']) {
+      expect(resolveDataDir({ DATA_DIR: rel })).toBe(path.join(process.cwd(), 'data'))
+    }
+    // The compose root and the default for settings.dataDir follow it.
+    const env = { DATA_DIR: './data' }
+    expect(path.isAbsolute(resolveComposeBaseDir(undefined, env))).toBe(true)
+    expect(resolveComposeBaseDir({}, env)).toBe(path.join(process.cwd(), 'data', 'compose'))
+    expect(defaultDataDirSetting(env)).toBe(path.join(process.cwd(), 'data'))
+  })
+
   it('reads the process environment by default, and DATA_DIR is that answer', () => {
     expect(DATA_DIR).toBe(resolveDataDir(process.env))
   })

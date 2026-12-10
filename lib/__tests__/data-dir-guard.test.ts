@@ -20,19 +20,29 @@ const RESOLVER = 'lib/services/data-dir.ts'
 const FOLDER = /\.hermes-swarm-map/
 
 const CODE = /\.(ts|tsx|js|jsx|cjs|mjs|sh)$/
-const SCANNED = /^(app|lib|components|desktop|infra|scripts)\/|^instrumentation\.ts$/
-const TEST = /(^|\/)__tests__\/|\.test\.(ts|tsx|mjs|cjs|js)$/
+/** The source folders, plus every code file at the repo root (proxy.ts, instrumentation.ts, next.config.ts, ecosystem.config.js). */
+const SCANNED = /^(app|lib|components|desktop|infra|scripts)\/|^[^/]+$/
+/** Test files and the test runner's own root config (vitest.setup.ts explains the scratch folder by naming the real one). */
+const TEST = /(^|\/)__tests__\/|\.test\.(ts|tsx|mjs|cjs|js)$|^vitest\.[^/]+$/
 
 /**
  * Standalone scripts that run outside the server and cannot import the
  * resolver. Each takes the folder from its own flag or variable and names the
- * default only as that flag's fallback.
+ * default in exactly one line of code, as that flag's fallback. Comment lines
+ * (usage text) are free to mention it.
  */
 const STANDALONE = new Set([
   'scripts/backfill-extra-mounts.mjs',
   'scripts/install-server.sh',
   'scripts/token-broker/rollout.mjs',
 ])
+const COMMENT_LINE = /^\s*(\*|\/\*|\/\/|#)/
+
+function codeHitsIn(file: string, text: string): string[] {
+  return text
+    .split('\n')
+    .flatMap((line, i) => (FOLDER.test(line) && !COMMENT_LINE.test(line) ? [`${file}:${i + 1}: ${line.trim().slice(0, 120)}`] : []))
+}
 
 function repoFiles(): string[] {
   // Throws if this is not a git checkout: a guard that cannot list the files
@@ -64,7 +74,7 @@ describe('the default data folder name lives in one file', () => {
   it('the guard sees the code it is meant to scan', () => {
     const code = files.filter(scanned)
     expect(code.length).toBeGreaterThan(200)
-    for (const known of [RESOLVER, 'lib/services/harness.ts', 'app/(dashboard)/layout.tsx', 'desktop/main.cjs', 'instrumentation.ts', ...STANDALONE]) {
+    for (const known of [RESOLVER, 'lib/services/harness.ts', 'app/(dashboard)/layout.tsx', 'desktop/main.cjs', 'instrumentation.ts', 'proxy.ts', 'next.config.ts', 'ecosystem.config.js', ...STANDALONE]) {
       expect(code, known).toContain(known)
     }
   })
@@ -85,5 +95,14 @@ describe('the default data folder name lives in one file', () => {
       .filter((f) => f !== RESOLVER && !STANDALONE.has(f))
       .flatMap((f) => hitsIn(f, fs.readFileSync(path.join(ROOT, f), 'utf-8')))
     expect(found, 'route these through lib/services/data-dir.ts').toEqual([])
+  })
+
+  it('a standalone script spells it in one line of code: the fallback for its own flag', () => {
+    expect(codeHitsIn('x.mjs', " *   --hsm-home <dir>   default $HSM_HOME or ~/.hermes-swarm-map")).toHaveLength(0)
+    expect(codeHitsIn('x.sh', '  # reads ~/.hermes-swarm-map')).toHaveLength(0)
+    expect(codeHitsIn('x.mjs', "const d = path.join(os.homedir(), '.hermes-swarm-map') // default")).toHaveLength(1)
+    for (const f of STANDALONE) {
+      expect(codeHitsIn(f, fs.readFileSync(path.join(ROOT, f), 'utf-8')), f).toHaveLength(1)
+    }
   })
 })
