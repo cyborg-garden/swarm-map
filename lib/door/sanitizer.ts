@@ -13,6 +13,15 @@ export interface Sanitizer {
     { text: string; findings: { pattern: string; count: number }[] }
 }
 
+/** A sanitizer that can be told of a secret it did not start with. */
+export interface HoldingSanitizer extends Sanitizer {
+  /**
+   * Redact this exact string from now on, like one of `extraSecrets`. For a secret that changes
+   * while the door runs: a grant that is replaced at each sign-in.
+   */
+  hold(secret: string): void
+}
+
 // Pattern sources are split so this file never holds a string the repo's own
 // secret scanner would stop on. Order matters: narrower shapes first.
 const PATTERNS: { id: string; re: RegExp }[] = [
@@ -29,9 +38,10 @@ const PATTERNS: { id: string; re: RegExp }[] = [
  * `extraSecrets` are exact strings the sidecar itself holds (the real model
  * key, a chat token). They are redacted wherever they appear, whatever their shape.
  */
-export function createSanitizer(opts: { extraSecrets?: string[] } = {}): Sanitizer {
+export function createSanitizer(opts: { extraSecrets?: string[] } = {}): HoldingSanitizer {
   const held = (opts.extraSecrets ?? []).filter((s) => s.length >= 8)
   return {
+    hold(secret) { if (secret.length >= 8 && !held.includes(secret)) held.push(secret) },
     run(_direction, text) {
       const counts = new Map<string, number>()
       const hit = (id: string): void => { counts.set(id, (counts.get(id) ?? 0) + 1) }

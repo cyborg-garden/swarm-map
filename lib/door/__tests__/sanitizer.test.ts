@@ -38,6 +38,16 @@ describe('sanitizer patterns', () => {
     expect(out.findings).toEqual([{ pattern: 'held-secret', count: 2 }])
   })
 
+  it('[U:sanitizer] a secret it is told of later is redacted from then on, and one too short to be a secret is not held', () => {
+    const sanitizer = createSanitizer({ extraSecrets: ['first-held-value'] })
+    const text = 'first-held-value then later-held-value'
+    expect(sanitizer.run('outbound', text, ctx).text).toBe('[redacted:held-secret] then later-held-value')
+    sanitizer.hold('later-held-value')
+    sanitizer.hold('later-held-value')
+    sanitizer.hold('short')
+    expect(sanitizer.run('outbound', `${text}, in short`, ctx)).toEqual({ text: '[redacted:held-secret] then [redacted:held-secret], in short', findings: [{ pattern: 'held-secret', count: 2 }] })
+  })
+
   it('[U:sanitizer] positive control: ordinary text is left alone', () => {
     const text = 'the task-force met at skiing lodge 42; see ghp for notes'
     expect(createSanitizer().run('outbound', text, ctx)).toEqual({ text, findings: [] })
