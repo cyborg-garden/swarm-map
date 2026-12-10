@@ -116,7 +116,7 @@ type SurfaceOptions = Pick<StartOptions, 'config' | 'secrets' | 'log' | 'discord
   hold?: (secret: string) => void
 }
 
-const pause = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms).unref?.() })
+const pause = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms) })
 
 /** The Colibri connector for a start, with its grant, its stores and its guards. Not yet connected. */
 function colibriSurface(o: SurfaceOptions & { config: ColibriLabConfig }): StartSurface {
