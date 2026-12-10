@@ -8,7 +8,7 @@
 // the relay. Nothing here puts a secret in a container, a log or an error.
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
 import { sinkProblems, startHostListener } from '../../../conformance/docker/runner.ts'
@@ -45,6 +45,19 @@ export interface Check { id: string; title: string; pass: boolean; detail: strin
 const inside = (child: string, parent: string): boolean => {
   const rel = path.relative(parent, child)
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+}
+
+/**
+ * Whether a folder that is already there would pass as a state folder, by the checks
+ * `prepareStateDir` makes and one more: it is a folder itself, not a link to one. Nothing is made
+ * or changed. A folder that is not there yet does not pass.
+ */
+export function stateDirFits(dir: string): boolean {
+  if (!path.isAbsolute(dir)) return false
+  try {
+    if (!lstatSync(dir).isDirectory()) return false
+    return !inside(realpathSync(dir), realpathSync(REPO_ROOT))
+  } catch { return false }
 }
 
 /** The folder that keeps receipts, the spend ledger and the record of what is running. Never in the repo. */
@@ -202,15 +215,19 @@ export function startSecrets(o: Pick<StartOptions, 'config' | 'secrets'>): strin
 /**
  * The status file of a Colibri start, kept this start's own. `begin` forgets what the start before
  * left, before anything that can refuse; `refused` writes why this start ended, with its word, or
- * `failed` where it has none. Neither makes a state folder, neither touches the file of a door
- * that is running beside this start, and for a start on Discord both do nothing.
+ * `failed` where it has none. Neither makes a state folder, neither touches a folder that would be
+ * refused as one (`stateDirFits`) or the file of a door that is running beside this start, and for
+ * a start on Discord both do nothing.
  */
 export function startStatusFor(config: LabConfig, stateDir: string): { begin(): void; refused(err: unknown): void } {
-  const running = readRun(stateDir)
-  if (!('colibri' in config) || (running !== undefined && typeof running.pid === 'number' && alive(running.pid))) return { begin() {}, refused() {} }
+  if (!('colibri' in config)) return { begin() {}, refused() {} }
+  // Whether a door runs there is asked once, now: later, the record of what runs is this start's own.
+  const running = stateDirFits(stateDir) ? readRun(stateDir) : undefined
+  if (running !== undefined && typeof running.pid === 'number' && alive(running.pid)) return { begin() {}, refused() {} }
+  // Whether the folder passes is asked each time: a start makes it between the two.
   return {
-    begin: () => clearSurfaceStatus(stateDir),
-    refused: (err) => noteStartRefused(stateDir, refusalOf(err) ?? 'failed'),
+    begin: () => { if (stateDirFits(stateDir)) clearSurfaceStatus(stateDir) },
+    refused: (err) => { if (stateDirFits(stateDir)) noteStartRefused(stateDir, refusalOf(err) ?? 'failed') },
   }
 }
 

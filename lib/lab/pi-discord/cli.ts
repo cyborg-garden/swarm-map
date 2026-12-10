@@ -132,7 +132,8 @@ async function run(): Promise<void> {
   // What this machine holds for the surface, looked at before a folder is made: for Colibri, the grant and its key.
   // A refusal of a Colibri start ends with its word, `code=<word>`, for a program that reads the line.
   // The status file is this start's from here on: what the start before left is forgotten, and a refusal that
-  // comes before the state folder is made is written to one that is already there. None is made for it.
+  // comes before the state folder is made is written to one that is already there. None is made for it, and
+  // a folder that would be refused as a state folder (inside the repo, a link) has nothing in it touched.
   const status = startStatusFor(config, stateDirPath(config))
   status.begin()
   const unfit = startRefusal(config)

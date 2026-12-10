@@ -84,9 +84,12 @@ export function startProblem(config: LabConfig, env: Env = process.env): string 
   return startRefusal(config, env)?.message
 }
 
-/** Whether nothing is at the path a variable names: no file, no link, no folder. */
+/**
+ * Whether nothing is at the path a variable names: no file, no link, no folder. Only an absolute
+ * path is looked at: a relative one is unfit as it stands, wherever it would lead from here.
+ */
 function notThere(file: string | undefined): boolean {
-  if (!file) return false
+  if (!file || !path.isAbsolute(file)) return false
   try { lstatSync(file); return false } catch (err) { return (err as NodeJS.ErrnoException).code === 'ENOENT' }
 }
 

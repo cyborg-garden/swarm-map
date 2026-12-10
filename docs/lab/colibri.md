@@ -332,9 +332,14 @@ never the sentence.
   refusal, each `WARNING` line, and the `FAIL` line of a dry run that finds the stored grant
   unfit. It is also in `surface-status.json`: `refused` holds the one word of a refusal, `warned`
   the words of the warnings. A start forgets the file the start before left before anything that
-  can refuse, and a refused start writes its own, so the words are this start's. Two cases write
-  nothing: a start refused before its state folder exists makes no folder for it, and a start
-  beside a door that is running leaves that door's file as it is.
+  can refuse, and a refused start writes its own, so the words are this start's. The file
+  is left untouched, neither removed nor written, in these cases:
+  - the config does not parse, so no surface is known;
+  - the state folder fails the checks a state folder must pass (a relative path, inside the
+    repo), or is a link to a folder;
+  - the state folder does not exist yet: a start refused before it is made makes none for the
+    file;
+  - a door is already running in that state folder: the file is that door's.
 - **Refusals** (`START_REFUSALS` in `lib/lab/pi-discord/colibri.ts`):
 
 | Word | What it says |

@@ -7,7 +7,7 @@
 // that the grant is this run's fake one (colibriBench does that). The grant
 // and its key are in files in a folder made for each test and removed after.
 import { randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -23,8 +23,8 @@ import { assertFakeColibri } from '../../../door/testing/fake-colibri.ts'
 import { browse, FAKE_AGENT, FAKE_ROOM, startConsentServer, type ConsentServer } from '../../../door/testing/fake-consent-server.ts'
 import { consentCommand, DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, refusalOf, START_REFUSALS, START_WARNINGS, startStatusWriter, surfaceStatusFile, surfaceStatusLines, surfaceStatusOf, type SurfaceStatus } from '../colibri.ts'
 import { colibriAnswerersOf, parseConfig, policyFor, type ColibriLabConfig } from '../config.ts'
-import { onSignal, openDoor, start, startSecrets, startStatusFor, STOPPED_EARLY } from '../launch.ts'
-import { announceLine, roomGuard, surfaceFor, type StartSurface } from '../surfaces.ts'
+import { onSignal, openDoor, prepareStateDir, REPO_ROOT, start, startSecrets, startStatusFor, STOPPED_EARLY } from '../launch.ts'
+import { announceLine, roomGuard, startRefusal, surfaceFor, type StartSurface } from '../surfaces.ts'
 
 // A made-up key of the right shape. The fake asks for no key proof.
 const FAKE_JWK = { kty: 'EC', crv: 'P-256', x: 'x'.repeat(43), y: 'y'.repeat(43), d: 'd'.repeat(43) }
@@ -892,6 +892,43 @@ describe('the status file across starts: it is this start\'s, never an older one
     none.begin()
     none.refused(new Error('no'))
     expect(existsSync(nowhere)).toBe(false)
+  })
+
+  it('[U:colibri-start] a file that is named by a relative path, or is there and unfit, is refused as secret-files; only one that is not there is no-grant', () => {
+    const w = world()
+    // A relative name finds nothing, or finds the file from where the tests run: neither is looked at.
+    for (const name of [GRANT_FILE_ENV, DPOP_FILE_ENV]) {
+      for (const relative of ['not-here', path.relative(process.cwd(), w.env[name])]) expect([name, relative, startRefusal(w.config, { ...w.env, [name]: relative })?.code]).toEqual([name, relative, 'secret-files'])
+    }
+    for (const name of [GRANT_FILE_ENV, DPOP_FILE_ENV]) {
+      chmodSync(w.env[name], 0o644)
+      expect([name, startRefusal(w.config, w.env)?.code]).toEqual([name, 'secret-files'])
+      chmodSync(w.env[name], 0o600)
+    }
+    expect(startRefusal(w.config, w.env)).toBeUndefined()
+    rmSync(w.env[DPOP_FILE_ENV])
+    expect(startRefusal(w.config, w.env)?.code).toBe('no-grant')
+  })
+
+  it('[U:colibri-start] a state folder that would be refused has no file in it removed or written: one inside the repo, one that is a link, one named by a relative path', () => {
+    const w = world()
+    const inRepo = mkdtempSync(path.join(REPO_ROOT, 'node_modules', '.smlab-test-state-'))
+    dirs.push(inRepo)
+    const link = path.join(w.dir, 'state-link')
+    symlinkSync(w.stateDir, link)
+    leaveOld(w)
+    writeFileSync(surfaceStatusFile(inRepo), JSON.stringify(OLD))
+    for (const dir of [inRepo, link, path.relative(process.cwd(), w.stateDir)]) {
+      const status = startStatusFor(w.config, dir)
+      status.begin()
+      expect([dir, JSON.parse(readFileSync(surfaceStatusFile(dir), 'utf8'))]).toEqual([dir, OLD])
+      rmSync(surfaceStatusFile(dir))
+      status.refused(new Error('no'))
+      expect([dir, existsSync(surfaceStatusFile(dir))]).toEqual([dir, false])
+      writeFileSync(surfaceStatusFile(dir), JSON.stringify(OLD))
+    }
+    // And the command line refuses the one inside the repo, as before.
+    expect(() => prepareStateDir(inRepo)).toThrow('inside the repo')
   })
 
   it('[U:colibri-start] a start on Discord writes no such file', () => {
