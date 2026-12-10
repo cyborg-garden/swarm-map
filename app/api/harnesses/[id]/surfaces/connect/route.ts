@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
 import fs from 'fs'
 import path from 'path'
-import os from 'os'
 import { buildConnectEnvVars, mergeEnvVars, ensurePolicyDefaults, getSignalDaemonUrl } from '@/lib/env-helpers'
 import { setPlatformEnabled } from '@/lib/config-yaml-helpers'
 import { services } from '@/lib/services'
@@ -14,12 +13,7 @@ import { DISCORD_DM_USERS_VAR, discordDmRefusedWarning, validIdentities } from '
 import { requireHarness } from '@/lib/harness-ref'
 import { signalComposeUpCommand } from '@/lib/signal-compose'
 import { actorName } from '@/lib/auth/identity'
-
-function agentDataDir(harnessId: string): string {
-  const name = harnessId.replace(/^h_/, '').replace(/_/g, '-')
-  if (name === 'personal') return path.join(os.homedir(), '.hermes')
-  return path.join(os.homedir(), `.hermes-${name}`)
-}
+import { agentDataDirForId, nameFromId } from '@/lib/agent-identity'
 
 export async function POST(
   request: Request,
@@ -58,7 +52,7 @@ export async function POST(
     // via the wizard, but reused numbers keep their old/generic profile).
     // Best-effort: never fail the bond if the profile update doesn't land.
     if (config.phone) {
-      const givenName = id.replace(/^h_/, '').replace(/_/g, '-')
+      const givenName = nameFromId(id)
       try {
         await fetch(`${signalUrl}/api/v1/rpc`, {
           method: 'POST',
@@ -107,7 +101,7 @@ export async function POST(
     }
   }
 
-  const dataDir = agentDataDir(id)
+  const dataDir = agentDataDirForId(id)
   const envPath = path.join(dataDir, '.env')
 
   if (!fs.existsSync(envPath)) {

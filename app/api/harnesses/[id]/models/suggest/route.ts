@@ -4,6 +4,7 @@ import { MODEL_CATALOG, ENV_TO_PROVIDER } from '@/lib/model-catalog'
 import { guessDataDir } from '@/lib/services/harness'
 import path from 'path'
 import { requireHarness } from '@/lib/harness-ref'
+import { dataDirKeyForRow } from '@/lib/agent-identity'
 
 function detectProviders(envPath: string): string[] {
   try {
@@ -33,12 +34,7 @@ export async function GET(
   const { harness, refusal } = requireHarness(id)
   if (refusal) return refusal
 
-  const containerName = harness.serviceName
-    ? harness.name === 'personal'
-      ? 'hermes-personal'
-      : `hermes-${harness.name}`
-    : harness.name
-  const dataDir = guessDataDir(harness.serviceName ?? harness.name, containerName)
+  const dataDir = guessDataDir(...dataDirKeyForRow(harness))
   const envPath = path.join(dataDir, '.env')
 
   if (!fs.existsSync(envPath)) {

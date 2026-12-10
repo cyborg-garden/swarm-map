@@ -3,6 +3,7 @@ import path from 'path'
 import { services } from '@/lib/services'
 import { guessDataDir, tailLogFile } from '@/lib/services/harness'
 import { doorAgentId, doorErrorResponse, requireHarness } from '@/lib/harness-ref'
+import { dataDirKeyForRow } from '@/lib/agent-identity'
 
 // Map the `?source=` query param to the file written inside the agent
 // container under /opt/data/logs (host bind-mount <dataDir>/logs). The
@@ -67,12 +68,7 @@ export async function GET(
   // File-backed sources. The filename is whitelisted via the LOG_FILES enum,
   // and the directory is resolved strictly from the harness→dataDir mapping —
   // user input never forms any path segment, so there is no traversal surface.
-  const containerName = serviceName
-    ? harness.name === 'personal'
-      ? 'hermes-personal'
-      : `hermes-${harness.name}`
-    : harness.name
-  const dataDir = guessDataDir(serviceName ?? harness.name, containerName)
+  const dataDir = guessDataDir(...dataDirKeyForRow(harness))
   const logPath = path.join(dataDir, 'logs', LOG_FILES[source])
 
   const logs = tailLogFile(logPath, lines)
