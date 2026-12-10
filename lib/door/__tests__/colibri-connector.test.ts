@@ -689,6 +689,51 @@ describe('Colibri connector: members it cannot hear', () => {
     expect(b.connector.status().unheard).toMatchObject({ count: 10 })
   })
 
+  it('[roles] member records pushed out again while the whole read waits its turn do not put it off, and are not said again', async () => {
+    const b = await start({ pageSize: 4, maxPagesPerWriter: 1, maxHeldOps: 50, maxHeldBytesTotal: 2500 })
+    await b.connector.pollNow()
+    const long = Array.from({ length: 20 }, (_, i) => `a-role-with-a-long-name-${i}`)
+    for (let i = 0; i < 5; i++) hosted(b, `n${i}`, long)
+    for (let i = 0; i < 12; i++) b.fake.say(b.alice, b.room, `${i}`)
+    await settleMembers(b, 3)
+    expect(withheldLines(b)).toHaveLength(1)
+    expect(wholeReads(b)).toBe(1)
+    // The member records were left out, and not for a log that no longer added up: the log names the one cause.
+    expect(b.logs.filter((l) => /no longer added up/.test(l))).toEqual([])
+    // Left out a second time: the whole read is now due ten minutes after the first.
+    for (let i = 5; i < 10; i++) hosted(b, `n${i}`, long)
+    for (let i = 0; i < 12; i++) b.fake.say(b.alice, b.room, `${i}`)
+    for (let i = 0; i < 4; i++) await b.connector.pollNow()
+    expect(withheldLines(b)).toHaveLength(2)
+    // While it waits, another writer's records push out what is still held of the member records.
+    for (let round = 0; round < 3; round++) {
+      for (let i = 0; i < 12; i++) b.fake.say(b.alice, b.room, `more ${round} ${i}`)
+      for (let i = 0; i < 4; i++) await b.connector.pollNow()
+    }
+    expect(withheldLines(b)).toHaveLength(2)
+    b.fake.advance(600_000)
+    await settleMembers(b, 2)
+    expect(wholeReads(b)).toBe(2)
+    expect(await b.connector.facts(asked(b.root))).toEqual({ rolesOf: { [b.root]: [STAFF_ROLE] } })
+  })
+
+  it('[roles] a message handed on while member records are left out carries no roles', async () => {
+    const b = await start(small)
+    await b.connector.pollNow()
+    let n = 0
+    const burst = (): void => { for (let i = 0; i < 12; i++) hosted(b, `c${n++}`) }
+    burst()
+    await settleMembers(b, 4)
+    // Left out again: the whole read waits ten minutes, and roles are withheld meanwhile.
+    burst()
+    for (let i = 0; i < 4; i++) await b.connector.pollNow()
+    expect(b.connector.status().unheard?.partial).toBe(true)
+    b.fake.say(b.root, b.room, 'said by staff meanwhile')
+    for (let i = 0; i < 3 && inbound(b).length === 0; i++) await b.connector.pollNow()
+    expect(b.connector.status().unheard?.partial).toBe(true)
+    expect(inbound(b).map((e) => [e.text, e.sender.roles])).toEqual([['said by staff meanwhile', []]])
+  })
+
   it('[roles] an ordinary room is never read whole, and its roles are given at once', async () => {
     const b = await start()
     b.fake.say(b.root, b.room, 'one')

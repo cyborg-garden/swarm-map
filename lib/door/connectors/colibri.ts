@@ -1145,7 +1145,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
     try {
       const got = await readWhole(my, which, target, repo, budget, atLeast)
       if (!got) failed('its server did not hand over its records')
-      else if (got.done) log('colibri: one repo whose log no longer added up was read whole again, and it adds up')
+      else if (got.done && !(key === MEMBERS_KEY && membersCut)) log('colibri: one repo whose log no longer added up was read whole again, and it adds up')
       return got
     } catch (err) {
       if (err instanceof Stopped || err instanceof Refused) throw err
