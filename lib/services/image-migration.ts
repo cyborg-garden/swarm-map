@@ -24,8 +24,8 @@
 
 import fs from 'fs'
 import path from 'path'
-import os from 'os'
 import { services } from '@/lib/services'
+import { resolveComposeRoot } from './data-dir'
 import { readComposeImage, setComposeImage } from './harness-compose'
 
 /**
@@ -101,10 +101,10 @@ export function migrateLegacyImageRefs(): ImageMigrationResult {
     composeFailed: [],
   }
 
-  let dataDir = path.join(os.homedir(), '.hermes-swarm-map')
+  let dataDir = resolveComposeRoot()
   try {
     const settings = services.config.getSettings()
-    if (settings?.dataDir) dataDir = settings.dataDir.replace(/^~/, os.homedir())
+    dataDir = resolveComposeRoot(settings)
 
     const current = settings?.defaultImage
     if (current) {

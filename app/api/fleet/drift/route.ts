@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server'
-import path from 'path'
-import os from 'os'
 import { services } from '@/lib/services'
 import { fleetDrift } from '@/lib/services/drift'
+import { resolveComposeBaseDir } from '@/lib/services/data-dir'
 
 // GET /api/fleet/drift — per-agent "is this running old code?" (read-only).
 //
@@ -12,8 +11,7 @@ import { fleetDrift } from '@/lib/services/drift'
 export async function GET() {
   try {
     const settings = services.config.getSettings()
-    const dataDir = (settings?.dataDir ?? '~/.hermes-swarm-map').replace(/^~/, os.homedir())
-    const composeBaseDir = path.join(dataDir, 'compose')
+    const composeBaseDir = resolveComposeBaseDir(settings)
 
     const result = await fleetDrift({
       harnesses: services.harness.list(),

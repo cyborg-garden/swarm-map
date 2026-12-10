@@ -3,14 +3,14 @@ import { Topbar } from '@/components/shell/topbar'
 import { redirect } from 'next/navigation'
 import fs from 'fs'
 import path from 'path'
-import os from 'os'
+import { DATA_DIR } from '@/lib/services/data-dir'
 
 // Force dynamic rendering — onboarding state changes at runtime
 export const dynamic = 'force-dynamic'
 
 function isOnboarded(): boolean {
   try {
-    const settingsPath = path.join(os.homedir(), '.hermes-swarm-map', 'settings.json')
+    const settingsPath = path.join(DATA_DIR, 'settings.json')
     const raw = fs.readFileSync(settingsPath, 'utf-8')
     const settings = JSON.parse(raw)
     return settings?.onboarded === true

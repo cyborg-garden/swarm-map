@@ -21,6 +21,7 @@ import {
 } from '@/lib/services/discord-thread-gate'
 import { adapterForRuntime } from '@/lib/services/harness'
 import { resolveUseStateVolume } from '@/lib/services/state-volume'
+import { resolveComposeRoot } from '@/lib/services/data-dir'
 import { isDeployBornCompose, validateExtraMounts, validateExtraEnv, validateExtraAptPackages } from '@/lib/services/harness-compose'
 import { actorName } from '@/lib/auth/identity'
 import {
@@ -214,10 +215,7 @@ function sharedVpnGroupFor(id: string): string | null {
 
 /** The swarm-map data dir (holds compose/ and the shared VPN's vpn/). */
 function swarmMapDataDir(): string {
-  const configured = services.config.getSettings().dataDir
-  return configured
-    ? configured.replace(/^~(?=$|\/)/, os.homedir())
-    : path.join(os.homedir(), '.hermes-swarm-map')
+  return resolveComposeRoot(services.config.getSettings())
 }
 
 function settingsVersion(envPath: string, id: string): string {

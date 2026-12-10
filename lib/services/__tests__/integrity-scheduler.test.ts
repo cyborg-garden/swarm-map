@@ -8,7 +8,10 @@ import path from 'path'
 
 const h = vi.hoisted(() => ({ dataDir: '' }))
 vi.mock('@/lib/services', () => ({
-  services: { harness: { list: () => [{ id: 'h_newbie', name: 'newbie', runtime: 'hermes' }] } },
+  services: {
+    harness: { list: () => [{ id: 'h_newbie', name: 'newbie', runtime: 'hermes' }] },
+    config: { getSettings: () => ({}) },
+  },
 }))
 vi.mock('../integrity', () => ({
   runFleetIntegritySweep: vi.fn(async () => undefined),

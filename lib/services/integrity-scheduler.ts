@@ -9,6 +9,7 @@
 import { services } from '@/lib/services'
 import { runFleetIntegritySweep, sweepTargetFor, type SweepTarget } from './integrity'
 import { checkGithubCredentials } from './github-credential-check'
+import { resolveComposeBaseDir } from './data-dir'
 
 const DEFAULT_INTERVAL_MS = 6 * 60 * 60 * 1000 // 6h
 const INITIAL_DELAY_MS = 30 * 1000 // let the server finish booting first
@@ -23,7 +24,7 @@ export function sweepTargets(): SweepTarget[] {
 export async function runScheduledSweep(): Promise<void> {
   try {
     const targets = sweepTargets()
-    const github = checkGithubCredentials({ agents: targets.map((t) => ({ name: t.name, dataDir: t.dataDir, composeFile: t.composeFile })) })
+    const github = checkGithubCredentials({ agents: targets.map((t) => ({ name: t.name, dataDir: t.dataDir, composeFile: t.composeFile })), composeBaseDir: resolveComposeBaseDir(services.config.getSettings()) })
     if (github.status !== 'ok') console.error(`[github-credentials] ${github.message}`)
     await runFleetIntegritySweep(targets)
   } catch (err) {
