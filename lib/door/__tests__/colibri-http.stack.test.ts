@@ -225,7 +225,12 @@ describe.skipIf(!netPath)('Colibri connector on a real local stack', () => {
     const all = new URLSearchParams(bare.scope.split(' ')[1].split('?')[1]).getAll('collection')
     const c = connectorFor(transportFor(bare))
     if (all.some((x) => x !== MESSAGE && x !== REACTION)) await expect(c.connect({ token: bare.refreshToken })).rejects.toThrow('colibri: the session may write more than messages and reactions in its room')
-    else { await c.connect({ token: bare.refreshToken }); await c.revoke() }
+    // Where the type declares only those two, the grant still names no action, which is every action: changing a record among them.
+    else await expect(c.connect({ token: bare.refreshToken })).rejects.toThrow('colibri: the session does not name the actions it may take in its room, which gives it all of them')
+    // The same room with update named beside the three the connector uses is refused too.
+    const updating = await headlessGrant(net.garden.url, agent, roomScope.replace('&action=delete ', '&action=delete&action=update '))
+    observed.updateScope = updating.scope
+    await expect(connectorFor(transportFor(updating)).connect({ token: updating.refreshToken })).rejects.toThrow(/^colibri: the session (may change records in its room, and the agent only makes and removes its own|does not name the actions it may take in its room, which gives it all of them)$/)
     expect(logs.filter((l) => l === 'colibri: a session that was refused had its grant ended at the account server').length).toBeGreaterThanOrEqual(2)
   })
 
