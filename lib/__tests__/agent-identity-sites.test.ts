@@ -5,6 +5,8 @@
  * fails here by name.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import fs from 'fs'
+import path from 'path'
 import { guessDataDir, agentDataDirForName, hermesAdapter, readAgentActivity } from '@/lib/services/harness'
 import { harnessIdForName } from '@/lib/services/drift'
 import { agentDataDir as surfaceAdminsDataDir } from '@/lib/services/surface-admins'
@@ -93,5 +95,62 @@ describe('identity sites on names that do not survive the trip', () => {
       expect(harnessIdForName(name)).toBe(id)
       expect(harnessIdForAgent(name)).toBe(id)
     }
+  })
+})
+
+describe('identity is derived in one module', () => {
+  // An inline copy of a conversion: building an id, rebuilding a name, or
+  // joining an agent folder by hand.
+  const INLINE = [
+    /['"`]h_['"`]\s*\+/,
+    /`h_\$\{/,
+    /replace\(\/\^h_\//,
+    /startsWith\(['"`]h_['"`]\)/,
+    /replace\(\/\^hermes-\//,
+    /['"`]\.hermes-['"`]\s*\+/,
+    /`\.hermes-\$\{/,
+    /homedir\(\),\s*['"`]\.hermes['"`]\)/,
+  ]
+  // Files that may hold one, and why.
+  const ALLOWED = new Set([
+    'lib/agent-identity.ts', // the module
+    'lib/door-agent-name.ts', // loaded by a page, so it imports nothing
+  ])
+  const root = path.resolve(__dirname, '../..')
+
+  function sources(dir: string): string[] {
+    return fs.readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((entry) => {
+      const rel = `${dir}/${entry.name}`
+      if (entry.isDirectory()) return entry.name === '__tests__' || entry.name === 'node_modules' ? [] : sources(rel)
+      return /\.ts$/.test(entry.name) && !/\.test\.ts$/.test(entry.name) ? [rel] : []
+    })
+  }
+
+  it('no server file under app/ or lib/ carries an inline copy', () => {
+    const hits: string[] = []
+    for (const file of [...sources('app'), ...sources('lib'), 'instrumentation.ts']) {
+      if (ALLOWED.has(file)) continue
+      fs.readFileSync(path.join(root, file), 'utf8').split('\n').forEach((line, i) => {
+        if (/^\s*(\/\/|\*|\/\*)/.test(line)) return
+        if (INLINE.some((re) => re.test(line))) hits.push(`${file}:${i + 1}: ${line.trim()}`)
+      })
+    }
+    expect(hits).toEqual([])
+  })
+
+  it('the guard sees each inline form', () => {
+    for (const line of [
+      "const id = 'h_' + name.replace(/-/g, '_')",
+      'const id = `h_${name}`',
+      "const name = id.replace(/^h_/, '').replace(/_/g, '-')",
+      "if (ref.startsWith('h_')) return ref",
+      "const name = container.replace(/^hermes-/, '')",
+      "path.join(home, '.hermes-' + name)",
+      'path.join(os.homedir(), `.hermes-${name}`)',
+      "path.join(os.homedir(), '.hermes')",
+    ]) {
+      expect(INLINE.some((re) => re.test(line)), line).toBe(true)
+    }
+    expect(INLINE.some((re) => re.test("import { idFromName } from '@/lib/agent-identity'"))).toBe(false)
   })
 })

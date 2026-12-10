@@ -71,7 +71,7 @@ const WORKING: Array<{ name: string; id: string; service: string; dir: string }>
   { name: 'my-personal', id: 'h_my_personal', service: 'hermes-my-personal', dir: '/home/u/.hermes-my-personal' },
   { name: 'unknown', id: 'h_unknown', service: 'hermes-unknown', dir: '/home/u/.hermes-unknown' },
   { name: 'a-b-c-d', id: 'h_a_b_c_d', service: 'hermes-a-b-c-d', dir: '/home/u/.hermes-a-b-c-d' },
-  { name: 'swarm-map', id: 'h_swarm_map', service: 'hermes-swarm-map', dir: '/home/u/.hermes-swarm-map' },
+  { name: 'swarm-bot', id: 'h_swarm_bot', service: 'hermes-swarm-bot', dir: '/home/u/.hermes-swarm-bot' },
 ]
 
 // Names the fleet does not carry cleanly. Their outputs are pinned as they
