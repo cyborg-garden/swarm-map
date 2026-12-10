@@ -235,7 +235,8 @@ server. No index or app view sits between.
 The lab launcher (`lib/lab/pi-discord/`, see the [runbook](pi-discord.md)) starts one agent in
 one Colibri channel from a config with a `colibri` block in place of the `discord` block. The
 cell, the seal checks, the model route, the budget and the receipts are the ones a Discord agent
-gets. The dashboard keeps Discord records only and refuses a `colibri` block.
+gets. The dashboard's services keep a Colibri record only where `SWARM_MAP_COLIBRI=1`; without
+it they refuse a `colibri` block (see [A door agent on Colibri](dashboard-slice.md#a-door-agent-on-colibri)).
 
 ```sh
 node lib/lab/pi-discord/cli.ts consent --config <file>     once: the sign-in grant (see The sign-in grant)

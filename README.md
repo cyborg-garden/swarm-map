@@ -109,6 +109,7 @@ Copy `.env.example` to `.env`.
 | `ALLOWED_DEV_ORIGINS` | none | Comma-separated hostnames allowed to reach the dev server |
 | `DISCORD_GUILD_IDS` | none | Your Discord server ids, so they are refused as bot role ids |
 | `SWARM_MAP_NODE` | the Node Swarm Map runs on | Full path of the Node binary a door agent's start script uses |
+| `SWARM_MAP_COLIBRI` | off | `1` lets the services hold and start a door agent on Colibri. Anything else is off |
 
 The encryption key for stored API keys is at `<DATA_DIR>/.key`.
 

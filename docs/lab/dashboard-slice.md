@@ -104,6 +104,57 @@ time. So an agent whose `start.sh` still names an old path picks up the new one 
 is started from Swarm Map, or its rules are saved. A supervisor that restarts a door on its own
 runs the file as it was last written.
 
+## A door agent on Colibri
+
+The services can hold, check, render and start a door agent in a Colibri channel (see
+[the Colibri connector](colibri.md)) behind a switch. The switch is `SWARM_MAP_COLIBRI` in Swarm
+Map's environment. Only `1` is on, and off is the default. No page and no route asks for a
+Colibri agent: this is the services layer (`lib/services/door-colibri.ts`, `door-record.ts`,
+`door-agents.ts`).
+
+**With the switch off:**
+
+- Nothing about a Discord agent differs, with the switch off or on: the record, the rendered
+  config and start script, the dry run's variables, the fleet row and the view are the same bytes.
+- A `colibri` block is refused on save as any setting the launcher's config does not have, and
+  `create` refuses to make a Colibri agent, in one plain sentence.
+- A Colibri record already on disk is listed, stopped, with that sentence as its note. It cannot
+  be started or saved. It can be stopped and removed.
+
+**With the switch on:**
+
+- **The record.** `DoorAgentService.create(name, runtime, description, opts, 'colibri')` stores a
+  draft with a `colibri` block in place of the `discord` one (`draftColibriRecord`). The surface
+  is fixed from then on: a save with the other surface's block is refused. Rules are checked by
+  the launcher's own parser with its `colibri` switch.
+- **The sign-in files.** An agent on Colibri has no bot token. Its grant and the key the grant
+  is bound to are in `<data dir>/door-agents/<id>/secrets/`, a folder Swarm Map makes for this
+  user only (mode 700). The place is never taken from a request and is not in the record. The
+  launcher's `consent` writes the two files there (mode 600); `colibriView` gives the command.
+  Where the launcher would refuse the folder, as when the data folder is inside the repo, its
+  own line is passed on as it is and the agent is not made.
+- **Rendering and starting.** `start.sh` exports `SMLAB_COLIBRI_GRANT_FILE` and
+  `SMLAB_COLIBRI_DPOP_FILE` where a Discord agent's has `SMLAB_DISCORD_TOKEN_FILE`, and the dry
+  run is handed the same two. Start, stop and status go through the same launcher, run as a
+  child. With no grant stored, a start is refused before anything is run: "Sign in as the bot
+  first".
+- **The view.** `colibriView(id)` holds what `view` holds for any door agent, and beside it:
+  whether a sign-in is stored, the consent command, and what the door last wrote to
+  `surface-status.json`, read with the launcher's own reader: the state and its reason, whether
+  the room lists the agent, whether the start posted its line, and who cannot be heard as counts
+  by reason. It names no account. `view(id)` answers for Discord agents only.
+- **Refusals and warnings.** The launcher gives each one a word (see
+  [A word for each refusal](colibri.md#a-word-for-each-refusal)). `COLIBRI_GUIDANCE` has one
+  short sentence for each word, saying what to do next, and the view carries the word with its
+  sentence. No sentence of the launcher's is matched.
+- **Removing.** While a grant is stored the agent is not removed, since deleting the file would
+  leave the grant good at the account's server with nothing left to end it. The refusal gives
+  the `revoke` command.
+
+`lib/services/__tests__/door-colibri.test.ts` covers each of these with a stub launcher and
+made-up secrets, and runs the rendered start script through the real command as far as its
+first refusal.
+
 ## The harness
 
 The record's `runtime` is the harness, fixed when the agent is made. The launcher's config is
