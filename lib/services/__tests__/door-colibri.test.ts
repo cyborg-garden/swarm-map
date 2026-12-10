@@ -13,13 +13,14 @@ import { spawnSync } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { DPOP_FILE_ENV, GRANT_FILE_ENV, START_REFUSALS, START_WARNINGS, surfaceStatusFile } from '@/lib/lab/pi-discord/colibri'
+import { DPOP_FILE_ENV, GRANT_FILE_ENV, REVOKE_FAILURES, START_REFUSALS, START_WARNINGS, surfaceStatusFile } from '@/lib/lab/pi-discord/colibri'
+import { CONSENT_FAILURES } from '@/lib/door/connectors/colibri-consent'
 import { roomFolder } from '@/lib/door/memory'
 import { parseConfig, policyFor } from '@/lib/lab/pi-discord/config'
 import { AuditService } from '../audit'
 import { DoorAgentService, DoorError } from '../door-agents'
 import {
-  COLIBRI_GUIDANCE, colibriPageGuidance, colibriPageLines, LAUNCHER_REFUSED, COLIBRI_NOT_OFFERED, COLIBRI_OFF, COLIBRI_SWITCH, colibriCodesIn, colibriEnabled, colibriRoomView, colibriSecretFiles,
+  CLEARED_NOT_ENDED, COLIBRI_GUIDANCE, COLIBRI_PAGE_GUIDANCE, colibriPageGuidance, colibriPageLines, CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, LAUNCHER_REFUSED, REVOKE_GUIDANCE, SIGN_IN_FIRST_HERE, SIGN_IN_PLACE_PROBLEM, COLIBRI_NOT_OFFERED, COLIBRI_OFF, COLIBRI_SWITCH, colibriCodesIn, colibriEnabled, colibriRoomView, colibriSecretFiles,
   prepareColibriSecrets, SIGN_IN_FIRST,
 } from '../door-colibri'
 import type { DoorLauncher } from '../door-launcher'
@@ -666,7 +667,35 @@ describe('what the door wrote about the room, in the view of a Colibri agent', (
     writeStatus(w, { surface: 'colibri', at: '2026-11-16T12:00:05.000Z', state: 'closed', listed: true, dropped: DROPPED, resync: 0, refused: 'old-client', warned: ['warn-not-listed'] })
     // The view a terminal reads keeps the sentence it had; the page's has the page's.
     expect(w.svc.colibriView('h_pi_one').colibri.room?.refused).toEqual({ code: 'old-client', guidance: COLIBRI_GUIDANCE['old-client'] })
-    expect(w.svc.colibriPage('h_pi_one').colibri.room).toMatchObject({ refused: { code: 'old-client', guidance: colibriPageGuidance('old-client') }, warned: [{ code: 'warn-not-listed', guidance: COLIBRI_GUIDANCE['warn-not-listed'] }] })
+    expect(w.svc.colibriPage('h_pi_one').colibri.room).toMatchObject({ refused: { code: 'old-client', guidance: colibriPageGuidance('old-client') }, warned: [{ code: 'warn-not-listed', guidance: colibriPageGuidance('warn-not-listed') }] })
+  })
+
+  it('every word a route can return has a sentence of the page\'s own: each start refusal and warning, each failed sign-in, each failed sign-out', () => {
+    expect(Object.keys(COLIBRI_PAGE_GUIDANCE).sort()).toEqual([...START_REFUSALS, ...START_WARNINGS].sort())
+    expect(Object.keys(CONSENT_GUIDANCE).sort()).toEqual([...CONSENT_FAILURES].sort())
+    expect(Object.keys(REVOKE_GUIDANCE).sort()).toEqual([...REVOKE_FAILURES].sort())
+    for (const table of [COLIBRI_PAGE_GUIDANCE, CONSENT_GUIDANCE, REVOKE_GUIDANCE]) {
+      for (const [word, sentence] of Object.entries(table)) expect(sentence, word).toMatch(/^[A-Z][^\n]{20,}\.$/)
+      expect(new Set(Object.values(table)).size).toBe(Object.keys(table).length)
+    }
+  })
+
+  it('no sentence a page is given uses another word for the bot account, the channel, who can approve or the one line at the first start', () => {
+    const sentences = [
+      ...Object.values(COLIBRI_PAGE_GUIDANCE), ...Object.values(CONSENT_GUIDANCE), ...Object.values(REVOKE_GUIDANCE),
+      CONSENT_BAD_ADDRESS, LAUNCHER_REFUSED, SIGN_IN_FIRST_HERE, SIGN_IN_PLACE_PROBLEM, CLEARED_NOT_ENDED,
+    ]
+    for (const sentence of sentences) {
+      expect(sentence, sentence).not.toMatch(/\b(admins?|rooms?|writers?|spaces?|grants?|consent|oauth|launcher|announce[sd]?)\b/i)
+      // "did" is a plain word; the name of an account id, and an account id itself, are not.
+      expect(sentence, sentence).not.toMatch(/\bDIDs?\b|did:/)
+      expect(sentence, sentence).not.toMatch(/consent command|--replace|--local|Logs tab|SMLAB_|\/Users\/|code=/)
+    }
+    // What a terminal is told keeps the launcher's own words.
+    expect(COLIBRI_GUIDANCE['no-approver-heard']).toBe('No admin can be heard. Ask an admin to post once in the channel, then start again.')
+    expect(COLIBRI_PAGE_GUIDANCE['no-approver-heard']).toBe('None of the people who can approve can be heard yet. Ask one of them to post once in the channel, then start again.')
+    expect(COLIBRI_PAGE_GUIDANCE['not-listed']).toContain('"Say one line at the first start", under More')
+    expect(CONSENT_GUIDANCE['wrong-account']).toBe('You approved as a different account. Sign in again and approve as the bot account, not as yourself.')
   })
 
   it('a file that is not a status file is nothing on record', async () => {

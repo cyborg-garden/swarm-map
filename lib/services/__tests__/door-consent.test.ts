@@ -20,7 +20,7 @@ import { browse, FAKE_AGENT, FAKE_ROOM, startConsentServer, type ConsentServer }
 import { REVOKE_FAILURES } from '@/lib/lab/pi-discord/colibri'
 import { AuditService } from '../audit'
 import { DoorAgentService, DoorError } from '../door-agents'
-import { COLIBRI_GUIDANCE, COLIBRI_OFF, SIGN_IN_PLACE_PROBLEM, COLIBRI_SWITCH, CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, colibriSecretFiles, consentUrlProblem, REVOKE_GUIDANCE } from '../door-colibri'
+import { COLIBRI_GUIDANCE, COLIBRI_PAGE_GUIDANCE, COLIBRI_OFF, SIGN_IN_PLACE_PROBLEM, COLIBRI_SWITCH, CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, colibriSecretFiles, consentUrlProblem, REVOKE_GUIDANCE } from '../door-colibri'
 import { grantEventOf, runGrantChild, spawnGrantChild, type DoorLauncher, type GrantChild, type LauncherGrantEvent } from '../door-launcher'
 import { doorAgentPaths } from '../door-record'
 import { Storage } from '../storage'
@@ -334,7 +334,7 @@ describe('signing in as the bot, with a launcher that says what it is told to', 
     await filled(w)
     onStart = () => { throw new Error('spawn failed') }
     const err = await refusal(() => w.svc.consentStart('h_pi_one'))
-    expect([err.status, err.message]).toEqual([500, 'Not started. The launcher could not be run'])
+    expect([err.status, err.message]).toEqual([500, 'Not started. The sign-in could not be run'])
     expect(w.svc.consentState('h_pi_one')).toEqual({ state: 'none', signedIn: false })
     onStart = (child) => child.say({ event: 'url', url: CONSENT_PAGE })
     expect((await w.svc.consentStart('h_pi_one')).state).toBe('waiting')
@@ -379,7 +379,7 @@ describe('saving rules, and removing, around a sign-in', () => {
     // The account, the room, and the directory the account's server is looked up in: all a stored sign-in is tied to.
     for (const change of [{ did: 'did:plc:otherotherotherotherothe' }, { space: FAKE_ROOM.replace('/garden', '/greenhouse') }, { plcUrl: 'https://directory.example.com' }]) {
       const err = await refusal(() => save(w, change, 2))
-      expect([err.status, err.message]).toEqual([409, 'Not saved. The stored sign-in was given by the bot account for the room on record, and would not fit the new one. Sign the bot out first, then save again'])
+      expect([err.status, err.message]).toEqual([409, 'Not saved. The stored sign-in was given by the bot account for the channel on record, and would not fit the new one. Sign the bot out first, then save again'])
     }
     expect(w.svc.colibriView('h_pi_one').record.version).toBe(2)
   })
@@ -439,7 +439,7 @@ describe('what a page is given for an agent on Colibri', () => {
     ]
     fs.writeFileSync(w.paths.dryRun, JSON.stringify({ at: NOW.toISOString(), result: 'secrets-missing', lines }))
     const page = w.svc.colibriPage('h_pi_one')
-    expect(page.dryRun).toMatchObject({ result: 'secrets-missing', lines: [`locked: ${COLIBRI_GUIDANCE.locked}`, "The launcher refused; see the agent's log"] })
+    expect(page.dryRun).toMatchObject({ result: 'secrets-missing', lines: [`locked: ${COLIBRI_PAGE_GUIDANCE.locked}`, 'The start was refused. The log, under More, says why'] })
     const text = JSON.stringify(page.dryRun)
     for (const gone of [w.files.dir, 'My Data', '/private', 'pds.example.com', 'FAKE-REMOTE-TEXT', 'made-up-word', 'only the door answers']) expect(text.includes(gone), gone).toBe(false)
     // The service's own view keeps every line as the launcher wrote it.

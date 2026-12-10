@@ -599,9 +599,9 @@ export class DoorAgentService implements DoorRuntimeAdapter {
       const misplaced = prepareColibriSecrets(files, this.repoRoot)
       if (misplaced.length > 0) throw new DoorError(422, 'Not started. The sign-in files cannot be kept where Swarm Map keeps its data', misplaced)
       const consent = this.launcher.consent?.bind(this.launcher)
-      if (!consent) throw new DoorError(500, 'Not started. This launcher cannot sign in as the bot')
+      if (!consent) throw new DoorError(500, 'Not started. This version of Swarm Map cannot sign in as the bot')
       const noNode = this.launcher.nodeProblem()
-      if (noNode) throw new DoorError(422, 'Not started. Node cannot be used to run the launcher', [noNode])
+      if (noNode) throw new DoorError(422, 'Not started. Node cannot be used to run the sign-in', [noNode])
       const p = this.render(record)
 
       const who = opts.who ?? SYSTEM_ACTOR
@@ -634,7 +634,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
       try { child = consent({ configPath: p.config, env: colibriSecretEnv(files), onEvent }) } catch {
         // No child was started, so there is no sign-in to wait for or to cancel.
         this.consents.delete(id)
-        throw new DoorError(500, 'Not started. The launcher could not be run')
+        throw new DoorError(500, 'Not started. The sign-in could not be run')
       }
       job.child = child
       // An address that was refused before the child was in hand.
@@ -720,9 +720,9 @@ export class DoorAgentService implements DoorRuntimeAdapter {
       const problems = rulesProblems(record)
       if (problems.length > 0) throw new DoorError(422, 'Not signed out. Fill in the rules first', problems)
       const revoke = this.launcher.revoke?.bind(this.launcher)
-      if (!revoke) throw new DoorError(500, 'Not signed out. This launcher cannot sign the bot out')
+      if (!revoke) throw new DoorError(500, 'Not signed out. This version of Swarm Map cannot sign the bot out')
       const noNode = this.launcher.nodeProblem()
-      if (noNode) throw new DoorError(422, 'Not signed out. Node cannot be used to run the launcher', [noNode])
+      if (noNode) throw new DoorError(422, 'Not signed out. Node cannot be used to run the sign-out', [noNode])
       const p = this.render(record)
       const files = this.signInFiles(id)
       const { events } = await revoke({ configPath: p.config, env: colibriSecretEnv(files), local })
@@ -913,7 +913,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
       if (isColibriRecord(current) && fs.existsSync(this.signInFiles(id).grantFile)) {
         const [was, next] = [current.rules.colibri, (checked.rules as ColibriDoorRecord['rules']).colibri]
         if (was.did !== next.did || was.space !== next.space || was.plcUrl !== next.plcUrl) {
-          throw new DoorError(409, 'Not saved. The stored sign-in was given by the bot account for the room on record, and would not fit the new one. Sign the bot out first, then save again')
+          throw new DoorError(409, 'Not saved. The stored sign-in was given by the bot account for the channel on record, and would not fit the new one. Sign the bot out first, then save again')
         }
       }
       // The check held the rules to the record's own surface, so what is stored is a record of the same kind.

@@ -130,7 +130,7 @@ export function colibriGrantCommand(command: 'consent' | 'revoke', files: Colibr
 export const SIGN_IN_FIRST_HERE = 'Sign in as the bot first: no sign-in is stored for this agent. Start a sign-in here, signed in as the bot account, then start again'
 
 /** What a page is given for any line of the launcher's that ends with none of its words. */
-export const LAUNCHER_REFUSED = "The launcher refused; see the agent's log"
+export const LAUNCHER_REFUSED = 'The start was refused. The log, under More, says why'
 
 /** What a page is given where the folder for the sign-in files is not as it should be, in place of the launcher's sentence. */
 export const SIGN_IN_PLACE_PROBLEM = 'The folder Swarm Map keeps for the sign-in files is not as it should be: it must be one only this user can open. A dry run in a terminal on this machine says where it is'
@@ -190,25 +190,36 @@ export const COLIBRI_GUIDANCE: Record<ColibriStartCode, string> = {
 }
 
 /**
- * The same, for a Swarm Map page, where the sentence above names a command or a tab the page of an
- * agent on Colibri does not have. There the bot is signed in and out with a button, and the log is
- * under More. A word that is not here is said as above.
+ * The same, as the page of an agent on Colibri says it, in the page's own words for things: the bot
+ * account, the channel, who can approve, and its "Say one line at the first start". There the bot is
+ * signed in and out with a button, and the log is under More. One sentence for every word, so a new
+ * word in the launcher does not compile until the page has one.
  */
-export const COLIBRI_PAGE_GUIDANCE: Partial<Record<ColibriStartCode, string>> = {
+export const COLIBRI_PAGE_GUIDANCE: Record<ColibriStartCode, string> = {
   'no-grant': 'Sign in as the bot first: use "Sign in as the bot" on this page, then start again.',
   'secret-files': 'The folder that holds the sign-in files is not safe to use. The log, under More, names what is wrong; fix that, then start again.',
   'key-unreadable': 'The key file is damaged. Remove this app from the bot account\'s own settings, sign the bot out under More, then sign in as the bot again.',
   'old-client': 'The stored sign-in was given for another channel, or by an older version. Sign the bot out under More, then sign in as the bot again.',
+  'locked': 'Something else is using this bot\'s sign-in. Stop the other agent that uses it, then start again.',
   'sign-in-refused': 'The bot account\'s server refused the stored sign-in. Sign the bot out under More, then sign in as the bot again.',
   'scope': 'The stored sign-in allows more or less than the agent needs. Sign the bot out under More, then sign in as the bot again.',
+  'sign-in-failed': 'The bot account\'s server could not be reached. Check the network, then start again.',
   'stopped-early': 'The start was cut short before the channel was read. The log, under More, says why; then start again.',
-  'members-unread': 'The member list could not be read in time. Start again; if it says the same, sign the bot out under More and sign in as the bot again.',
+  'not-listed': 'The bot has not posted in the channel yet, so nothing it asks there can be answered. Turn on "Say one line at the first start", under More, then start again.',
+  'no-approver-heard': 'None of the people who can approve can be heard yet. Ask one of them to post once in the channel, then start again.',
+  'members-unread': 'The list of people in the channel could not be read in time. Start again; if it says the same, sign the bot out under More and sign in as the bot again.',
   'failed': 'The start failed for a reason Swarm Map has no advice for. The log, under More, has the line that says why.',
+  'warn-not-listed': 'The bot has not posted in the channel yet. It runs, but nothing it asks there can be answered until it has posted once.',
+  'warn-no-approver-heard': 'None of the people who can approve can be heard right now. Ask one of them to post once in the channel before switching on a tool that asks.',
+  'warn-members-unread': 'The list of people in the channel could not be read in time, so who can be heard is not known. Look again in a minute.',
+  'warn-approvers-unheard': 'Some of the people who can approve cannot be heard. Ask each of them to post once in the channel.',
+  'warn-roles-withheld': 'Roles are on hold until the list of people in the channel has been read whole. Nothing to do: it clears by itself.',
+  'warn-members-stale': 'The list of people in the channel is out of date. It is read again by itself; if this stays, restart the agent.',
 }
 
 /** What to do next, as a Swarm Map page says it. */
 export function colibriPageGuidance(code: ColibriStartCode): string {
-  return COLIBRI_PAGE_GUIDANCE[code] ?? COLIBRI_GUIDANCE[code]
+  return COLIBRI_PAGE_GUIDANCE[code]
 }
 
 /** The room as a page is given it: the same words, each with the sentence a page says. */
@@ -304,7 +315,8 @@ export function colibriRoomView(stateDir: string): ColibriRoomView | null {
 // ---- Signing in as the bot, and signing it out ----
 
 /**
- * What to do next, for each word the launcher's `consent` can fail with. One
+ * What to do next, for each word the launcher's `consent` can fail with, as the
+ * page of an agent on Colibri says it: only a page is given these. One
  * short sentence each, with no path and no command in it. A new word in the
  * launcher does not compile until it has one here.
  */
@@ -314,20 +326,20 @@ export const CONSENT_GUIDANCE: Record<ConsentFailure, string> = {
   'already-stored': 'A sign-in is already stored for this bot. Sign the bot out first, then sign in again.',
   'stored-unusable': 'The stored sign-in cannot be read, so it cannot be replaced. Remove this app from the bot account\'s own settings, clear the sign-in files here, then sign in again.',
   'not-ended': 'The bot account\'s server did not confirm that the old sign-in is ended, so nothing was changed. Check the network, then try again.',
-  'server-not-found': 'The bot account\'s server could not be found. Check the bot account in the rules and the network, then sign in again.',
+  'server-not-found': 'The bot account\'s server could not be found. Check the bot account on this page and the network, then sign in again.',
   'server-refused': 'The bot account\'s server did not take the sign-in request. Sign in again; if it says the same, that server cannot be used with Swarm Map yet.',
   'listener': 'Swarm Map could not open a port on this machine to take the browser\'s answer. Check that local ports are not blocked, then sign in again.',
   'timed-out': 'Nobody finished the sign-in in the browser in time. Sign in again and finish within five minutes.',
-  'denied': 'The sign-in was declined at the consent page. Sign in again and choose to allow, signed in as the bot account.',
-  'answer-mismatch': 'The answer that came back did not belong to this sign-in. Sign in again and use only the address shown here.',
-  'wrong-account': 'The browser was signed in as another account than the bot\'s. Sign out there, sign in as the bot account, then sign in here again.',
+  'denied': 'The sign-in was declined in the sign-in tab. Sign in again and choose to allow, as the bot account.',
+  'answer-mismatch': 'The answer that came back did not belong to this sign-in. Sign in again and use only the sign-in tab this page opens.',
+  'wrong-account': 'You approved as a different account. Sign in again and approve as the bot account, not as yourself.',
   'scope': 'The server gave the bot more or less access than Swarm Map asked for, so the sign-in was not kept. Sign in again and leave what is asked as it is.',
   'not-stored': 'The sign-in was given but could not be saved on this machine. Check that the data folder can be written to, remove this app from the bot account\'s settings, then sign in again.',
   'interrupted': 'The sign-in was stopped before it finished, and nothing was stored. Sign in again.',
-  'failed': 'The sign-in failed for a reason Swarm Map has no advice for. Sign in again; if it fails the same way, run the launcher\'s consent by hand to read why.',
+  'failed': 'The sign-in failed for a reason Swarm Map has no advice for. Sign in again; if it fails the same way, signing in from a terminal on this machine says why.',
 }
 
-/** What to do next, for each word the launcher's `revoke` can fail with. */
+/** What to do next, for each word the launcher's `revoke` can fail with, as the page says it. */
 export const REVOKE_GUIDANCE: Record<RevokeFailure, string> = {
   'secret-files': 'The folder that holds the sign-in files is not safe to use, so nothing was ended. Check that it is yours alone, then sign the bot out again.',
   'no-grant': 'No sign-in is stored for this bot, so there is nothing to end.',
@@ -336,11 +348,11 @@ export const REVOKE_GUIDANCE: Record<RevokeFailure, string> = {
   'locked': 'Another process is using this bot\'s sign-in. Stop the agent first, then sign the bot out again.',
   'not-confirmed': 'The bot account\'s server did not confirm that the sign-in is ended, so it is kept. Check the network, then sign the bot out again.',
   'nothing-stored': 'No sign-in files are on this machine for this bot, so there is nothing to clear.',
-  'failed': 'Signing the bot out failed for a reason Swarm Map has no advice for. Run the launcher\'s revoke by hand to read why.',
+  'failed': 'Signing the bot out failed for a reason Swarm Map has no advice for. Signing the bot out from a terminal on this machine says why.',
 }
 
 /** What is said when the launcher gave an address for the consent page that Swarm Map does not hand on. */
-export const CONSENT_BAD_ADDRESS = 'The launcher gave an address for the consent page that Swarm Map does not hand on, so the sign-in was stopped. Check the bot account in the rules, then sign in again.'
+export const CONSENT_BAD_ADDRESS = 'The address of the sign-in tab was not one Swarm Map opens, so the sign-in was stopped. Check the bot account on this page, then sign in again.'
 
 /**
  * Why an address the launcher gave for the consent page is not handed to a page, or undefined when
