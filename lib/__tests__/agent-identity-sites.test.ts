@@ -157,10 +157,15 @@ describe('identity is derived in one module', () => {
     })
   }
 
+  // A line that only looks like a conversion (a slug, an image tag, a message)
+  // carries this marker and a reason, and the guard leaves it alone.
+  const EXEMPT = 'identity-guard: ok'
+
   function hitsIn(file: string, text: string): string[] {
     const hits: string[] = []
     text.split('\n').forEach((line, i) => {
       if (/^\s*(\/\/|\*|\/\*)/.test(line)) return
+      if (line.includes(EXEMPT)) return
       for (const rule of RULES) {
         if (rule.allowed?.includes(file)) continue
         if (rule.re.test(line)) hits.push(`${file}:${i + 1}: ${rule.what}: ${line.trim()}`)
@@ -176,7 +181,12 @@ describe('identity is derived in one module', () => {
     const hits = files
       .filter((file) => !ALLOWED.has(file))
       .flatMap((file) => hitsIn(file, fs.readFileSync(path.join(root, file), 'utf8')))
-    expect(hits).toEqual([])
+    expect(hits, `use lib/agent-identity.ts, or end the line with "// ${EXEMPT} <reason>" if it is not an agent identity`).toEqual([])
+  })
+
+  it('a marked line is left alone', () => {
+    expect(hitsIn('lib/services/example.ts', "const slug = key.replace(/_/g, '-')")).not.toEqual([])
+    expect(hitsIn('lib/services/example.ts', `const slug = key.replace(/_/g, '-') // ${EXEMPT} css class`)).toEqual([])
   })
 
   it('the guard sees each inline form', () => {
