@@ -26,7 +26,6 @@ import { Globe, Bot, Pencil, ChevronDown, ChevronRight, Shield, Loader2, Save, R
 import { SURFACE_SLUGS } from '@/lib/surfaces/registry'
 import { ADMISSION_FIELD_LABELS, SURFACE_LIST_ICONS } from '@/components/surfaces/platform-ui'
 import { TagInput } from '@/components/ui/tag-input'
-import { Switch } from '@/components/ui/switch'
 import { ModelsTab, cascadeSaveConflict, type ModelConfig } from '@/components/harness/models-tab'
 import { BUDGET_HINT, BUDGET_LABEL } from '@/lib/budget-copy'
 import { busyRefusal, failedRestarts, requestRestart, restartAnyway, restartFailureMessage } from '@/lib/restart-outcome'
@@ -164,7 +163,7 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
   const router = useRouter()
 
   const { data: harness, loading, refetch } = useApi<Harness>(`/api/harnesses/${id}`)
-  const { data: tools } = useApi<Tool[]>('/api/tools')
+  const { data: toolsRead } = useApi<{ discovered: Tool[] }>(`/api/harnesses/${id}/tools/discover`)
   const { data: keys, refetch: refetchKeys } = useApi<Key[]>('/api/keys')
   const { data: memoryScopes } = useApi<MemoryScope[]>('/api/memory-scopes')
   const { data: surfaces, refetch: refetchSurfaces } = useApi<Surface[]>('/api/surfaces')
@@ -203,9 +202,6 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
       .catch(() => {})
   }, [])
 
-  // Tool toggle state
-  const [toolsSaving, setToolsSaving] = useState(false)
-
   // Key management state
   const [showAddKey, setShowAddKey] = useState(false)
   const [newKeyProvider, setNewKeyProvider] = useState('')
@@ -215,36 +211,6 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
   const [newKeyEnvVar, setNewKeyEnvVar] = useState('')
   const [keySaving, setKeySaving] = useState(false)
   const [showAssignKey, setShowAssignKey] = useState(false)
-
-  async function toggleTool(toolId: string, enabled: boolean) {
-    if (!harness) return
-    const current = new Set(harness.tools)
-    if (enabled) {
-      current.add(toolId)
-    } else {
-      current.delete(toolId)
-    }
-    const newTools = Array.from(current)
-    setToolsSaving(true)
-    try {
-      const res = await fetch(`/api/harnesses/${id}/tools`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tools: newTools }),
-      })
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}))
-        toast.error(err.error ?? 'Failed to update tools')
-        return
-      }
-      refetch()
-      toast.success(enabled ? 'Tool enabled' : 'Tool disabled')
-    } catch {
-      toast.error('Failed to update tools')
-    } finally {
-      setToolsSaving(false)
-    }
-  }
 
   async function addKeyToHarness() {
     if (!harness || !newKeyProvider || !newKeyValue) return
@@ -616,9 +582,8 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
   if (loading) return <p className="text-muted-foreground">Loading...</p>
   if (!harness) return <p className="text-destructive">Harness not found.</p>
 
-  const allToolsEnabled = harness.tools.length === 0
-  const harnessTools = allToolsEnabled ? (tools ?? []) : tools?.filter((t) => harness.tools.includes(t.id)) ?? []
-  const allTools = tools ?? []
+  // The tools this agent's own config.yaml and skills folder give it.
+  const agentTools = toolsRead?.discovered ?? []
   const harnessKeys = keys?.filter((k) => k.assignedTo.includes(harness.id)) ?? []
   const harnessMemory = memoryScopes?.filter((m) => m.members.includes(harness.id)) ?? []
   const connectedSurfaces = surfaces?.filter((s) => s.harnessIds.includes(harness.id)) ?? []
@@ -690,7 +655,7 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
           <TabsTrigger value="usage">Usage</TabsTrigger>
           <TabsTrigger value="analytics">Analytics</TabsTrigger>
           <TabsTrigger value="models">Models</TabsTrigger>
-          <TabsTrigger value="tools">Tools ({allToolsEnabled ? allTools.length : harnessTools.length}/{allTools.length})</TabsTrigger>
+          <TabsTrigger value="tools">Tools ({agentTools.length})</TabsTrigger>
           <TabsTrigger value="surfaces">Surfaces ({connectedSurfaces.length})</TabsTrigger>
           <TabsTrigger value="keys">Keys ({harnessKeys.length})</TabsTrigger>
           <TabsTrigger value="logs">Logs</TabsTrigger>
@@ -1262,39 +1227,32 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
         </TabsContent>
 
         <TabsContent value="tools" className="mt-4">
+          <p className="mb-3 text-sm text-muted-foreground">
+            This list is read from the agent&apos;s own <code>config.yaml</code> and skills folder.
+            Tools are set there, so this page shows them and has no switches.
+          </p>
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-[var(--border)] text-xs text-muted-foreground uppercase tracking-wide">
-                  <th className="w-12 px-4 py-3">On</th>
                   <th className="text-left px-4 py-3">Tool</th>
                   <th className="text-left px-4 py-3">Source</th>
                   <th className="text-left px-4 py-3">Risk</th>
                 </tr>
               </thead>
               <tbody>
-                {allTools.map((t) => {
-                  const enabled = allToolsEnabled || harness.tools.includes(t.id)
-                  return (
-                    <tr key={t.id} className="border-b border-[var(--border)] last:border-0">
-                      <td className="px-4 py-3">
-                        <Switch
-                          checked={enabled}
-                          onCheckedChange={(checked) => toggleTool(t.id, checked)}
-                          disabled={toolsSaving}
-                        />
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="font-medium">{t.name}</div>
-                        <div className="text-xs text-muted-foreground">{t.description}</div>
-                      </td>
-                      <td className="px-4 py-3 text-muted-foreground">{t.source}</td>
-                      <td className="px-4 py-3"><RiskBar level={t.risk} /></td>
-                    </tr>
-                  )
-                })}
-                {allTools.length === 0 && (
-                  <tr><td colSpan={4} className="px-4 py-6 text-center text-muted-foreground text-sm">No tools discovered.</td></tr>
+                {agentTools.map((t) => (
+                  <tr key={t.id} className="border-b border-[var(--border)] last:border-0">
+                    <td className="px-4 py-3">
+                      <div className="font-medium">{t.name}</div>
+                      <div className="text-xs text-muted-foreground">{t.description}</div>
+                    </td>
+                    <td className="px-4 py-3 text-muted-foreground">{t.source}</td>
+                    <td className="px-4 py-3"><RiskBar level={t.risk} /></td>
+                  </tr>
+                ))}
+                {agentTools.length === 0 && (
+                  <tr><td colSpan={3} className="px-4 py-6 text-center text-muted-foreground text-sm">No tools found in this agent&apos;s config.</td></tr>
                 )}
               </tbody>
             </table>

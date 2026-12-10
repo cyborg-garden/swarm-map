@@ -2439,22 +2439,11 @@ If this is your very first startup ever, introduce yourself briefly in your home
 
     const models = readModelConfig(workDir)
 
-    let tools: string[] = []
-    try {
-      const skillsDir = path.join(workDir, 'skills')
-      const entries = fs.readdirSync(skillsDir, { withFileTypes: true })
-      tools = entries
-        .filter((e) => e.isDirectory())
-        .map((e) => e.name)
-        .slice(0, 50)
-    } catch {}
-
     // 9. Register overlay
     const overlay = await this.createOverlay({ name: slug, platform, channel, models, who: opts.who })
 
     const patches: Partial<Harness> = {}
     if (persona) patches.persona = persona
-    if (tools.length > 0) patches.tools = tools
     patches.composeFile = composePath
     patches.serviceName = hermesAdapter.serviceName(slug)
     // Persist the port the compose actually publishes — createOverlay above
