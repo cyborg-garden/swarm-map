@@ -403,6 +403,84 @@ export function didWebUrl(did: string, allowLoopbackHttp = false): string | unde
 const errorCode = (v: unknown): string | undefined => (typeof v === 'string' ? (/^[A-Za-z0-9_.-]{1,64}$/.test(v) ? v : 'error') : undefined)
 const MAX_KEPT = 2000
 
+/** A JSON object, or undefined for anything else. */
+const json = (text: string): Record<string, unknown> | undefined => {
+  try {
+    const v: unknown = JSON.parse(text)
+    return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined
+  } catch { return undefined }
+}
+
+/**
+ * With a proxy set for the process, Node sends every request to the proxy, and the address that
+ * was checked here is never the one connected to. Nothing here runs like that: this throws.
+ */
+export function refuseProxy(env: Record<string, string | undefined>): void {
+  if (env.NODE_USE_ENV_PROXY && ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'].some((k) => env[k])) {
+    throw new Error('colibri http: a proxy is set for this process (NODE_USE_ENV_PROXY with HTTP_PROXY or HTTPS_PROXY), so requests would not go to the addresses that are checked; unset it to run this connector')
+  }
+}
+
+/** One GET of a small public document, through the guarded sender. */
+export type GetDocument = (url: string, o: { maxBytes: number; anyAddress?: boolean }) => Promise<HttpAnswer>
+
+/**
+ * What an account's DID document says, read where that kind of DID is read: `did:plc` at the
+ * directory, `did:web` at its own host. Undefined for a document that is not the account's.
+ * Throws for a DID of a kind that is not read.
+ */
+export async function readAccount(did: string, o: { plc: string; allowLoopbackHttp: boolean }, get: GetDocument): Promise<AccountFacts | undefined> {
+  let res: HttpAnswer
+  if (/^did:plc:[a-z2-7]{24}$/.test(did)) res = await get(`${o.plc}/${did}`, { maxBytes: 100_000, anyAddress: true })
+  else {
+    const url = didWebUrl(did, o.allowLoopbackHttp)
+    if (!url) throw new Error('unknown kind')
+    res = await get(url, { maxBytes: 100_000 })
+  }
+  return res.status === 200 ? accountFacts(json(res.text), did) : undefined
+}
+
+/** Where a sign-in server takes requests. Every address is at the origin of `issuer`. */
+export interface OauthEndpoints {
+  issuer: string
+  token: string
+  revocation?: string
+  /** Where a request for consent is pushed before a person is sent to `authorization`. */
+  pushed?: string
+  /** The page a person opens to give consent. It is never requested from here. */
+  authorization?: string
+}
+
+/**
+ * Where the account server at `pds` has its accounts signed in. The server names who signs its
+ * accounts in, by origin; that server's own document must carry that origin as its `issuer`, and
+ * every endpoint it names must be at that same origin. One that is named elsewhere is refused,
+ * not left out.
+ */
+export async function oauthEndpoints(pds: string, get: GetDocument): Promise<OauthEndpoints> {
+  // The server names who signs its accounts in. Where it does not say, it does so itself.
+  const named = await get(`${pds}/.well-known/oauth-protected-resource`, { maxBytes: 100_000 }).catch(() => undefined)
+  const servers = named?.status === 200 ? json(named.text)?.authorization_servers : undefined
+  const issuer = Array.isArray(servers) && servers.length > 0 ? endpointOrigin(servers[0]) : pds
+  if (!issuer) throw new Error('colibri http: the account server names a sign-in server by something other than its origin')
+  const meta = await get(`${issuer}/.well-known/oauth-authorization-server`, { maxBytes: 100_000 })
+  const m = meta.status === 200 ? json(meta.text) : undefined
+  const at = (v: unknown): string | undefined => {
+    if (typeof v !== 'string' || /[#@\\\s]/.test(v)) return undefined
+    try { const u = new URL(v); return u.origin === issuer && u.username === '' ? u.toString() : undefined } catch { return undefined }
+  }
+  // The sign-in server's document must be its own, and its endpoints must be at its own origin.
+  if (!m || typeof m.issuer !== 'string' || m.issuer.replace(/\/$/, '') !== issuer) throw new Error('colibri http: the sign-in server does not say who it is')
+  const token = at(m.token_endpoint)
+  if (!token) throw new Error('colibri http: the sign-in server does not say where to sign in')
+  const revocation = m.revocation_endpoint === undefined ? undefined : at(m.revocation_endpoint)
+  if (m.revocation_endpoint !== undefined && !revocation) throw new Error('colibri http: the sign-in server names a place to end grants that is not its own')
+  const pushed = m.pushed_authorization_request_endpoint === undefined ? undefined : at(m.pushed_authorization_request_endpoint)
+  const authorization = m.authorization_endpoint === undefined ? undefined : at(m.authorization_endpoint)
+  if ((m.pushed_authorization_request_endpoint !== undefined && !pushed) || (m.authorization_endpoint !== undefined && !authorization)) throw new Error('colibri http: the sign-in server names a place to ask for consent that is not its own')
+  return { issuer, token, ...(revocation ? { revocation } : {}), ...(pushed ? { pushed } : {}), ...(authorization ? { authorization } : {}) }
+}
+
 export function createColibriHttpTransport(opts: ColibriHttpOptions): ColibriTransport {
   const now = opts.now ?? Date.now
   const cap = opts.maxBytes ?? 2_000_000
@@ -411,12 +489,7 @@ export function createColibriHttpTransport(opts: ColibriHttpOptions): ColibriTra
   const failTtl = opts.resolveFailTtlMs ?? 30_000
   const timeoutMs = opts.timeoutMs ?? 30_000
   const allowLoopbackHttp = opts.allowLoopbackHttp === true
-  // With a proxy set for the process, Node sends every request to the proxy, and the address that
-  // was checked here is never the one connected to. This transport does not run like that.
-  const env = opts.env ?? process.env
-  if (env.NODE_USE_ENV_PROXY && ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'].some((k) => env[k])) {
-    throw new Error('colibri http: a proxy is set for this process (NODE_USE_ENV_PROXY with HTTP_PROXY or HTTPS_PROXY), so requests would not go to the addresses that are checked; unset it to run this connector')
-  }
+  refuseProxy(opts.env ?? process.env)
 
   // Everything secret. forget() lets go of all of it.
   // One life of the keys. forget() ends it: every request begun in it is given up, and loads and uses no key after.
@@ -429,17 +502,10 @@ export function createColibriHttpTransport(opts: ColibriHttpOptions): ColibriTra
   const accounts = new Map<string, { facts: AccountFacts; at: number }>()
   const failed = new Map<string, number>()
   const looking = new Map<string, Promise<AccountFacts>>()
-  let oauth: { token: string; revocation?: string; at: number } | undefined
+  let oauth: (OauthEndpoints & { at: number }) | undefined
 
   type Ask = Omit<HttpAsk, 'maxBytes' | 'allowLoopbackHttp' | 'resolve' | 'timeoutMs'> & { maxBytes?: number }
   const ask = (mine: AbortController, url: string, a: Ask): Promise<HttpAnswer> => httpSend(url, { ...a, signal: a.signal ? AbortSignal.any([mine.signal, a.signal]) : mine.signal, maxBytes: a.maxBytes ?? cap, allowLoopbackHttp, resolve: opts.resolve, timeoutMs })
-  /** A JSON object, or undefined for anything else. */
-  const json = (text: string): Record<string, unknown> | undefined => {
-    try {
-      const v: unknown = JSON.parse(text)
-      return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined
-    } catch { return undefined }
-  }
   const keep = <V>(map: Map<string, V>, key: string, value: V): void => {
     map.delete(key)
     map.set(key, value)
@@ -467,14 +533,7 @@ export function createColibriHttpTransport(opts: ColibriHttpOptions): ColibriTra
     if (under) return under
     const found = (async (): Promise<AccountFacts> => {
       try {
-        let res: HttpAnswer
-        if (/^did:plc:[a-z2-7]{24}$/.test(did)) res = await ask(mine, `${plc}/${did}`, { method: 'GET', headers: { accept: 'application/json' }, maxBytes: 100_000, anyAddress: true })
-        else {
-          const url = didWebUrl(did, allowLoopbackHttp)
-          if (!url) throw new Error('unknown kind')
-          res = await ask(mine, url, { method: 'GET', headers: { accept: 'application/json' }, maxBytes: 100_000 })
-        }
-        const facts = res.status === 200 ? accountFacts(json(res.text), did) : undefined
+        const facts = await readAccount(did, { plc, allowLoopbackHttp }, (url, o) => ask(mine, url, { method: 'GET', headers: { accept: 'application/json' }, ...o }))
         if (!facts) throw new Error('no facts')
         keep(accounts, did, { facts, at: now() })
         failed.delete(did)
@@ -493,27 +552,10 @@ export function createColibriHttpTransport(opts: ColibriHttpOptions): ColibriTra
   }
 
   /** Where this account's server takes sign-ins and ends grants. Both must be at the origin of whoever signs its accounts in. */
-  async function endpoints(mine: AbortController, signal?: AbortSignal): Promise<{ token: string; revocation?: string }> {
+  async function endpoints(mine: AbortController, signal?: AbortSignal): Promise<OauthEndpoints> {
     if (oauth && now() - oauth.at < ttl) return oauth
     const { pds } = await accountOf(opts.did, mine, signal)
-    // The server names who signs its accounts in. Where it does not say, it does so itself.
-    const named = await ask(mine, `${pds}/.well-known/oauth-protected-resource`, { method: 'GET', signal, maxBytes: 100_000 }).catch(() => undefined)
-    const servers = named?.status === 200 ? json(named.text)?.authorization_servers : undefined
-    const issuer = Array.isArray(servers) && servers.length > 0 ? endpointOrigin(servers[0]) : pds
-    if (!issuer) throw new Error('colibri http: the account server names a sign-in server by something other than its origin')
-    const meta = await ask(mine, `${issuer}/.well-known/oauth-authorization-server`, { method: 'GET', signal, maxBytes: 100_000 })
-    const m = meta.status === 200 ? json(meta.text) : undefined
-    const at = (v: unknown): string | undefined => {
-      if (typeof v !== 'string' || /[#@\\\s]/.test(v)) return undefined
-      try { const u = new URL(v); return u.origin === issuer && u.username === '' ? u.toString() : undefined } catch { return undefined }
-    }
-    // The sign-in server's document must be its own, and its endpoints must be at its own origin.
-    if (!m || typeof m.issuer !== 'string' || m.issuer.replace(/\/$/, '') !== issuer) throw new Error('colibri http: the sign-in server does not say who it is')
-    const token = at(m.token_endpoint)
-    if (!token) throw new Error('colibri http: the sign-in server does not say where to sign in')
-    const revocation = m.revocation_endpoint === undefined ? undefined : at(m.revocation_endpoint)
-    if (m.revocation_endpoint !== undefined && !revocation) throw new Error('colibri http: the sign-in server names a place to end grants that is not its own')
-    oauth = { token, ...(revocation ? { revocation } : {}), at: now() }
+    oauth = { ...(await oauthEndpoints(pds, (url, o) => ask(mine, url, { method: 'GET', signal, ...o }))), at: now() }
     return oauth
   }
 
@@ -546,7 +588,7 @@ export function createColibriHttpTransport(opts: ColibriHttpOptions): ColibriTra
   }
   const form = (fields: Record<string, string>): string => new URLSearchParams(fields).toString()
   /** What has to be known before a grant can be sent anywhere. A failure here means the grant was not sent. */
-  async function ready(mine: AbortController, signal?: AbortSignal): Promise<{ at: { token: string; revocation?: string }; k: P256 }> {
+  async function ready(mine: AbortController, signal?: AbortSignal): Promise<{ at: OauthEndpoints; k: P256 }> {
     try {
       return { at: await endpoints(mine, signal), k: await key(mine) }
     } catch (err) {
