@@ -256,9 +256,9 @@ page, with no command line:
    space reference, `at:space/…`; a web link to the channel is not taken yet), and who can approve
    (the admins' account ids).
 3. Under **More**, **Model and budget**: the model, and the path of the model key file.
-4. **Sign in as the bot**. A new tab opens on the bot account's own server. Approve there signed
-   in as the bot account, not as yourself. The page waits, then says it is signed in, or says in
-   one card why not.
+4. **Sign in as the bot**, then **Open the sign-in tab**: the tab is on the bot account's own
+   server. Approve there signed in as the bot account, not as yourself. The page waits, then
+   says it is signed in, or says in one card why not.
 5. **Start**. While it runs the page says who it hears and how many of them it cannot hear yet.
    A refused start is one card with what to do next.
 6. **Stop**, then under **More**, **Sign the bot out** and **Remove**. An agent whose bot is

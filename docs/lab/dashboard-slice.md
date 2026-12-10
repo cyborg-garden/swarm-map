@@ -177,7 +177,7 @@ removed from the Harnesses page.
   nothing in the browser turns Colibri on. With Colibri chosen the form asks for the name, and
   keeps the harness and the description under **More**.
 - **Which page.** The fleet row of an agent says where it is (`platform`). An agent on Colibri
-  gets the Colibri page; every other door agent gets the page it always had.
+  gets the Colibri page; every other door agent gets the door agent page.
 
 #### The page of an agent on Colibri
 
@@ -196,9 +196,11 @@ removed from the Harnesses page.
 - **One card**, when something needs doing: why a save, a sign-in, a start or a sign-out was
   refused, or that the model is still to choose. Where a start is refused for several reasons
   the card shows the one to act on first: the sign-in, then the channel listing the bot, then
-  who can approve, then the rest. A sentence that names a command or a tab for a terminal has a
-  page's own wording (`COLIBRI_PAGE_GUIDANCE`): the page says to sign in as the bot with its
-  button. The hints show what an account id and a channel reference look like, with made-up
+  who can approve, then the rest. Every word a route can
+  return has a sentence in the page's own words (`COLIBRI_PAGE_GUIDANCE` for a start, and the
+  sign-in and sign-out tables): it says bot account, channel and who can approve, names the
+  page's own button and toggle, and uses no other name for those things. What a terminal is
+  told keeps the launcher's words. The hints show what an account id and a channel reference look like, with made-up
   values, and say nothing of where another app shows them. While the agent runs and nothing needs doing,
   the card says who it hears and how many of the people listed it cannot hear yet, as counts.
 
@@ -206,10 +208,21 @@ Everything else is under **More**, closed, each part closed in turn: the model a
 else is heard, the persona, the tools, details of the cell and the room, the log, the receipts,
 the supervisor command, and signing out and removing.
 
-- **Signing in.** The page posts to `.../door/consent`, opens the address it is given in a new
-  tab (`noopener,noreferrer`), and asks `GET .../door/consent` every two seconds until the
-  sign-in is settled or the page is left. **Cancel** is offered while it waits. The address is a
-  link's target only and is not written on the page.
+- **Signing in.** The page posts to `.../door/consent` and opens nothing itself. The address
+  comes with the page's view, and the page makes one link of it, **Open the sign-in tab**
+  (`noopener noreferrer`), which the operator clicks: a tab opened by an answer and not by a
+  click is one a browser may block. The page looks at the address again before it is a link, and
+  one that is not `https:` is a plain card and no link. While it waits the page asks
+  `GET .../door/consent`: one request at a time, two seconds after the last answer, twice as
+  long after each answer that fails up to thirty seconds, and not while the tab is hidden. A
+  settled answer makes the page read its view again; what the page shows of the sign-in is
+  what that view says, and nothing it remembers. **Cancel** is offered while it waits. The
+  address is a link's target only and is not written on the page.
+- **A refused save.** The reasons come under the names of settings. The page shows no name:
+  it says which fields to check by their labels, and beside each of the three fields says why
+  in its own words, worked out from what is in the field. What cannot be added to who can
+  approve (the bot account itself, or what is no account id) stays in the box with the reason
+  under it.
 - **Refusals.** A card shows the sentence the route gives for the word, as it is. The page reads
   the word and never the sentence. The lines a refused start answers with are not drawn: the
   refusal is read from `GET .../door/colibri`, where each line is a word and its sentence, or the
