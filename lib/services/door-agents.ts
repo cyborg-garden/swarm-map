@@ -882,6 +882,15 @@ export class DoorAgentService implements DoorRuntimeAdapter {
       if (input.version !== current.version) {
         throw new DoorError(409, 'Not saved. The rules were changed somewhere else since this page loaded. Reload and try again')
       }
+      // The child of a sign-in has read the config and holds the grant's lock: the rules stay as they are until it has ended.
+      if (this.consentUnderWay(id)) throw new DoorError(409, 'Not saved. A sign-in as the bot is under way for this agent. Finish it in the browser, or cancel it, then save again')
+      // A grant is for one account in one room. One that is stored would be left behind by a change of either, good at the old account's server.
+      if (isColibriRecord(current) && fs.existsSync(this.signInFiles(id).grantFile)) {
+        const [was, next] = [current.rules.colibri, (checked.rules as ColibriDoorRecord['rules']).colibri]
+        if (was.did !== next.did || was.space !== next.space) {
+          throw new DoorError(409, 'Not saved. The stored sign-in was given by the bot account for the room on record, and would not fit the new one. Sign the bot out first, then save again')
+        }
+      }
       // The check held the rules to the record's own surface, so what is stored is a record of the same kind.
       const next = { ...current, rules: checked.rules!, secrets: checked.secrets!, version: current.version + 1, updatedAt: this.now().toISOString() } as StoredDoorRecord
       const status = this.statusOf(id, current)

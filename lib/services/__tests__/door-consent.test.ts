@@ -358,6 +358,42 @@ describe('signing in as the bot, with a launcher that says what it is told to', 
   })
 })
 
+describe('saving rules, and removing, around a sign-in', () => {
+  const save = (w: World, colibri: Record<string, unknown>, version: number) =>
+    w.svc.saveRules('h_pi_one', { rules: { ...COLIBRI_RULES, colibri: { ...COLIBRI_RULES.colibri, ...colibri } }, secrets: { modelKeyFile: modelKeyFile() }, version })
+
+  it('a rules save is refused while a sign-in is under way, and goes through once it has ended', async () => {
+    const w = world()
+    await filled(w)
+    await w.svc.consentStart('h_pi_one')
+    const err = await refusal(() => save(w, { botLoopLimit: 3 }, 2))
+    expect([err.status, err.message]).toEqual([409, 'Not saved. A sign-in as the bot is under way for this agent. Finish it in the browser, or cancel it, then save again'])
+    await w.svc.consentCancel('h_pi_one')
+    expect((await save(w, { botLoopLimit: 3 }, 2)).record.version).toBe(3)
+  })
+
+  it('with a sign-in stored, a save that changes the bot account or the room is refused: sign the bot out first', async () => {
+    const w = world()
+    await filled(w)
+    w.signIn()
+    for (const change of [{ did: 'did:plc:otherotherotherotherothe' }, { space: FAKE_ROOM.replace('/garden', '/greenhouse') }]) {
+      const err = await refusal(() => save(w, change, 2))
+      expect([err.status, err.message]).toEqual([409, 'Not saved. The stored sign-in was given by the bot account for the room on record, and would not fit the new one. Sign the bot out first, then save again'])
+    }
+    expect(w.svc.colibriView('h_pi_one').record.version).toBe(2)
+  })
+
+  it('with a sign-in stored, any other rule change still saves, and with none stored the account and the room can change', async () => {
+    const w = world()
+    await filled(w)
+    w.signIn()
+    expect((await save(w, { botLoopLimit: 3, adminDids: ['did:plc:adminadminadminadminadmi', 'did:plc:otherotherotherotherothe'] }, 2)).record.version).toBe(3)
+    fs.rmSync(w.files.grantFile)
+    expect((await save(w, { did: 'did:plc:otherotherotherotherothe', space: FAKE_ROOM.replace('/garden', '/greenhouse') }, 3)).record.version).toBe(4)
+  })
+
+})
+
 describe('the address of the consent page', () => {
   it('is taken only when it is an https address with no sign-in in it', () => {
     expect(consentUrlProblem(CONSENT_PAGE)).toBeUndefined()
