@@ -1,6 +1,7 @@
 // One agent in one Discord channel: check it, start it, stop it. A config for
 // a Colibri channel (config.colibri.example.json) is read and checked by
-// `dry-run`, which prints its policy; `start` refuses it. The harness
+// `dry-run`, which prints its policy; `start` refuses it. `consent` and
+// `revoke` get and end the grant such an agent signs in with. The harness
 // is Pi unless the config names another: `"harness": "letta-code"` or
 // `"harness": "opencode"`.
 //
@@ -12,16 +13,22 @@
 //   node lib/lab/pi-discord/cli.ts stop     --config <file>      the kill switch
 //   node lib/lab/pi-discord/cli.ts status   --config <file>
 //   node lib/lab/pi-discord/cli.ts receipts --config <file> [--last 20]
+//   node lib/lab/pi-discord/cli.ts consent  --config <file> [--paste] [--replace]   Colibri: get the sign-in grant
+//   node lib/lab/pi-discord/cli.ts revoke   --config <file>                         Colibri: end it
 //
 // The config holds ids and limits (config.example.json). The bot token and
 // the model key are read from two files, named by SMLAB_DISCORD_TOKEN_FILE
-// and SMLAB_MODEL_KEY_FILE. See docs/lab/pi-discord.md.
+// and SMLAB_MODEL_KEY_FILE. See docs/lab/pi-discord.md. A Colibri grant and
+// its key are kept in two more, named by SMLAB_COLIBRI_GRANT_FILE and
+// SMLAB_COLIBRI_DPOP_FILE. See docs/lab/colibri.md.
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { createInterface } from 'node:readline/promises'
 import { botsLine, channelIdsOf, channelRulesOf, chatOf, harnessLines, harnessOf, parseConfig, policyFor, reducedRoomsOf, statusLine, toolsLine, type LabConfig } from './config.ts'
 import { DEFAULT_HARNESS, isLauncherHarness, LAUNCHER_HARNESSES } from './harnesses.ts'
 import { startProblem } from './surfaces.ts'
+import { consentCommand, revokeCommand, type GrantCommand } from './colibri.ts'
 import { alive, prepareStateDir, readRun, REPO_ROOT, sealChecks, start, stopRun, type Check } from './launch.ts'
 import { buildImages, dockerProblems, docker, launcherImages } from './cell.ts'
 import { MODEL_KEY_FILE_ENV, readSecretFile, SEARCH_KEY_FILE_ENV, secretFileProblem, TOKEN_FILE_ENV } from './secrets.ts'
@@ -189,6 +196,27 @@ function receipts(): void {
   }
 }
 
+/** What the two grant commands are given: the config's `colibri` block, and nothing that allows a server on this machine. */
+function grantCommand(name: string): GrantCommand {
+  const config = loadConfig()
+  if (!('colibri' in config)) return fail(`${name}: this config is not for a Colibri channel`)
+  return { colibri: config.colibri, env: process.env, repoRoot: REPO_ROOT, say }
+}
+
+async function consent(): Promise<void> {
+  const o = grantCommand('consent')
+  // On a machine with no browser, the address the browser ends on is read here instead of listened for.
+  const paste = !rest.includes('--paste') ? undefined : async (signal: AbortSignal): Promise<string> => {
+    const rl = createInterface({ input: process.stdin, output: process.stdout })
+    try { return await rl.question('> ', { signal }) } finally { rl.close() }
+  }
+  try { await consentCommand({ ...o, paste, replace: rest.includes('--replace') }) } catch (err) { fail(`consent: ${(err as Error).message}`) }
+}
+
+async function revoke(): Promise<void> {
+  try { await revokeCommand(grantCommand('revoke')) } catch (err) { fail(`revoke: ${(err as Error).message}`) }
+}
+
 switch (command) {
   case 'build': {
     const harness = flag('harness') ?? DEFAULT_HARNESS
@@ -201,5 +229,7 @@ switch (command) {
   case 'stop': process.exit(await stopRun(stateDirFor(loadConfig()), say) ? 0 : 1); break
   case 'status': await status(); break
   case 'receipts': receipts(); break
-  default: fail('usage: cli.ts build [--harness <name>] | dry-run|start|stop|status|receipts --config <file> [--state <folder>]', 2)
+  case 'consent': await consent(); process.exit(0); break
+  case 'revoke': await revoke(); process.exit(0); break
+  default: fail('usage: cli.ts build [--harness <name>] | dry-run|start|stop|status|receipts --config <file> [--state <folder>] | consent [--paste] [--replace]|revoke --config <file>', 2)
 }
