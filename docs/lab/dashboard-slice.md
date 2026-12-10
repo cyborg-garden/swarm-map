@@ -118,8 +118,12 @@ Colibri agent: this is the services layer (`lib/services/door-colibri.ts`, `door
   config and start script, the dry run's variables, the fleet row and the view are the same bytes.
 - A `colibri` block is refused on save as any setting the launcher's config does not have, and
   `create` refuses to make a Colibri agent, in one plain sentence.
-- A Colibri record already on disk is listed, stopped, with that sentence as its note. It cannot
-  be started or saved. It can be stopped and removed.
+- A Colibri record already on disk is kept as it is. It is listed, stopped, with that sentence
+  as its note; its status is read, and it can be stopped and removed. What it left is read as
+  any door agent's is: usage, logs, receipts, and its notes, on the page and as a download.
+- Everything else about it is refused with status 409: a start, a save of rules, `view` and
+  `colibriView` (so no sign-in command is given), and a save or a wipe of notes or of the
+  scratch folder.
 
 **With the switch on:**
 

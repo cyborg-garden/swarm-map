@@ -112,6 +112,8 @@ function stubLauncher(): DoorLauncher {
 }
 
 beforeEach(() => {
+  // The Colibri switch is off here whatever the shell that runs the tests has set, and is put back after.
+  vi.stubEnv('SWARM_MAP_COLIBRI', '')
   tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'door-agents-')))
   dataDir = path.join(tmp, 'data')
   fs.mkdirSync(dataDir)
@@ -139,7 +141,10 @@ beforeEach(() => {
     nameTaken: (name) => storage.read<Array<{ name?: string }>>('harnesses.json', []).some((h) => h.name === name),
   })
 })
-afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }))
+afterEach(() => {
+  vi.unstubAllEnvs()
+  fs.rmSync(tmp, { recursive: true, force: true })
+})
 
 const filled = async () => {
   svc.create('pi-one')

@@ -6,7 +6,7 @@
  * script are written from it. The record names two secret files by path and
  * never holds what is in them.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -29,8 +29,15 @@ const RULES = {
 }
 
 let tmp: string
-beforeEach(() => { tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'door-record-'))) })
-afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }))
+beforeEach(() => {
+  // The Colibri switch is off here whatever the shell that runs the tests has set, and is put back after.
+  vi.stubEnv('SWARM_MAP_COLIBRI', '')
+  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'door-record-')))
+})
+afterEach(() => {
+  vi.unstubAllEnvs()
+  fs.rmSync(tmp, { recursive: true, force: true })
+})
 
 describe('a draft', () => {
   it('is named, typed and not yet startable', () => {

@@ -4,8 +4,12 @@
  *
  * The switch. A Colibri record is made, saved and started only where
  * SWARM_MAP_COLIBRI is `1`. Anything else is off, and off is the default: a
- * Colibri record that is already on disk is then listed and can be stopped
- * and removed, and nothing else.
+ * Colibri record that is already on disk is then kept as it is. It is listed,
+ * its status is read, and it can be stopped and removed. What it left is
+ * read as any door agent's is: usage, logs, receipts, and its notes, on the
+ * page and as a download. Everything else is refused: a start, a save of
+ * rules, either view (so no sign-in command is given), and a save or a wipe
+ * of notes or of the scratch folder.
  *
  * The sign-in files. An agent on Colibri signs in with a grant and the key
  * the grant is bound to. The launcher's `consent` writes both, and replaces

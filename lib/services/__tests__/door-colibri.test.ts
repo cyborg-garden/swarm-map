@@ -14,6 +14,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { DPOP_FILE_ENV, GRANT_FILE_ENV, START_REFUSALS, START_WARNINGS, surfaceStatusFile } from '@/lib/lab/pi-discord/colibri'
+import { roomFolder } from '@/lib/door/memory'
 import { parseConfig, policyFor } from '@/lib/lab/pi-discord/config'
 import { AuditService } from '../audit'
 import { DoorAgentService, DoorError } from '../door-agents'
@@ -179,14 +180,52 @@ describe('with the switch off', () => {
     const saved = await refusal(() => w.svc.saveRules('h_pi_one', { rules: COLIBRI_RULES, secrets: { modelKeyFile: modelKeyFile() }, version: 1 }))
     expect([saved.status, saved.message]).toEqual([409, `Not saved. ${COLIBRI_OFF}`])
     expect(calls).toEqual([])
-    // What a page would be given says the same, first.
-    const view = w.svc.colibriView('h_pi_one')
-    expect(view.colibri).toMatchObject({ available: false, unavailable: COLIBRI_OFF })
-    expect(view.problems.rules[0]).toBe(COLIBRI_OFF)
+    // Neither view is given: not the Discord one, and not the Colibri one with its sign-in command.
+    for (const view of [() => w.svc.view('h_pi_one'), () => w.svc.colibriView('h_pi_one')]) expect((await refusal(view)).status).toBe(409)
+    const viewed = await refusal(() => w.svc.colibriView('h_pi_one'))
+    expect(viewed.message).toBe(COLIBRI_OFF)
+    expect(JSON.stringify([viewed.message, viewed.details ?? []])).not.toContain('consent')
     // It can still be stopped and removed.
     await w.svc.stop('h_pi_one')
     expect(await w.svc.remove('h_pi_one')).toEqual({ removed: true })
     expect(w.svc.list()).toEqual([])
+  })
+
+  it('what is kept of a switched-off Colibri agent can be read, and none of it is changed: usage, logs, receipts and notes answer, a save or a wipe is refused', async () => {
+    const w = world()
+    colibriOnDisk(w)
+    const ROOM = 'room-one'
+    const notes = path.join(w.paths().memory, roomFolder(ROOM))
+    fs.mkdirSync(notes, { recursive: true })
+    fs.writeFileSync(path.join(notes, 'room.json'), JSON.stringify({ key: ROOM }))
+    fs.writeFileSync(path.join(notes, 'room.md'), 'a kept note\n')
+    // Read-only, and the same as for any door agent.
+    expect(w.svc.usage('h_pi_one')).toMatchObject({ budgetMonthlyUsd: 5 })
+    expect(w.svc.logs('h_pi_one', 10)).toBe('')
+    expect(w.svc.receipts('h_pi_one', 10)).toEqual([])
+    const memory = w.svc.memory('h_pi_one')
+    expect(memory.rooms.length).toBe(1)
+    expect(w.svc.memoryMarkdown('h_pi_one').text).toContain('a kept note')
+    // Anything that would change what is kept is refused, with the one sentence.
+    const room = memory.rooms[0].key
+    const changes: Array<[string, () => unknown]> = [
+      ['a save of notes', () => w.svc.saveMemory('h_pi_one', { room, files: { room: 'other' } })],
+      ['a wipe of one room', () => w.svc.wipeMemory('h_pi_one', room)],
+      ['a wipe of every room', () => w.svc.wipeMemory('h_pi_one')],
+      ['a wipe of the scratch folder', () => w.svc.wipeScratch('h_pi_one')],
+      ['the wipe button, by room', () => w.svc.wipe('h_pi_one', { room, all: null })],
+      ['the wipe button, for all notes', () => w.svc.wipe('h_pi_one', { room: null, all: 'notes' })],
+      ['the wipe button, for scratch', () => w.svc.wipe('h_pi_one', { room: null, all: 'scratch' })],
+    ]
+    for (const [what, change] of changes) {
+      const err = await refusal(change)
+      expect([what, err.status, err.message]).toEqual([what, 409, `Not changed. ${COLIBRI_OFF}`])
+    }
+    expect(fs.readFileSync(path.join(notes, 'room.md'), 'utf8')).toBe('a kept note\n')
+    // With the switch on, the same save goes through.
+    on()
+    expect(w.svc.saveMemory('h_pi_one', { room, files: { room: 'other' } }).rooms.length).toBe(1)
+    expect(w.svc.colibriView('h_pi_one').colibri.signIn.stored).toBe(false)
   })
 
   it('a record that names both surfaces, or a colibri block that is no block, is no record: listed as stopped, and nothing is read out of it', () => {
@@ -341,7 +380,6 @@ describe('with the switch on, a Colibri record', () => {
     const view = w.svc.colibriView('h_pi_one')
     expect(view.record.rules.colibri.space).toBe(COLIBRI.space)
     expect(view.colibri).toEqual({
-      available: true,
       signIn: {
         stored: false, grantFile: w.files().grantFile, dpopFile: w.files().dpopFile,
         command: `${GRANT_FILE_ENV}='${w.files().grantFile}' ${DPOP_FILE_ENV}='${w.files().dpopFile}' '/fake/node' '/fake/repo/lib/lab/pi-discord/cli.ts' consent --config '${w.paths().config}'`,
@@ -633,10 +671,16 @@ describe('what to do next, for each word the launcher can give', () => {
       'colibri: WARNING: some admins cannot be heard code=warn-approvers-unheard',
       'FAIL  again code=old-client',
       'FAIL  a line that says code=locked in the middle and ends otherwise',
+      // What a room or a server put in a line is not the word: only the launcher's own, at the very end, is.
+      'colibri: the room said "no code=locked" and the start went on code=not-listed',
+      'colibri: the room said "it ended code=locked" then more',
+      'colibri: the room said code=locked code=made-up',
       'FAIL  code=made-up',
       'FAIL  code=constructor',
       'RESULT: not ready.',
-    ])).toEqual(['old-client', 'warn-approvers-unheard'])
+    ])).toEqual(['old-client', 'warn-approvers-unheard', 'not-listed'])
+    expect(colibriCodesIn(['x code=locked y code=scope'])).toEqual(['scope'])
+    expect(colibriCodesIn(['x code=locked y code=nothing-known'])).toEqual([])
   })
 })
 

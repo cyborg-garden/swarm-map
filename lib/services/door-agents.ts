@@ -93,10 +93,6 @@ export interface DoorAgentView<R extends StoredDoorRecord = DoorRulesRecord> {
  */
 export interface ColibriAgentView extends DoorAgentView<ColibriDoorRecord> {
   colibri: {
-    /** False while the switch is off: the record is kept and shown, and cannot be started or edited. */
-    available: boolean
-    /** Why it is not available, in one sentence. */
-    unavailable?: string
     /** Signing in as the bot: whether a grant and its key are stored, where, and the one command that stores them. */
     signIn: { stored: boolean; grantFile: string; dpopFile: string; command: string }
     /** What the door last wrote down about the room. Null when nothing is on record. */
@@ -194,6 +190,17 @@ export class DoorAgentService implements DoorRuntimeAdapter {
   private record(id: string): DoorRulesRecord {
     const record = this.stored(id)
     if (isColibriRecord(record)) throw new DoorError(409, 'This agent is on Colibri. Its rules are not Discord rules: they are read with colibriView')
+    return record
+  }
+
+  /**
+   * The record, for something that changes what is kept of the agent. An agent on Colibri is kept as
+   * it is while the switch is off, so the change is refused.
+   */
+  private changeable(id: string): StoredDoorRecord {
+    const record = this.stored(id)
+    const off = surfaceProblem(record)
+    if (off !== undefined) throw new DoorError(409, `Not changed. ${off}`)
     return record
   }
 
@@ -445,22 +452,18 @@ export class DoorAgentService implements DoorRuntimeAdapter {
   /**
    * Everything a page shows for an agent on Colibri: what `view` holds for any door agent, and beside
    * it whether someone has signed in as the bot, the command that does, and what the door last wrote
-   * down about the room. With the switch off it is still answered, and says that the agent cannot be
-   * started or edited here. An agent on Discord is refused: `view` is for those.
+   * down about the room. With the switch off it is refused, as `view` is: the rules are not edited
+   * here then, and the sign-in command is not given. An agent on Discord is refused: `view` is for those.
    */
   colibriView(id: string): ColibriAgentView {
     const record = this.stored(id)
     if (!isColibriRecord(record)) throw new DoorError(409, 'This agent is on Discord. It is read with view')
+    const off = surfaceProblem(record)
+    if (off !== undefined) throw new DoorError(409, off)
     const files = this.signInFiles(id)
-    const unavailable = surfaceProblem(record)
-    const view = this.viewOf(record)
     return {
-      ...view,
-      // What stands between the record and a start begins with the switch.
-      problems: unavailable === undefined ? view.problems : { ...view.problems, rules: [unavailable, ...view.problems.rules] },
+      ...this.viewOf(record),
       colibri: {
-        available: unavailable === undefined,
-        ...(unavailable === undefined ? {} : { unavailable }),
         signIn: { stored: colibriSignedIn(files), grantFile: files.grantFile, dpopFile: files.dpopFile, command: this.grantCommand('consent', id) },
         room: colibriRoomView(doorAgentPaths(this.dataDir, id).stateDir),
       },
@@ -508,7 +511,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
 
   /** Replace one room's notes with what was written on the page. Checked as the door checks a note: size, and no secret. */
   saveMemory(id: string, input: { room: unknown; files: unknown }, opts: ActorOpts = {}): DoorMemoryView {
-    const record = this.stored(id)
+    const record = this.changeable(id)
     const store = this.notesStore(id)
     const known = store.rooms().map((r) => r.key)
     if (typeof input.room !== 'string' || !known.includes(input.room)) throw new DoorError(404, 'No notes are kept for that room')
@@ -522,7 +525,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
 
   /** Remove one room's notes, or all of them. A running door reads its notes for every turn, so this counts at once. */
   wipeMemory(id: string, room?: unknown, opts: ActorOpts = {}): DoorMemoryView {
-    const record = this.stored(id)
+    const record = this.changeable(id)
     const store = this.notesStore(id)
     if (room !== undefined) {
       if (typeof room !== 'string' || !store.rooms().some((r) => r.key === room)) throw new DoorError(404, 'No notes are kept for that room')
@@ -539,7 +542,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
    * again when it stops, so a wipe then would not be a wipe.
    */
   wipeScratch(id: string, opts: ActorOpts = {}): DoorMemoryView {
-    const record = this.stored(id)
+    const record = this.changeable(id)
     if (this.statusOf(id, record).state === 'running') throw new DoorError(409, 'Stop the agent first. Its scratch folder is kept again when it stops, so wiping it now would not empty it')
     fs.rmSync(doorAgentPaths(this.dataDir, id).keptScratch, { force: true })
     fs.rmSync(doorAgentPaths(this.dataDir, id).keptScratchRules, { force: true })
@@ -552,7 +555,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     if (what.room !== null) return this.wipeMemory(id, what.room, opts)
     if (what.all === 'notes') return this.wipeMemory(id, undefined, opts)
     if (what.all === 'scratch') return this.wipeScratch(id, opts)
-    this.stored(id)
+    this.changeable(id)
     throw new DoorError(400, 'Say what to wipe: ?room=<key>, ?all=notes or ?all=scratch')
   }
 
