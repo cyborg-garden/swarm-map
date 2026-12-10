@@ -282,7 +282,7 @@ A look-up (`lib/door/connectors/colibri-handle.ts`) contacts these, and nothing 
 | The handle's own host | `https://<handle>/.well-known/atproto-did` | Which account the handle names |
 | The system's name servers | the text records of `_atproto.<handle>` | The same, the other way AT Protocol allows |
 | The DID directory, for a `did:plc` account | `<plcUrl>/<account id>`, with the `plcUrl` of the agent's record, `https://plc.directory` where none is set | The account's own document |
-| The account's own host, for a `did:web` account | `https://<host>/.well-known/did.json` | The account's own document |
+| The account's own host, for a `did:web` account with no port | `https://<host>/.well-known/did.json` | The account's own document |
 
 It is checked both ways. The handle's host and the name system are both asked; one answer is
 enough, and two that name different accounts are refused. Then the account's document must be
@@ -296,22 +296,29 @@ private use (`.local`, `.internal`, `.localhost`, `.test`, `.example`, `.invalid
 `.arpa`, `.alt`). So a look-up is aimed at a host name on port 443 at one fixed path, and never
 at an address written as numbers, a port, a path or a user. Every request goes through the
 transport's guarded sender (see The HTTP transport): https only, every address of the host a
-public one, no redirect followed, four seconds at most, and an answer cut at 1000 bytes from the
-handle's host and 8000 for a document. Each place is asked once. Only the directory, which is
-set by whoever runs Swarm Map, is not held to the public-address rule. With a proxy set for the
-process no look-up is made.
+public one, no redirect followed, and an answer cut at 1000 bytes from the handle's host and
+8000 for a document. Each place is asked once, on port 443 only: a `did:web` account that names
+a port is not read. Each request, and the question to the name servers, has four seconds. The
+handle's host and the name servers are asked at the same time and the document after, so a whole
+look-up ends within about eight seconds. Only the directory, which is set by whoever runs Swarm
+Map, is not held to the public-address rule. No look-up is made, and nothing is sent, in a
+process where `NODE_USE_ENV_PROXY` is set together with `HTTP_PROXY`, `HTTPS_PROXY`,
+`http_proxy` or `https_proxy`: requests would then go to the proxy and not to the addresses that
+were checked. The page is told so in one sentence.
 
 `POST /api/harnesses/:id/door/lookup` with `{ "handle": "…" }` answers `{ "account", "handle" }`,
 or one sentence under `error`: nothing else that a host, a name server or the directory sent is
 in an answer. It is behind the switch, the session, the page's header and its own-origin check,
-as signing in is. One signed-in person may look up six handles in a row, and one more every ten
+as signing in is. One signed-in person, counted by the account's id and not by its name (the
+shared operator token counts as one), may look up six handles in a row, and one more every ten
 seconds after that; past it the route answers 429. An account id typed directly is saved as it
 is and makes no request.
 
 #### Channel links
 
-The channel can be pasted as a link to it on Colibri's web app. Colibri's address for a channel
-is `https://colibri.social/app/c/<community account>/<space type>/<key>`, and for one message in
+The channel can be pasted as a link to it on Colibri's web app, at either host the app is served
+from: `colibri.social` or `spaces.colibri.social`. Colibri's address for a channel is
+`https://<host>/app/c/<community account>/<space type>/<key>`, and for one message in
 it the same with `/m/<message key>` after. Those three parts are the three parts of the space
 reference, so the page reads `at:space/<community account>/<space type>/<key>` out of the link
 as it is pasted (`channelFromLink`, `lib/lab/pi-discord/colibri-typed.ts`), shows the reference

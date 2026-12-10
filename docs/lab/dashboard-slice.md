@@ -197,7 +197,7 @@ removed from the Harnesses page.
   with the handle beside it as a label that is kept on the page and never saved. A refusal is
   one sentence under the field, and the handle stays in it. The three fields wait while a
   look-up is out. An account id typed directly makes no request.
-- **A link to the channel** on `colibri.social`, pasted into the channel field, is read as the
+- **A link to the channel** on `colibri.social` or `spaces.colibri.social`, pasted into the channel field, is read as the
   channel's space reference there and then, by its shape alone and with no request
   ([Channel links](colibri.md#channel-links)). The field shows the reference. Any other link is
   refused in one sentence.
@@ -273,7 +273,7 @@ all answer 409 while the switch is off.
 | `GET /api/harnesses/:id/door/consent` | How the sign-in stands |
 | `DELETE /api/harnesses/:id/door/consent` | Cancel a sign-in that is under way |
 | `POST /api/harnesses/:id/door/revoke` | Sign the bot out. With `{ "local": true }`: remove the two files from this machine instead |
-| `POST /api/harnesses/:id/door/lookup` with `{ "handle" }` | The account id a handle stands for, checked both ways, for a Swarm Map page only. Answers `{ account, handle }`, or 422 with one sentence; 429 after six in a row from one person. Nothing is saved |
+| `POST /api/harnesses/:id/door/lookup` with `{ "handle" }` | The account id a handle stands for, checked both ways, for a Swarm Map page only. Answers `{ account, handle }`, or 422 with one sentence; 429 after six in a row from one account. Nothing is saved |
 | `start`, `stop` and `DELETE` under `:id` | As for any door agent |
 
 **The dashboard never holds the grant.** Swarm Map runs the launcher's `consent --json-lines` and
