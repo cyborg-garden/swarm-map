@@ -21,11 +21,19 @@
  * of, as one word (START_REFUSALS, START_WARNINGS). The table here has one
  * short sentence for each, saying what to do next. No sentence of the
  * launcher's is ever matched.
+ *
+ * Signing in and out. The dashboard runs the launcher's `consent` and
+ * `revoke` as a child (door-launcher.ts) and reads the words the child
+ * prints. The child listens for the browser's answer, trades it, and writes
+ * the two files. The grant, its key, the code and the answer never pass
+ * through Swarm Map. The tables here have one sentence for each word either
+ * command can fail with.
  */
 import fs from 'fs'
 import path from 'path'
+import type { ConsentFailure } from '@/lib/door/connectors/colibri-consent'
 import {
-  DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, START_REFUSALS, START_WARNINGS, type StartRefusal, type StartWarning,
+  DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, START_REFUSALS, START_WARNINGS, type RevokeFailure, type StartRefusal, type StartWarning,
 } from '@/lib/lab/pi-discord/colibri'
 import { secretFileWriteProblem } from '@/lib/lab/pi-discord/secrets'
 
@@ -88,7 +96,7 @@ export function prepareColibriSecrets(files: ColibriSecretFiles, repoRoot: strin
   try {
     fs.mkdirSync(files.dir, { mode: 0o700 })
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return [`The folder for the sign-in files could not be made (${(err as NodeJS.ErrnoException).code ?? 'error'}): ${files.dir}`]
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return [`The folder for the sign-in files could not be made (${(err as NodeJS.ErrnoException).code ?? 'error'}): the "secrets" folder beside the agent's record, in Swarm Map's data folder`]
   }
   try {
     const stat = fs.lstatSync(files.dir)
@@ -227,3 +235,98 @@ export function colibriRoomView(stateDir: string): ColibriRoomView | null {
     warned: (s.warned ?? []).map((code) => ({ code, guidance: COLIBRI_GUIDANCE[code] })),
   }
 }
+
+// ---- Signing in as the bot, and signing it out ----
+
+/**
+ * What to do next, for each word the launcher's `consent` can fail with. One
+ * short sentence each, with no path and no command in it. A new word in the
+ * launcher does not compile until it has one here.
+ */
+export const CONSENT_GUIDANCE: Record<ConsentFailure, string> = {
+  'secret-files': 'The folder that holds the sign-in files is not safe to use. Check that this agent\'s folder in Swarm Map\'s data folder is yours alone, then sign in again.',
+  'locked': 'Another process is using this bot\'s sign-in. Stop the agent, or wait for the other sign-in to end, then sign in again.',
+  'already-stored': 'A sign-in is already stored for this bot. Sign the bot out first, then sign in again.',
+  'stored-unusable': 'The stored sign-in cannot be read, so it cannot be replaced. Remove this app from the bot account\'s own settings, clear the sign-in files here, then sign in again.',
+  'not-ended': 'The bot account\'s server did not confirm that the old sign-in is ended, so nothing was changed. Check the network, then try again.',
+  'server-not-found': 'The bot account\'s server could not be found. Check the bot account in the rules and the network, then sign in again.',
+  'server-refused': 'The bot account\'s server did not take the sign-in request. Sign in again; if it says the same, that server cannot be used with Swarm Map yet.',
+  'listener': 'Swarm Map could not open a port on this machine to take the browser\'s answer. Check that local ports are not blocked, then sign in again.',
+  'timed-out': 'Nobody finished the sign-in in the browser in time. Sign in again and finish within five minutes.',
+  'denied': 'The sign-in was declined at the consent page. Sign in again and choose to allow, signed in as the bot account.',
+  'answer-mismatch': 'The answer that came back did not belong to this sign-in. Sign in again and use only the address shown here.',
+  'wrong-account': 'The browser was signed in as another account than the bot\'s. Sign out there, sign in as the bot account, then sign in here again.',
+  'scope': 'The server gave the bot more or less access than Swarm Map asked for, so the sign-in was not kept. Sign in again and leave what is asked as it is.',
+  'not-stored': 'The sign-in was given but could not be saved on this machine. Check that the data folder can be written to, remove this app from the bot account\'s settings, then sign in again.',
+  'interrupted': 'The sign-in was stopped before it finished, and nothing was stored. Sign in again.',
+  'failed': 'The sign-in failed for a reason Swarm Map has no advice for. Sign in again; if it fails the same way, run the launcher\'s consent by hand to read why.',
+}
+
+/** What to do next, for each word the launcher's `revoke` can fail with. */
+export const REVOKE_GUIDANCE: Record<RevokeFailure, string> = {
+  'secret-files': 'The folder that holds the sign-in files is not safe to use, so nothing was ended. Check that it is yours alone, then sign the bot out again.',
+  'no-grant': 'No sign-in is stored for this bot, so there is nothing to end.',
+  'grant-unreadable': 'The stored sign-in is damaged and cannot be ended from here. Remove this app from the bot account\'s own settings, then clear the sign-in files here.',
+  'key-unreadable': 'The key of the stored sign-in is damaged, so it cannot be ended from here. Remove this app from the bot account\'s own settings, then clear the sign-in files here.',
+  'locked': 'Another process is using this bot\'s sign-in. Stop the agent first, then sign the bot out again.',
+  'not-confirmed': 'The bot account\'s server did not confirm that the sign-in is ended, so it is kept. Check the network, then sign the bot out again.',
+  'nothing-stored': 'No sign-in files are on this machine for this bot, so there is nothing to clear.',
+  'failed': 'Signing the bot out failed for a reason Swarm Map has no advice for. Run the launcher\'s revoke by hand to read why.',
+}
+
+/** What is said when the launcher gave an address for the consent page that Swarm Map does not hand on. */
+export const CONSENT_BAD_ADDRESS = 'The launcher gave an address for the consent page that Swarm Map does not hand on, so the sign-in was stopped. Check the bot account in the rules, then sign in again.'
+
+/**
+ * Why an address the launcher gave for the consent page is not handed to a page, or undefined when
+ * it is: an `https:` address, with no user name or password in it, on one line. A page makes a link
+ * of it, so nothing else is let through. `allowLoopback` is for tests only: it also lets plain
+ * http through, to 127.0.0.1 or localhost and nowhere else, as the launcher's own tests-only
+ * allowance does for the servers it asks.
+ */
+export function consentUrlProblem(url: string, o: { allowLoopback?: boolean } = {}): string | undefined {
+  if (typeof url !== 'string' || url.length === 0 || url.length > 4000 || /[\u0000-\u0020\u007f]/.test(url)) return 'it is not one address on one line'
+  let u: URL
+  try { u = new URL(url) } catch { return 'it is not an address' }
+  if (u.username !== '' || u.password !== '') return 'it carries a sign-in of its own'
+  if (u.protocol === 'https:') return undefined
+  if (o.allowLoopback === true && u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost')) return undefined
+  return 'it is not an https address'
+}
+
+/**
+ * A sign-in as the bot, as a page is given it. `waiting` carries the address of the consent page,
+ * to open in a browser on this machine, signed in as the bot account. The address is the account
+ * server's own page with the name of the client and the reference of the pushed request: no code,
+ * no state and no key. Once the sign-in has ended, the address is gone.
+ */
+export interface ColibriConsentView {
+  /** `none`: no sign-in was started since Swarm Map came up. */
+  state: 'none' | 'waiting' | 'stored' | 'failed' | 'cancelled' | 'timed-out'
+  /** The consent page. Only while `waiting`. */
+  url?: string
+  /** Why it failed or ran out of time: the launcher's word, or `bad-address`. */
+  code?: ConsentFailure | 'bad-address'
+  /** What to do next, for that word. */
+  guidance?: string
+  startedAt?: string
+  endedAt?: string
+  /** Whether a grant and its key are stored now. The files are looked at, never opened. */
+  signedIn: boolean
+}
+
+/** What signing the bot out came to. `cleared` removed the two files and ended nothing at the server. */
+export type ColibriSignOutView =
+  | { outcome: 'revoked' | 'cleared'; signedIn: boolean }
+  | {
+    outcome: 'failed'
+    code: RevokeFailure
+    /** What to do next, for that word. */
+    guidance: string
+    /** Whether clearing the files on this machine is the next step: the stored sign-in cannot be ended from here. */
+    localClearing: boolean
+    signedIn: boolean
+  }
+
+/** What is said after the two files were removed from this machine and nothing was asked of the server. */
+export const CLEARED_NOT_ENDED = 'The sign-in files are removed from this machine. The sign-in itself was not ended at the bot account\'s server: remove this app\'s access in the bot account\'s own settings.'

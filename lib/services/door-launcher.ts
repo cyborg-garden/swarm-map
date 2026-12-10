@@ -39,6 +39,31 @@ export interface DoorLauncher {
    * until the door it started has written its run record. Throws when that does not happen.
    */
   restartSupervised?(app: SupervisedApp, o: { stateDir: string }): Promise<void>
+  /**
+   * Run the launcher's `consent --json-lines` for an agent on Colibri, as a child that is not
+   * detached. The child listens on 127.0.0.1 for the answer, trades it, and writes the grant and
+   * its key: none of that passes through here. `onEvent` is given each event it prints.
+   */
+  consent?(o: { configPath: string; env: Record<string, string>; onEvent(event: LauncherGrantEvent): void }): GrantChild
+  /** Run the launcher's `revoke --json-lines`, with `--local` when asked, to its end. `code` is null when it never finished. */
+  revoke?(o: { configPath: string; env: Record<string, string>; local: boolean }): Promise<{ code: number | null; events: LauncherGrantEvent[] }>
+}
+
+/**
+ * One event of the launcher's `consent` or `revoke`, as far as it is taken on: a word, and for
+ * `url` the address of the consent page. Nothing else the child prints is kept.
+ */
+export type LauncherGrantEvent =
+  | { event: 'url'; url: string }
+  | { event: 'stored' | 'revoked' | 'cleared' }
+  | { event: 'failed'; code: string }
+
+/** A launcher child that is under way. */
+export interface GrantChild {
+  /** Settles when the child has ended, with its exit code: null when a signal ended it, or it never ran. */
+  ended: Promise<number | null>
+  /** Ask it to stop, or end it at once. Nothing happens once it has ended. */
+  kill(signal: 'SIGTERM' | 'SIGKILL'): void
 }
 
 /** A pm2 app that runs a door: its id, and the name pm2 shows. */
@@ -49,6 +74,9 @@ const STOP_TIMEOUT_MS = 2 * 60_000
 const START_WAIT_MS = 20_000
 const MAX_OUTPUT = 200_000
 const PM2_TIMEOUT_MS = 60_000
+const REVOKE_TIMEOUT_MS = 2 * 60_000
+const MAX_EVENT_LINE = 8_000
+const MAX_EVENTS = 16
 
 /** The launcher is handed a short, named environment. Nothing else Swarm Map holds goes with it. */
 function baseEnv(): NodeJS.ProcessEnv {
@@ -116,6 +144,58 @@ function run(node: string, args: string[], env: Record<string, string>, timeoutM
 }
 
 /**
+ * One line of the child's output as an event, or undefined when it is not one. Only a word, and
+ * for `url` an address, is taken out of it: a line that says anything else is dropped whole.
+ */
+export function grantEventOf(line: string): LauncherGrantEvent | undefined {
+  if (line.length === 0 || line.length > MAX_EVENT_LINE) return undefined
+  let v: unknown
+  try { v = JSON.parse(line) } catch { return undefined }
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return undefined
+  const { event, url, code } = v as { event?: unknown; url?: unknown; code?: unknown }
+  if (event === 'url') return typeof url === 'string' && url.length <= 4000 ? { event, url } : undefined
+  if (event === 'stored' || event === 'revoked' || event === 'cleared') return { event }
+  if (event === 'failed') return { event, code: typeof code === 'string' && /^[a-z][a-z-]{0,40}$/.test(code) ? code : 'failed' }
+  return undefined
+}
+
+/**
+ * Run a launcher command that prints events, as a child of this process. It is not detached, and
+ * its input is a pipe held open here and never written to: when this process goes away the pipe
+ * closes, and the launcher's `consent` stops on that. Only its standard output is read, line by
+ * line, and only for events. What it writes to standard error is not read at all.
+ */
+export function spawnGrantChild(node: string, args: string[], env: Record<string, string>, onEvent: (event: LauncherGrantEvent) => void): GrantChild {
+  const child = spawn(node, args, { env: { ...baseEnv(), ...env } as NodeJS.ProcessEnv, stdio: ['pipe', 'pipe', 'ignore'] })
+  let rest = ''
+  let taken = 0
+  child.stdout.on('data', (chunk: Buffer) => {
+    rest += chunk.toString('utf8')
+    const lines = rest.split('\n')
+    rest = (lines.pop() ?? '').slice(0, MAX_EVENT_LINE + 1)
+    for (const line of lines) {
+      const event = grantEventOf(line.trim())
+      if (event && taken++ < MAX_EVENTS) onEvent(event)
+    }
+  })
+  child.stdin.on('error', () => { /* the child ended first */ })
+  let over = false
+  const ended = new Promise<number | null>((resolve) => {
+    child.on('error', () => { over = true; resolve(null) })
+    child.on('close', (code) => { over = true; resolve(code) })
+  })
+  return { ended, kill: (signal) => { if (!over) child.kill(signal) } }
+}
+
+/** `spawnGrantChild`, run to its end or to a time limit, with every event it gave. */
+export async function runGrantChild(node: string, args: string[], env: Record<string, string>, timeoutMs: number = REVOKE_TIMEOUT_MS): Promise<{ code: number | null; events: LauncherGrantEvent[] }> {
+  const events: LauncherGrantEvent[] = []
+  const child = spawnGrantChild(node, args, env, (event) => { events.push(event) })
+  const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs)
+  try { return { code: await child.ended, events } } finally { clearTimeout(timer) }
+}
+
+/**
  * The real launcher: the lab's command, run with the Node that door-node.ts
  * chooses (SWARM_MAP_NODE, else a path that survives a Node upgrade, else
  * this Node). The command is found in the checkout Swarm Map runs from, or
@@ -166,6 +246,8 @@ export function createCliLauncher(o: { execPath?: string; version?: string; prob
       const { code, output } = await run(node(), [cli, 'stop', '--config', o.configPath], { SMLAB_STATE_DIR: o.stateDir }, STOP_TIMEOUT_MS)
       return { ok: code === 0, output }
     },
+    consent: (o) => spawnGrantChild(node(), [cli, 'consent', '--config', o.configPath, '--json-lines'], o.env, o.onEvent),
+    revoke: (o) => runGrantChild(node(), [cli, 'revoke', '--config', o.configPath, '--json-lines', ...(o.local ? ['--local'] : [])], o.env),
     alive,
     supervisor,
     supervisedBy(o) {
