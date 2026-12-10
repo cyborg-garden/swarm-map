@@ -400,7 +400,7 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
       <p role="status" aria-live="polite" className="text-sm">{status}</p>
 
       {/* While a sign-in waits the three are not to be changed: it was asked for with what is in them, and a save is refused until it is settled. */}
-      <fieldset disabled={waiting} className="min-w-0 space-y-2 [&_label>span:last-child]:[overflow-wrap:anywhere]">
+      <fieldset disabled={waiting} className="min-w-0 space-y-2 [&_label>span:last-child]:[overflow-wrap:anywhere] [&:disabled_label]:opacity-60">
       <Card title="Set-up">
         <Field label="Bot account" hint={botProblem ?? why('Bot account') ?? `The account the agent posts as. Its account id, not its handle. It looks like ${EXAMPLE_ACCOUNT}.`}>
           <Text name="colibri.did" value={k.did} onChange={(did) => colibri({ did: did.trim() })} placeholder="did:plc:…" />
