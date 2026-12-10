@@ -14,7 +14,7 @@ import { commandListsProblems, DEFAULT_COMMANDS, type CommandLists } from '../..
 import { egressHostsFor, MAX_WEB_ENTRIES, parseWebEntry, type WebEntry } from '../../core/tools/web.ts'
 import { DEFAULT_HARNESS, harnessFacts, harnessPolicyProblems, hasCellTools, isLauncherHarness, LAUNCHER_HARNESSES, toolSupport, type LauncherHarness } from './harnesses.ts'
 import { normalisePersona, personaDocumentProblem } from './persona.ts'
-import { CHANNEL_DEFAULTS, CHANNEL_TOOLS, channelIdsOf, channelRulesOf, chatOf, MAX_CHANNELS, type ChannelRules, type ChannelTools, type SurfaceBlock } from './channels.ts'
+import { CHANNEL_DEFAULTS, CHANNEL_TOOLS, channelIdsOf, channelRulesOf, chatOf, COLIBRI_ACCOUNT, COLIBRI_SPACE, MAX_CHANNELS, type ChannelRules, type ChannelTools, type SurfaceBlock } from './channels.ts'
 
 export { CHANNEL_TOOLS, channelIdsOf, channelRulesOf, chatOf, MAX_CHANNELS, withChannels, type ChannelRules, type ChannelTools, type ChatRules, type SurfaceBlock } from './channels.ts'
 
@@ -275,12 +275,9 @@ const DEFAULTS: Record<string, unknown> = {
   bots: 'none', allowedBotIds: [], botLoopLimit: 4, readAllMessages: false,
 }
 
-// An account on Colibri: a did:plc of 24 lower-case base32 characters, or a did:web of a lower-case host (with %3A before a port).
-const HOST_LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
-const DID = new RegExp(`^did:(?:plc:[a-z2-7]{24}|web:${HOST_LABEL}(?:\\.${HOST_LABEL})*(?:%3A\\d{1,5})?)$`)
-// A channel's space: its type is a kind of channel (`social.colibri.beta.channel.text`). The community's
-// member records sit in a space too (`...community.members/self`), and that is not a room.
-const SPACE = /^at:space\/(did:[^/\s]+)\/social\.colibri\.beta\.channel\.[a-z][a-z0-9]*\/[^/\s]+$/
+// What an account and a channel's space look like on Colibri is in channels.ts, where the dashboard's pages read it too.
+const DID = COLIBRI_ACCOUNT
+const SPACE = COLIBRI_SPACE
 const ROLE_KEY = /^[^\s\u0000-\u001f\u007f]{1,64}$/
 const MAX_MENTION_NAMES = 10
 const COLIBRI_DEFAULTS: Record<string, unknown> = {
