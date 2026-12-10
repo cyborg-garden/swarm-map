@@ -62,6 +62,7 @@ describe('reading a Colibri config', () => {
       plcUrl: 'https://plc.example.com', anyoneInChannel: false, mentionRequired: false, bots: 'mentions', botLoopLimit: 2,
     }
     expect(parse(block).colibri).toEqual(block)
+    expect(parse({ did: 'did:web:pi.example.com%3A8443' }).colibri.did).toBe('did:web:pi.example.com%3A8443')
   })
 
   it('[U:colibri-config] the example file is accepted as it stands, and holds no token or key', () => {
@@ -84,6 +85,23 @@ describe('reading a Colibri config', () => {
     ['did', 'did:plc:short', /colibri\.did/],
     ['did', 'did:plc:AGENTAGENTAGENTAGENTAGEN', /colibri\.did/],
     ['did', 'did:key:z6Mkexample', /colibri\.did/],
+    ['did', 'did:plc:agentagentagentagentagent', /colibri\.did/],
+    ['did', 'did:plc:agentagentagentagent0189', /colibri\.did/],
+    ['did', 'did:web:..', /colibri\.did/],
+    ['did', 'did:web:.example.com', /colibri\.did/],
+    ['did', 'did:web:example..com', /colibri\.did/],
+    ['did', 'did:web:-bad.example.com', /colibri\.did/],
+    ['did', 'did:web:Bots.Example.com', /colibri\.did/],
+    ['did', 'did:web:bots.example.com:8443', /colibri\.did/],
+    // A space that is not a channel: the community's member records, or a type of some other kind.
+    ['space', `at:space/${ORG}/social.colibri.beta.community.members/self`, /colibri\.space: must be the channel's space/],
+    ['space', `at:space/${ORG}/social.colibri.beta.channel/general`, /colibri\.space/],
+    ['space', `at:space/${ORG}/com.example.room/general`, /colibri\.space/],
+    ['adminDids', [ADMIN, ADMIN], /colibri\.adminDids: each account at most once/],
+    ['allowedDids', [MEMBER, MEMBER], /colibri\.allowedDids: each account at most once/],
+    ['botRoster', [OTHER_BOT, OTHER_BOT], /colibri\.botRoster: each account at most once/],
+    ['botRoster', [ADMIN], /colibri\.adminDids\[0\]: an account on botRoster is a bot, and a bot cannot answer a request\. Take it off one of the two lists/],
+    ['bots', 'mentions', /colibri\.bots: 'mentions' hears the bots on botRoster and no other, and botRoster is empty\. Name the bots, or set bots to 'none'/],
     ['adminDids', [], /colibri\.adminDids: name at least one admin/],
     ['adminDids', ADMIN, /colibri\.adminDids: must be a list/],
     ['adminDids', ['@admin'], /colibri\.adminDids\[0\]: must be an account id/],
@@ -149,11 +167,18 @@ describe('what a Colibri config becomes', () => {
   it('[U:colibri-config] chatOf reads the block under the names every surface shares', () => {
     expect(chatOf(full())).toEqual({
       room: SPACE, admins: [ADMIN], allowedUsers: [MEMBER], allowedRoles: ['moderator'], anyone: false, mentionRequired: true,
-      bots: 'mentions', allowedBots: [], botLoopLimit: 2, statusReactions: false, typing: false,
+      bots: 'mentions', allowedBots: [OTHER_BOT], botLoopLimit: 2, statusReactions: false, typing: false,
     })
     expect(channelIdsOf(full())).toEqual([SPACE])
     expect(statusOf(full())).toEqual({ reactions: false, typing: false })
-    expect(botsLine(full())).toBe('other bots: ANY bot or webhook in the channel that writes the mention is heard, up to 2 in a row')
+    // Only the bots the door knows are heard: an account that only calls itself a bot is not one of them.
+    expect(botsLine(full())).toBe(`other bots: only ${OTHER_BOT}, when they write the mention, up to 2 each in a row. Every other bot is ignored`)
+    // A roster with bots off marks who is a bot, and none of them is heard.
+    const off = parse({ botRoster: [OTHER_BOT] })
+    expect(chatOf(off).allowedBots).toEqual([])
+    expect(botsLine(off)).toBe('other bots: all ignored')
+    expect(policyFor(off).surfaces.colibri!.bots).toMatchObject({ mode: 'none', ids: [] })
+    for (const c of [full(), off, parse({ botRoster: [OTHER_BOT], bots: 'mentions', mentionRequired: false })]) expect(botsLine(c)).not.toMatch(/ANY|webhook/)
   })
 
   it('[U:colibri-config] the policy has a colibri surface, shaped as the Discord one is, and no other surface', () => {
@@ -165,7 +190,7 @@ describe('what a Colibri config becomes', () => {
       anyoneInAllowedRoom: false,
       rooms: [{ match: { room: SPACE }, mode: 'mention' }],
       dm: { mode: 'closed', users: [] },
-      bots: { mode: 'mentions', inlineMentionOnly: true, roles: [], ids: [], maxAlternatingTurns: 2 },
+      bots: { mode: 'mentions', inlineMentionOnly: true, roles: [], ids: [OTHER_BOT], maxAlternatingTurns: 2 },
       invites: { mode: 'closed' },
       threadsRequireMention: true, observeUnmentioned: false,
       admins: [{ kind: 'user', id: ADMIN }], approverRoles: [],

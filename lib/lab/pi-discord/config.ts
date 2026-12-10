@@ -37,17 +37,20 @@ export type ColibriLabConfig = Omit<DiscordLabConfig, 'discord'> & {
     allowedDids: string[]
     /** Holders of these roles, by role key, are heard. A role never makes anyone an admin. */
     allowedRoleKeys: string[]
-    /** The accounts known to be agents. One on this list is a bot whatever it says of itself. */
+    /**
+     * The accounts known to be agents. One on this list is a bot whatever it says of itself. With `bots: 'mentions'`
+     * these are the only bots that are heard: an account that only calls itself a bot is not.
+     */
     botRoster: string[]
     /** The names a client writes when it mentions this agent: its handle, its display name. No `@` in front. */
     mentionNames: string[]
-    /** Where `did:plc` documents are read. Left out, the connector's own default. */
+    /** Where `did:plc` documents are read. Left out, the HTTP transport's default, `https://plc.directory`. */
     plcUrl?: string
     /** Hear anyone who can post in the channel. */
     anyoneInChannel: boolean
     /** Only answer when the agent is mentioned. */
     mentionRequired: boolean
-    /** Other bots: ignored, or heard only when they write the agent's mention in their text. */
+    /** Other bots: ignored, or the ones on `botRoster` heard. `mentions` with an empty roster is refused. */
     bots: 'none' | 'mentions'
     /** How many bot messages in a row are answered before a person has to speak. */
     botLoopLimit: number
@@ -251,9 +254,12 @@ const DEFAULTS: Record<string, unknown> = {
   bots: 'none', allowedBotIds: [], botLoopLimit: 4, readAllMessages: false,
 }
 
-// An account on Colibri: a did:plc of 24 base32 characters, or a did:web of a host (with %3A before a port).
-const DID = /^did:(plc:[a-z2-7]{24}|web:[A-Za-z0-9.-]+(%3A\d{1,5})?)$/
-const SPACE = /^at:space\/(did:[^/\s]+)\/[^/\s]+\/[^/\s]+$/
+// An account on Colibri: a did:plc of 24 lower-case base32 characters, or a did:web of a lower-case host (with %3A before a port).
+const HOST_LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+const DID = new RegExp(`^did:(?:plc:[a-z2-7]{24}|web:${HOST_LABEL}(?:\\.${HOST_LABEL})*(?:%3A\\d{1,5})?)$`)
+// A channel's space: its type is a kind of channel (`social.colibri.beta.channel.text`). The community's
+// member records sit in a space too (`...community.members/self`), and that is not a room.
+const SPACE = /^at:space\/(did:[^/\s]+)\/social\.colibri\.beta\.channel\.[a-z][a-z0-9]*\/[^/\s]+$/
 const ROLE_KEY = /^[^\s\u0000-\u001f\u007f]{1,64}$/
 const MAX_MENTION_NAMES = 10
 const COLIBRI_DEFAULTS: Record<string, unknown> = {
@@ -267,6 +273,7 @@ function colibriProblems(k: Record<string, unknown>, errors: string[]): void {
   const dids = (v: unknown, at: string): void => {
     if (!Array.isArray(v)) { errors.push(`${at}: must be a list`); return }
     v.forEach((x, i) => did(x, `${at}[${i}]`))
+    if (new Set(v).size !== v.length) errors.push(`${at}: each account at most once`)
   }
   const flag = (v: unknown, at: string): void => { if (typeof v !== 'boolean') errors.push(`${at}: must be true or false`) }
   const authority = typeof k.space === 'string' ? SPACE.exec(k.space)?.[1] : undefined
@@ -278,6 +285,8 @@ function colibriProblems(k: Record<string, unknown>, errors: string[]): void {
   if (Array.isArray(k.adminDids)) k.adminDids.forEach((x, i) => { if (typeof x === 'string' && DID.test(x) && x === k.did) errors.push(`colibri.adminDids[${i}]: the agent's own account cannot be its admin`) })
   dids(k.allowedDids, 'colibri.allowedDids')
   dids(k.botRoster, 'colibri.botRoster')
+  // decide() takes no answer from a bot, so an admin on the roster could never answer a request.
+  if (Array.isArray(k.adminDids) && Array.isArray(k.botRoster)) k.adminDids.forEach((x, i) => { if ((k.botRoster as unknown[]).includes(x)) errors.push(`colibri.adminDids[${i}]: an account on botRoster is a bot, and a bot cannot answer a request. Take it off one of the two lists`) })
   if (!Array.isArray(k.allowedRoleKeys)) errors.push('colibri.allowedRoleKeys: must be a list')
   else k.allowedRoleKeys.forEach((x, i) => { if (typeof x !== 'string' || !ROLE_KEY.test(x)) errors.push(`colibri.allowedRoleKeys[${i}]: must be a role's key, one word of up to 64 characters`) })
   if (!Array.isArray(k.mentionNames) || k.mentionNames.length > MAX_MENTION_NAMES) errors.push(`colibri.mentionNames: a list of up to ${MAX_MENTION_NAMES} names`)
@@ -292,6 +301,8 @@ function colibriProblems(k: Record<string, unknown>, errors: string[]): void {
   flag(k.anyoneInChannel, 'colibri.anyoneInChannel')
   flag(k.mentionRequired, 'colibri.mentionRequired')
   if (k.bots !== 'none' && k.bots !== 'mentions') errors.push("colibri.bots: must be 'none' or 'mentions'")
+  // Which accounts are bots is the door's list. With none named, `mentions` would hear whoever calls itself one.
+  if (k.bots === 'mentions' && Array.isArray(k.botRoster) && k.botRoster.length === 0) errors.push("colibri.bots: 'mentions' hears the bots on botRoster and no other, and botRoster is empty. Name the bots, or set bots to 'none'")
   if (!Number.isInteger(k.botLoopLimit) || (k.botLoopLimit as number) < 0 || (k.botLoopLimit as number) > 20) errors.push('colibri.botLoopLimit: a whole number from 0 to 20')
 }
 
@@ -708,6 +719,8 @@ export function statusLine(c: SurfaceBlock): string {
 export function botsLine(c: LabConfig): string {
   const chat = chatOf(c)
   const how = chat.mentionRequired ? 'when they write the mention' : 'with or without a mention'
+  // Colibri has no webhooks, and no bot is heard there that is not named.
+  if ('colibri' in c) return chat.allowedBots.length > 0 ? `other bots: only ${chat.allowedBots.join(', ')}, ${how}, up to ${chat.botLoopLimit} each in a row. Every other bot is ignored` : 'other bots: all ignored'
   if (chat.allowedBots.length > 0) return `other bots: only ${chat.allowedBots.join(', ')}, ${how}, up to ${chat.botLoopLimit} each in a row. Every other bot and every webhook is ignored`
   if (chat.bots === 'none') return 'other bots: all ignored, webhooks too'
   return `other bots: ANY bot or webhook in the channel that writes the mention is heard, up to ${chat.botLoopLimit} in a row`

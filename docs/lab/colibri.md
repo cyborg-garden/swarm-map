@@ -244,21 +244,21 @@ both. Everything outside the block (`agentId`, `harness`, `persona`, `memory`, `
 
 | Setting | What it is |
 |---|---|
-| `space` | The one channel, as its space reference: `at:space/<community account>/<type>/<key>`. An agent has one room. There is no list of channels. |
+| `space` | The one channel, as its space reference: `at:space/<community account>/<type>/<key>`, where the type is a kind of channel (`social.colibri.beta.channel.text`). The members space is refused. An agent has one room. There is no list of channels. |
 | `did` | The agent's own account. |
 | `adminDids` | The accounts that are admins of this agent. At least one. They are heard, and only they answer a request to run a tool. The agent's own account cannot be one. |
 | `allowedDids` | Accounts that are heard, besides the admins. Default none. |
 | `allowedRoleKeys` | Holders of these roles are heard, by role key. A role never makes anyone an admin. Default none. |
-| `botRoster` | The accounts known to be agents. Default none. |
+| `botRoster` | The accounts known to be agents. With `bots: mentions` these are the only bots heard. An admin cannot be on it. Default none. |
 | `mentionNames` | The names a client writes when it mentions the agent, with no `@` in front. Up to 10. Default none. |
-| `plcUrl` | Where `did:plc` documents are read: an https URL. Left out, the transport's own default. |
+| `plcUrl` | Where `did:plc` documents are read: an https URL. Left out, the HTTP transport's default, `https://plc.directory`. |
 | `anyoneInChannel` | Hear anyone who can post in the channel. Default false. Such an agent gets no shell or file tools. |
 | `mentionRequired` | Only answer when the agent is mentioned. Default true. |
-| `bots` | `none` ignores other bots; `mentions` hears one that writes the agent's mention. Default `none`. |
+| `bots` | `none` ignores other bots; `mentions` hears the bots on `botRoster`, and no other, when they write the agent's mention. `mentions` with an empty roster is refused. Default `none`. |
 | `botLoopLimit` | How many bot messages in a row are answered before a person has to speak. 0 to 20, default 4. |
 
 An account is a DID: `did:plc:` and 24 lower-case letters and digits, or `did:web:` and a
-host. The file holds no token, grant or key. `lib/lab/pi-discord/__tests__/colibri-config.test.ts` covers what
+lower-case host. A list names each account once. The file holds no token, grant or key. `lib/lab/pi-discord/__tests__/colibri-config.test.ts` covers what
 is read and refused, the policy, the answerers and the refused start.
 
 The policy record has one surface, `colibri`, shaped as the Discord one is. Its room is the

@@ -28,7 +28,7 @@ export interface ChatRules {
   anyone: boolean
   mentionRequired: boolean
   bots: 'none' | 'mentions'
-  /** The only bots that are heard, when any is named. A Colibri config names none. */
+  /** The only bots that are heard, when any is named. On Colibri, the bot roster while bots are heard, and none while they are not. */
   allowedBots: string[]
   botLoopLimit: number
   /** Left out, on. Off on Colibri. */
@@ -41,7 +41,7 @@ export function chatOf(c: SurfaceBlock): ChatRules {
     const k = c.colibri
     return {
       room: k.space, admins: k.adminDids, allowedUsers: k.allowedDids, allowedRoles: k.allowedRoleKeys,
-      anyone: k.anyoneInChannel, mentionRequired: k.mentionRequired, bots: k.bots, allowedBots: [], botLoopLimit: k.botLoopLimit,
+      anyone: k.anyoneInChannel, mentionRequired: k.mentionRequired, bots: k.bots, allowedBots: k.bots === 'mentions' ? k.botRoster : [], botLoopLimit: k.botLoopLimit,
       statusReactions: false, typing: false,
     }
   }
