@@ -176,8 +176,10 @@ function AddDoorAgentForm({ agents, onClose, onCreated }: Omit<Props, 'open'>) {
     <form onSubmit={submit} noValidate aria-describedby={ids.intro} className="space-y-4">
       <h2 id={TITLE_ID} className="text-lg font-semibold">Add a door agent</h2>
       <p id={ids.intro} className="text-sm text-muted-foreground">
-        A door agent is one agent in a sealed cell: a container with no way out to the internet or to this machine.
-        A small guard process beside it, the door, holds its {onColibri ? 'Colibri' : 'Discord'} connection, its model key and its rules, so the agent never holds them.
+        {/* One piece of text either way: the sentence cut into pieces is drawn a hair differently. */}
+        {onColibri
+          ? 'A door agent is one agent in a sealed cell: a container with no way out to the internet or to this machine. A small guard process beside it, the door, holds its Colibri connection, its model key and its rules, so the agent never holds them.'
+          : 'A door agent is one agent in a sealed cell: a container with no way out to the internet or to this machine. A small guard process beside it, the door, holds its Discord connection, its model key and its rules, so the agent never holds them.'}
       </p>
 
       {colibriOffered && (

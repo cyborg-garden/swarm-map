@@ -372,7 +372,8 @@ describe('the page of a door agent on Colibri', () => {
     await waitFor(() => expect(card()).toHaveTextContent(COLIBRI_GUIDANCE[code]))
     expect(sent).toEqual([{ url: `/api/harnesses/${ID}/start`, method: 'POST', headers: {}, body: undefined }])
     expect(within(card()).getByRole('heading')).toHaveTextContent('It did not start')
-    expect(card()).toHaveTextContent('One more thing comes after this.')
+    // The route's one general line is not counted as a thing to do.
+    expect(card()).not.toHaveTextContent('comes after this')
     expect(screen.getAllByRole('alert')).toHaveLength(1)
     expect(document.body.textContent).not.toMatch(/secrets\/grant|FAIL|RESULT:/)
   })
@@ -393,7 +394,7 @@ describe('the page of a door agent on Colibri', () => {
     await openPage()
     expect(card()).toHaveTextContent('Sign in as the bot first: use "Sign in as the bot" on this page, then start again.')
     expect(card()).not.toHaveTextContent('consent command')
-    expect(card()).toHaveTextContent('4 more things come after this.')
+    expect(card()).toHaveTextContent('3 more things come after this.')
     const codes = (...given: Array<string | undefined>) => inOrder(given.map((code) => ({ code: code as never }))).map((l) => l.code)
     expect(codes(undefined, 'failed', 'members-unread', 'no-approver-heard', 'not-listed', 'scope', 'no-grant')).toEqual(['no-grant', 'scope', 'not-listed', 'no-approver-heard', 'members-unread', 'failed', undefined])
     // Words of the same rank keep the order they were given in.

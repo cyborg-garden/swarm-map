@@ -311,7 +311,7 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
         title: consent.code === 'wrong-account' ? 'That was another account, not the bot' : 'The sign-in did not go through',
         text: consent.guidance ?? 'Sign in again.', strong: consent.code === 'wrong-account',
       }
-      : dryRunLines.length > 0 ? { title: 'It did not start', text: dryRunLines[0].text, more: dryRunLines.length - 1 }
+      : dryRunLines.length > 0 ? { title: 'It did not start', text: dryRunLines[0].text, more: dryRunLines.filter((l) => l.code !== undefined).length - (dryRunLines[0].code === undefined ? 0 : 1) }
       : !running && room?.refused ? { title: 'The last start was refused', text: room.refused.guidance }
       : dirty ? null
       : filled && areas.length > 0 ? { title: 'One more thing before it can start', text: `Fill in ${areas.join(', ')}. It is under More.`, open: areas[0] }
@@ -377,8 +377,12 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
 
       {notice ? (
         <NoticeCard notice={notice}>
-          {notice.open && <Button size="sm" variant="outline" onClick={() => setMoreOpen(true)}>Open More</Button>}
-          {notice.clear && <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => setAsking('clear')}>Clear the sign-in here</Button>}
+          {notice.open || notice.clear ? (
+            <>
+              {notice.open && <Button size="sm" variant="outline" onClick={() => setMoreOpen(true)}>Open More</Button>}
+              {notice.clear && <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => setAsking('clear')}>Clear the sign-in here</Button>}
+            </>
+          ) : null}
         </NoticeCard>
       ) : running && (
         <Hearing rules={view.record.rules} room={room} />
@@ -535,8 +539,15 @@ function Hearing({ rules, room }: { rules: Rules; room: PageView['colibri']['roo
       : `${people(room.unheard.count)} you listed${room.unheard.mayAnswer > 0 ? `, ${room.unheard.mayAnswer} of whom can approve` : ''}. Everyone else is ignored.`
   return (
     <Card title="What it can hear">
-      <Row label="It hears" value={`${who}${k.mentionRequired ? ', when they mention it' : ''}.`} />
-      <Row label="It cannot hear yet" value={cannot} />
+      {/* Each under its own label, so neither is squeezed on a narrow screen. */}
+      <div className="text-sm">
+        <p className="text-muted-foreground">It hears</p>
+        <p>{`${who}${k.mentionRequired ? ', when they mention it' : ''}.`}</p>
+      </div>
+      <div className="text-sm">
+        <p className="text-muted-foreground">It cannot hear yet</p>
+        <p>{cannot}</p>
+      </div>
       {room && room.warned.length > 0 && (
         <ul className="list-disc pl-5 text-xs text-muted-foreground space-y-0.5">
           {room.warned.map((w) => <li key={w.code}>{w.guidance}</li>)}

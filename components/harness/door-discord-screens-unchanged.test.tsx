@@ -117,6 +117,10 @@ async function pageHtml(colibri: 'off' | 'on', tab: 'Overview' | 'Rules'): Promi
 describe('the screens of a door agent on Discord, as they were before Colibri had one', () => {
   it('the form that makes one is the same, element for element, with Colibri switched off', async () => {
     expect(await dialogHtml('off')).toMatchSnapshot('dialog')
+    // Markup alone does not show a sentence cut into pieces, and the pieces are drawn a hair differently.
+    const intro = document.querySelector('dialog[data-door-agent-form] form > p')!
+    expect(intro.textContent).toContain('holds its Discord connection')
+    expect([...intro.childNodes].map((n) => n.nodeType)).toEqual([Node.TEXT_NODE])
   })
 
   it('its page is the same, element for element, on the Overview and on the Rules, with Colibri switched off', async () => {
