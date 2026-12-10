@@ -297,14 +297,20 @@ describe('the Colibri grant store', () => {
     const link = path.join(os.tmpdir(), `smlab-colibri-link-${process.pid}`)
     symlinkSync(dir, link)
     try {
-      const message = `${GRANT_FILE_ENV} points into a folder that is a link or not a folder. Point it into the folder itself`
-      for (const written of [path.join(link, 'grant'), `${link}/./grant`, `${link}/x/../grant`, `${link}//grant`]) {
+      const linked = `${GRANT_FILE_ENV} points into a folder that is a link or not a folder. Point it into the folder itself`
+      const dotted = `${GRANT_FILE_ENV} must name the file plainly, with no ., .. or doubled / in the path`
+      mkdirSync(path.join(dir, 'own'), { mode: 0o700 })
+      symlinkSync(dir, path.join(dir, 'own', 'link'))
+      // `own/link/../grant` is written beside the link's target, which `own` says nothing about.
+      for (const [written, message] of [[path.join(link, 'grant'), linked], [`${link}//grant`, dotted], [`${link}/./grant`, dotted], [`${link}/x/../grant`, dotted], [`${dir}/own/link/../grant`, dotted], [`${dir}/./grant`, dotted]]) {
         const through = { ...env, [GRANT_FILE_ENV]: written }
         expect([written, secretFolderProblem(GRANT_FILE_ENV, through)]).toEqual([written, message])
         expect(() => openGrantStore({ env: through, repoRoot: REPO })).toThrow(message)
         expect((await thrown(revokeCommand({ colibri: { space: FAKE_ROOM, did: FAKE_AGENT }, env: through, repoRoot: REPO, say: () => {}, local: true }))).message).toBe(message)
       }
-      expect(readdirSync(dir).sort()).toEqual(['dpop.jwk', 'grant'])
+      expect(readdirSync(dir).sort()).toEqual(['dpop.jwk', 'grant', 'own'])
+      // The folder itself, named plainly, is taken.
+      expect(secretFolderProblem(GRANT_FILE_ENV, env)).toBeUndefined()
     } finally { rmSync(link) }
   })
 

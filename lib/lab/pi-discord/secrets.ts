@@ -45,9 +45,10 @@ export function secretFolderProblem(name: string, env: Record<string, string | u
   const file = env[name]
   if (!file) return `${name} is not set. Point it at the file to keep the secret in`
   if (!path.isAbsolute(file)) return `${name} must be an absolute path`
+  // `link/./file`, `link/../file` and `link//file` each name a folder other than the one that is looked at, so none is read.
+  if (path.normalize(file) !== file) return `${name} must name the file plainly, with no ., .. or doubled / in the path`
   let stat
-  // The folder as the path names it once `.` and `..` are taken out: `link/./file` names the link, and is not read through it.
-  try { stat = lstatSync(path.dirname(path.normalize(file))) } catch { return `${name} points into a folder that is not there` }
+  try { stat = lstatSync(path.dirname(file)) } catch { return `${name} points into a folder that is not there` }
   if (!stat.isDirectory()) return `${name} points into a folder that is a link or not a folder. Point it into the folder itself`
   if ((stat.mode & 0o022) !== 0) return `${name} points into a folder others can write to. Keep the file in a folder of your own. Run: chmod 700 on the folder`
   if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) return `${name} points into a folder owned by someone else`
