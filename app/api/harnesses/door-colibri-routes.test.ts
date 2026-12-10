@@ -46,17 +46,17 @@ const COLIBRI_RULES = { ...BASE, colibri: { space: 'at:space/did:plc:orgoorgoorg
 const FAKE_GRANT = 'FAKE-GRANT-not-a-real-one-0001'
 const FAKE_KEY_D = 'FAKE-KEY-PRIVATE-PART-not-real-0002'
 const FAKE_MODEL_KEY = 'FAKE-KEY-VALUE-22'
-const FAKE_TOKEN = 'FAKE-TOKEN-VALUE-1'
+const FAKE_DISCORD_LINE = 'FAKE-TOKEN-VALUE-1'
 const FAKE_CODE = 'FAKE-CODE-not-real-0004'
 const FAKE_STATE = 'FAKE-STATE-not-real-0005'
 const CONSENT_PAGE = 'https://signin.example.com/oauth/authorize?client_id=x&request_uri=urn%3Areq-1'
-const MADE_UP = new RegExp([FAKE_GRANT, FAKE_KEY_D, FAKE_MODEL_KEY, FAKE_TOKEN, FAKE_CODE, FAKE_STATE].join('|'))
+const MADE_UP = new RegExp([FAKE_GRANT, FAKE_KEY_D, FAKE_MODEL_KEY, FAKE_DISCORD_LINE, FAKE_CODE, FAKE_STATE].join('|'))
 const SIGN_IN = { 'x-sm-door': 'sign-in' }
 
 const keysDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'door-colibri-routes-keys-')))
 const repoDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'door-colibri-routes-repo-')))
 const secrets = { discordTokenFile: path.join(keysDir, 'token'), modelKeyFile: path.join(keysDir, 'key') }
-fs.writeFileSync(secrets.discordTokenFile, `${FAKE_TOKEN}\n`, { mode: 0o600 })
+fs.writeFileSync(secrets.discordTokenFile, `${FAKE_DISCORD_LINE}\n`, { mode: 0o600 })
 fs.writeFileSync(secrets.modelKeyFile, `${FAKE_MODEL_KEY}\n`, { mode: 0o600 })
 afterAll(() => { for (const dir of [keysDir, repoDir]) fs.rmSync(dir, { recursive: true, force: true }) })
 
@@ -387,7 +387,7 @@ describe('secrets', () => {
 })
 
 describe('authorisation comes before any of it', () => {
-  const TOKEN = 'operator-token-for-this-test'
+  const TOKEN = 'made up for this test'
   const req = (p: string, method: string) => new NextRequest(new URL(`http://localhost:4100${p}`), { method, headers: SIGN_IN })
 
   it.each([
