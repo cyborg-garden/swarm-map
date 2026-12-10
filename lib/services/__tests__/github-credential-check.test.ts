@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -53,6 +53,42 @@ describe('a credential in the compose file', () => {
     const r = setup(service('      - GITHUB_TOKEN=a\n'), false)
     expect(r.pending.map((f) => f.vars)).toEqual([['GITHUB_TOKEN']])
     expect(r.failing).toEqual([])
+  })
+
+  // An agent with no recorded compose file is looked for where Swarm Map
+  // writes one: <compose base>/<name>/docker-compose.yml.
+  describe('an agent with no recorded compose file', () => {
+    const unrecorded = (composeBase: string) => {
+      const dataDir = path.join(root, '.hermes-wren')
+      fs.mkdirSync(dataDir, { recursive: true })
+      fs.writeFileSync(path.join(dataDir, '.env'), 'A=1\n')
+      fs.writeFileSync(path.join(root, 'private-key.pem'), 'unused')
+      fs.mkdirSync(path.join(composeBase, 'wren'), { recursive: true })
+      fs.writeFileSync(path.join(composeBase, 'wren', 'docker-compose.yml'), service('      - GITHUB_TOKEN=a\n'))
+      return { name: 'wren', dataDir }
+    }
+    const pendingCompose = [{ agent: 'wren', file: 'docker-compose.yml', vars: ['GITHUB_TOKEN'], source: 'compose' }]
+    afterEach(() => { vi.unstubAllEnvs() })
+
+    it('reads the compose base it is given', () => {
+      const base = path.join(root, 'elsewhere', 'compose')
+      const r = checkGithubCredentials({ agents: [unrecorded(base)], composeBaseDir: base, keyPath: path.join(root, 'private-key.pem') })
+      expect(r.pending).toEqual(pendingCompose)
+    })
+
+    it('reads no other folder: a compose file outside the given base is not this agent\'s', () => {
+      // Beside the agent's data folder, under the default folder name.
+      const agent = unrecorded(path.join(root, '.hermes-swarm-map', 'compose'))
+      const r = checkGithubCredentials({ agents: [agent], composeBaseDir: path.join(root, 'elsewhere', 'compose'), keyPath: path.join(root, 'private-key.pem') })
+      expect(r.pending).toEqual([])
+    })
+
+    it('with no base given, reads the data folder\'s compose directory', () => {
+      vi.stubEnv('DATA_DIR', path.join(root, 'state'))
+      const agent = unrecorded(path.join(root, 'state', 'compose'))
+      const r = checkGithubCredentials({ agents: [agent], keyPath: path.join(root, 'private-key.pem') })
+      expect(r.pending).toEqual(pendingCompose)
+    })
   })
 
   it('matches what roll looks for', () => {

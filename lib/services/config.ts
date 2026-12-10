@@ -6,6 +6,7 @@ import type { Settings, Surface, ModelAutoUpdateSettings } from '@/lib/types'
 import type { Storage } from './storage'
 import { assertNoNewline } from '@/lib/env-helpers'
 import { defaultHarnessNames } from './default-harness-names'
+import { defaultDataDirSetting } from './data-dir'
 
 /**
  * True when `value` is a bare IPv4 or IPv6 address (Node's net.isIP): the only
@@ -187,9 +188,10 @@ export function validateModelAutoUpdate(input: unknown): ModelAutoUpdateSettings
 
 const SETTINGS_FILE = 'settings.json'
 
-const DEFAULT_SETTINGS: Settings = {
+// dataDir is absent here: its default follows DATA_DIR, so defaultSettings()
+// reads it when asked.
+const DEFAULT_SETTINGS: Omit<Settings, 'dataDir'> = {
   hermesDir: '~/Documents/GitHub/hermes-agent-mt',
-  dataDir: '~/.hermes-swarm-map',
   theme: 'light',
   composeFiles: [],
   defaultImage: 'ghcr.io/cyborg-garden/hermes-agent-mt:latest',
@@ -202,6 +204,11 @@ const DEFAULT_SETTINGS: Settings = {
   vncBindHost: '127.0.0.1',
   controlBindHost: '127.0.0.1',
   apiBindHost: '127.0.0.1',
+}
+
+/** What an install with no settings.json runs on. */
+function defaultSettings(): Settings {
+  return { ...DEFAULT_SETTINGS, dataDir: defaultDataDirSetting() }
 }
 
 // Agent data directory mapping
@@ -243,7 +250,7 @@ export class ConfigService {
    * them loads, and the next save writes the file without them.
    */
   getSettings(): Settings {
-    const stored = this.storage.read<Settings>(SETTINGS_FILE, DEFAULT_SETTINGS)
+    const stored = this.storage.read<Settings>(SETTINGS_FILE, defaultSettings())
     // A file holding anything but an object (a bare `null`) is returned as it
     // is: readers already tolerate it and a save replaces it with an object.
     if (!stored || typeof stored !== 'object') return stored

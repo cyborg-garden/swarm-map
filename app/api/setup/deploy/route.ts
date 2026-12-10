@@ -22,6 +22,7 @@ import { generateEnvContent, generateAgentCompose } from '@/lib/services/agent-d
 import { resolveUseStateVolume } from '@/lib/services/state-volume'
 import { defaultKeyPath } from '@/lib/services/github-credential-check'
 import { RETIRED_RUNTIMES } from '@/lib/services/runtime-adapter'
+import { resolveComposeRoot } from '@/lib/services/data-dir'
 import fs from 'fs'
 import path from 'path'
 import { actorName } from '@/lib/auth/identity'
@@ -258,9 +259,7 @@ export async function POST(request: Request) {
     }
 
     // Determine directories
-    const swarmMapDataDir = settings.dataDir
-      ? expandPath(settings.dataDir)
-      : path.join(os.homedir(), '.hermes-swarm-map')
+    const swarmMapDataDir = resolveComposeRoot(settings)
     const composeBaseDir = path.join(swarmMapDataDir, 'compose')
 
     // The shared scan (compose files incl. a shared-VPN agent's stashed

@@ -10,6 +10,7 @@
  * pending. That is loud too, because a new deploy or a removed marker looks the same
  * as an agent not yet moved. A host with no broker has nothing to report.
  */
+import { resolveComposeBaseDir } from './data-dir'
 import crypto from 'crypto'
 import fs from 'fs'
 import os from 'os'
@@ -191,6 +192,8 @@ function agentEnrolled(dataDir: string, hashes: Set<string>): boolean {
 
 export function checkGithubCredentials(opts: {
   agents: { name: string; dataDir: string; composeFile?: string }[]
+  /** Where an agent with no recorded compose file is looked for: `<composeBaseDir>/<name>/docker-compose.yml`. */
+  composeBaseDir?: string
   keyPath?: string
   now?: number
 }): GithubCredentialReport {
@@ -201,6 +204,7 @@ export function checkGithubCredentials(opts: {
   const moved: { name: string; dataDir: string }[] = []
   let anyBrokered = false
 
+  const composeBaseDir = opts.composeBaseDir ?? resolveComposeBaseDir()
   for (const { name, dataDir, composeFile } of opts.agents) {
     const brokered = githubBrokered(dataDir) || fs.existsSync(path.join(dataDir, GITHUB_BROKER_CONFIG))
     anyBrokered ||= brokered
@@ -229,7 +233,7 @@ export function checkGithubCredentials(opts: {
       const holds = path.basename(file) === '.git-credentials' ? gitCredentialsHoldToken(text) : ghHostsHoldToken(text)
       if (holds) (brokered ? failing : pending).push({ agent: name, file, vars: ['GitHub token'] })
     }
-    const compose = composeFile?.replace(/^~(?=\/)/, os.homedir()) ?? path.join(path.dirname(dataDir), '.hermes-swarm-map', 'compose', name, 'docker-compose.yml')
+    const compose = composeFile?.replace(/^~(?=\/)/, os.homedir()) ?? path.join(composeBaseDir, name, 'docker-compose.yml')
     try {
       const vars = composeCredentialNames(fs.readFileSync(compose, 'utf-8'))
       if (vars.length) (brokered ? failing : pending).push({ agent: name, file: path.basename(compose), vars, source: 'compose' })

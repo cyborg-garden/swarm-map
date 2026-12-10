@@ -1,10 +1,9 @@
 import { NextResponse } from 'next/server'
 import path from 'path'
-import os from 'os'
 import fs from 'fs'
 import { services } from '@/lib/services'
-import { DATA_DIR } from '@/lib/services/data-dir'
 import { fleetDrift } from '@/lib/services/drift'
+import { DATA_DIR, resolveComposeBaseDir } from '@/lib/services/data-dir'
 import { cachedFleetDrift } from '@/lib/services/fleet-drift-cache'
 
 // The two store files a sweep reads its inputs from: which agents exist, and
@@ -46,8 +45,7 @@ export async function GET() {
 
 async function sweep() {
   const settings = services.config.getSettings()
-  const dataDir = (settings?.dataDir ?? '~/.hermes-swarm-map').replace(/^~/, os.homedir())
-  const composeBaseDir = path.join(dataDir, 'compose')
+  const composeBaseDir = resolveComposeBaseDir(settings)
 
   return fleetDrift({
     harnesses: services.harness.list(),

@@ -19,6 +19,8 @@ describe('HarnessService.createOverlay', () => {
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-map-create-'))
     vi.spyOn(os, 'homedir').mockReturnValue(tmpDir)
+    // A default install: no DATA_DIR, so the data folder is under the home directory.
+    vi.stubEnv('DATA_DIR', '')
     storage = new Storage(tmpDir)
     const docker = new DockerService()
     const audit = new AuditService(storage)
@@ -29,6 +31,7 @@ describe('HarnessService.createOverlay', () => {
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true })
     vi.restoreAllMocks()
+    vi.unstubAllEnvs()
   })
 
   it('creates a new harness overlay', async () => {
@@ -81,6 +84,29 @@ describe('HarnessService.createOverlay', () => {
     expect(path.dirname(result.composeFile!)).toBe(
       path.join(tmpDir, '.hermes-swarm-map', 'compose', 'wren')
     )
+  })
+
+  // Where the compose file goes (lib/services/data-dir.ts): beside the state
+  // files unless settings.json names another folder.
+  it('with DATA_DIR set and no stored dataDir, writes the compose file under DATA_DIR', async () => {
+    const dataDir = path.join(tmpDir, 'state')
+    vi.stubEnv('DATA_DIR', dataDir)
+    storage.write('harnesses.json', [])
+    const result = await service.createOverlay({ name: 'wren' })
+    expect(path.dirname(result.composeFile!)).toBe(path.join(dataDir, 'compose', 'wren'))
+    expect(fs.existsSync(path.join(tmpDir, '.hermes-swarm-map'))).toBe(false)
+  })
+
+  it('a stored settings.dataDir decides where the compose file goes, with or without DATA_DIR', async () => {
+    const stored = path.join(tmpDir, 'compose-home')
+    storage.write('settings.json', { dataDir: stored })
+    storage.write('harnesses.json', [])
+    const first = await service.createOverlay({ name: 'wren' })
+    vi.stubEnv('DATA_DIR', path.join(tmpDir, 'state'))
+    const second = await service.createOverlay({ name: 'heron' })
+    expect(path.dirname(first.composeFile!)).toBe(path.join(stored, 'compose', 'wren'))
+    expect(path.dirname(second.composeFile!)).toBe(path.join(stored, 'compose', 'heron'))
+    expect(fs.existsSync(path.join(tmpDir, 'state'))).toBe(false)
   })
 
   it('slugs spaces and mixed case to hyphens', async () => {
@@ -245,6 +271,7 @@ describe('state-volume layout at compose generation', () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-map-state-volume-'))
     srcDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-agent-src-'))
     vi.spyOn(os, 'homedir').mockReturnValue(tmpDir)
+    vi.stubEnv('DATA_DIR', '')
     storage = new Storage(tmpDir)
     storage.write('harnesses.json', [])
     docker = new DockerService()
@@ -259,6 +286,7 @@ describe('state-volume layout at compose generation', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true })
     fs.rmSync(srcDir, { recursive: true, force: true })
     vi.restoreAllMocks()
+    vi.unstubAllEnvs()
   })
 
   it('native Linux engine: a new agent gets plain bind mounts', async () => {
