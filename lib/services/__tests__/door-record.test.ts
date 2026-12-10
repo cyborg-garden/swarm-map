@@ -11,6 +11,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { parseConfig } from '@/lib/lab/pi-discord/config'
+import { startProblem } from '@/lib/lab/pi-discord/surfaces'
 import {
   checkRecordInput, draftRecord, renderConfig, renderStartScript, rulesProblems, secretProblems, supervisorCommand,
 } from '../door-record'
@@ -63,6 +64,22 @@ describe('checking an edit', () => {
     expect(parseConfig({ ...rest, colibri }, { colibri: true }).errors).toEqual([])
     for (const rules of [{ ...rest, colibri }, { ...RULES, colibri }]) {
       const checked = checkRecordInput(draft(), { rules, secrets: { discordTokenFile: '', modelKeyFile: '' } })
+      expect(checked.rules).toBeUndefined()
+      expect(checked.errors).toContain('config.colibri: not a setting this file has')
+    }
+  })
+
+  it('refuses the Colibri config the launcher itself starts: an agent on Colibri is started from the command line, and the dashboard keeps no record of one', () => {
+    const example = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', '..', 'lab', 'pi-discord', 'config.colibri.example.json'), 'utf8')) as Record<string, unknown>
+    // The launcher's own command reads the file as it stands, and a start has a branch for it.
+    const read = parseConfig(example, { colibri: true })
+    expect(read.errors).toEqual([])
+    expect(startProblem(read.config!, {})).toMatch(/^SMLAB_COLIBRI_GRANT_FILE is not set/)
+    // A record is read without that switch, whatever else the rules hold.
+    const { agentId: _id, ...rules } = example
+    void _id
+    for (const given of [rules, { ...RULES, colibri: example.colibri }]) {
+      const checked = checkRecordInput(draft(), { rules: given, secrets: { discordTokenFile: '', modelKeyFile: '' } })
       expect(checked.rules).toBeUndefined()
       expect(checked.errors).toContain('config.colibri: not a setting this file has')
     }

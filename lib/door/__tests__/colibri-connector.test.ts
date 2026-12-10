@@ -68,14 +68,23 @@ describe('Colibri connector: pure rules', () => {
   const room = `at:space/${org}/social.colibri.beta.channel.text/garden`
   const members = `at:space/${org}/${MEMBERS_SPACE_TYPE}/self`
   const bare = `space:social.colibri.beta.channel.text?authority=${org}&skey=garden`
-  const pinned = `${bare}&collection=${MESSAGE}&collection=${REACTION}`
+  const named = `${bare}&collection=${MESSAGE}&collection=${REACTION}`
+  const pinned = `${named}&action=read&action=create&action=delete`
 
   it('[scoped auth] takes a scope pinned to its one room, and nothing wider', () => {
     expect(scopeProblem(`atproto ${pinned}`, room)).toBeUndefined()
-    expect(scopeProblem(`atproto ${bare}&collection=${MESSAGE}&action=create&action=read`, room)).toBeUndefined()
+    expect(scopeProblem(`atproto ${bare}&collection=${MESSAGE}&action=create&action=read&action=delete`, room)).toBeUndefined()
+    // All three actions the connector takes, or it would start and then fail at every post or every reaction it takes back.
+    expect(scopeProblem(`atproto ${named}&action=read`, room)).toBe('the session leaves out what the agent needs to do in its room (create, delete)')
+    expect(scopeProblem(`atproto ${named}&action=create&action=read`, room)).toBe('the session leaves out what the agent needs to do in its room (delete)')
+    expect(scopeProblem(`atproto ${named}&action=read_self&action=create&action=delete`, room)).toBe('the session leaves out what the agent needs to do in its room (read)')
     // What it may write in its room must be named: a scope that names nothing is not read as "nothing".
     expect(scopeProblem(`atproto ${bare}`, room)).toBe('the session does not name what it may write in its room')
     expect(scopeProblem(`atproto ${bare}&action=read`, room)).toBe('the session does not name what it may write in its room')
+    // What it may do there must be named too, and changing a record is not among it: a scope with no action carries all four.
+    expect(scopeProblem(`atproto ${named}`, room)).toBe('the session does not name the actions it may take in its room, which gives it all of them')
+    expect(scopeProblem(`atproto ${pinned}&action=update`, room)).toBe('the session may change records in its room, and the agent only makes and removes its own')
+    expect(scopeProblem(`atproto ${named}&action=read&action=create&action=update&action=delete`, room)).toBe('the session may change records in its room, and the agent only makes and removes its own')
     // A part or an action that is not known here is refused, in the room and in the members space.
     const read = `space:${MEMBERS_SPACE_TYPE}?authority=${org}&skey=self&action=read`
     for (const unknown of [`${pinned}&scope=all`, `${pinned}&collections=*`, `${pinned}&x=1`, `${pinned} ${read}&everything=1`]) {
@@ -300,7 +309,7 @@ describe('Colibri connector: what a record becomes', () => {
 
   it('[mapping] with no way to read roles, nobody holds one', async () => {
     const bench = colibriBench()
-    const token = bench.fake.grant(bench.agent, `atproto space:social.colibri.beta.channel.text?authority=${bench.org}&skey=garden&collection=social.colibri.beta.message&collection=social.colibri.beta.reaction`)
+    const token = bench.fake.grant(bench.agent, `atproto space:social.colibri.beta.channel.text?authority=${bench.org}&skey=garden&collection=social.colibri.beta.message&collection=social.colibri.beta.reaction&action=read&action=create&action=delete`)
     const b = await start({ bench, token })
     b.fake.say(b.root, b.room, 'hello')
     await b.connector.pollNow()
@@ -877,7 +886,7 @@ describe('Colibri connector: members it cannot hear', () => {
   it('[unheard] with no way to read the member records, status() says nothing about who is unheard', async () => {
     const bench = colibriBench()
     hosted(bench, 'pol')
-    const token = bench.fake.grant(bench.agent, `atproto space:social.colibri.beta.channel.text?authority=${bench.org}&skey=garden&collection=social.colibri.beta.message&collection=social.colibri.beta.reaction`)
+    const token = bench.fake.grant(bench.agent, `atproto space:social.colibri.beta.channel.text?authority=${bench.org}&skey=garden&collection=social.colibri.beta.message&collection=social.colibri.beta.reaction&action=read&action=create&action=delete`)
     const b = await start({ bench, token })
     await b.connector.pollNow()
     expect(b.connector.status().unheard).toBeUndefined()
@@ -1122,6 +1131,21 @@ describe('Colibri connector: reactions as answers', () => {
     b.fake.react(b.root, b.room, { did: b.agent, rkey }, '👍')
     for (let i = 0; i < 3; i++) await b.connector.pollNow()
     expect([b.connector.status().listed, reactions(b)]).toEqual([true, []])
+  })
+
+  it('[answers] status() says whether the room lists the agent from the first look, before anyone listens', async () => {
+    // Nobody listens yet: this is what a start reads before it lets the agent act.
+    const bench = colibriBench()
+    const connector = createColibriConnector({ transport: bench.fake.transport(), space: bench.room, did: bench.agent, botRoster: [], pollMs: 3_600_000, now: bench.fake.now })
+    open.push(connector)
+    await connector.connect({ token: bench.token })
+    // The agent has written nothing here, so the room does not list it.
+    expect(connector.status().listed).toBe(false)
+    bench.fake.say(bench.agent, bench.room, 'the agent account posts once')
+    await connector.pollNow()
+    expect(connector.status().listed).toBe(true)
+    // No member's repo was read for it.
+    expect(bench.fake.calls.filter((c) => c.nsid.endsWith('listRepoOps') && c.space === bench.room)).toEqual([])
   })
 
   it('[answers] a reaction taken back while it waits is no answer', async () => {

@@ -1,5 +1,5 @@
 // What an agent on Colibri keeps between runs, and the two commands that get
-// and end its sign-in grant. Nothing here starts an agent.
+// and end its sign-in grant. A start (surfaces.ts) opens the stores made here.
 //
 // Two secrets, each in a file the environment points at, as for the Discord
 // token (secrets.ts): the grant, and the private key the grant is bound to.
@@ -9,9 +9,12 @@
 //     process at a time holds the store: a lock file beside the grant names
 //     its pid, and a second process is refused. The lock is looked at again
 //     each time the grant is read to be used.
-//   - The key is written once, when consent is given, and never again.
-// One file that is no secret, in the run's state folder: the connector's
-// cursor, so that nothing is delivered twice across a restart.
+//   - The key is written once, when consent is given, and never again. Its
+//     file also names the client the grant was issued to, which is no secret:
+//     a grant signs in, and is ended, under that name and no other.
+// Two files that are no secret, in the run's state folder: the connector's
+// cursor, so that nothing is delivered twice across a restart, and what the
+// connector knows of the room, for `status` to print from another process.
 //
 // The folder that holds the two secret files must be this user's own and
 // writable by nobody else. Every file made here is made new, under a name
@@ -21,8 +24,8 @@
 import { randomBytes, type JsonWebKey } from 'node:crypto'
 import { closeSync, constants, fsyncSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs'
 import path from 'node:path'
-import { consentClientId, endGrant, obtainConsent, type ConsentOptions } from '../../door/connectors/colibri-consent.ts'
-import type { ColibriCursor, ColibriCursorStore } from '../../door/connectors/colibri.ts'
+import { consentClientId, endGrant, obtainConsent, unnamedActionsClientId, type ConsentOptions } from '../../door/connectors/colibri-consent.ts'
+import type { ColibriCursor, ColibriCursorStore, ColibriStatus } from '../../door/connectors/colibri.ts'
 import { writeFileAtomic } from '../../services/atomic-file.ts'
 import type { ColibriLabConfig } from './config.ts'
 import { readSecretFile, secretFileProblem, secretFileWriteProblem, secretFolderProblem } from './secrets.ts'
@@ -38,7 +41,7 @@ const oneLine = (secret: string): boolean => secret.length >= 8 && !/\s/.test(se
 // ---- Files made new ----
 
 /** Make a file that is not there yet, and follow no link to do it. Throws if anything is at that name. */
-function writeNew(file: string, text: string): void {
+export function writeNew(file: string, text: string): void {
   const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
   try { writeSync(fd, text); fsyncSync(fd) } finally { closeSync(fd) }
 }
@@ -92,6 +95,24 @@ function mustBeStale(lock: string): void {
   }
 }
 
+/**
+ * Remove what a crash left of a lock being made: the temp file its text was written to. Only one
+ * that names this process's own number, which nothing running uses once the lock is in hand, or a
+ * process that is gone. One that a live process is making its lock from is left alone.
+ */
+function sweepLockTemps(lock: string): void {
+  const dir = path.dirname(lock)
+  let names: string[]
+  try { names = readdirSync(dir) } catch { return }
+  for (const name of names) {
+    if (!name.startsWith(`${path.basename(lock)}.`) || !name.endsWith('.tmp')) continue
+    const text = readNoFollow(path.join(dir, name))
+    if (text === undefined || !/^[1-9]\d{0,9}\n?$/.test(text)) continue
+    const pid = Number(text)
+    if (pid === process.pid || !pidAlive(pid)) { try { unlinkSync(path.join(dir, name)) } catch { /* gone */ } }
+  }
+}
+
 export interface GrantLock {
   /** Throws unless the lock is still this process's. Called before the grant is spent. */
   confirm(): void
@@ -123,6 +144,7 @@ export function lockGrant(file: string): GrantLock {
   }
   confirm()
   heldHere.add(lock)
+  sweepLockTemps(lock)
   return {
     confirm,
     release() {
@@ -153,7 +175,7 @@ export interface GrantStore {
  * of logs knows the newest one.
  */
 export function openGrantStore(o: { env: Env; repoRoot: string; hold?: (secret: string) => void; log?: (line: string) => void }): GrantStore {
-  const problem = secretFolderProblem(GRANT_FILE_ENV, o.env) ?? secretFileProblem(GRANT_FILE_ENV, o.env, o.repoRoot)
+  const problem = secretFolderProblem(GRANT_FILE_ENV, o.env) ?? grantFileProblem(o.env, o.repoRoot)
   if (problem) throw new Error(problem)
   const file = o.env[GRANT_FILE_ENV] as string
   const lock = lockGrant(file)
@@ -181,14 +203,49 @@ export function openGrantStore(o: { env: Env; repoRoot: string; hold?: (secret: 
   }
 }
 
-/** The key the grant is bound to, from its file. Throws, without the value, if the file cannot be used. */
-export function readDpopKey(env: Env, repoRoot: string): JsonWebKey {
+/**
+ * Why the grant file cannot be used, or undefined if it can. A file that is there and does not
+ * hold one grant cannot be ended from here either, so the line says what clears it.
+ */
+export function grantFileProblem(env: Env, repoRoot: string): string | undefined {
+  const problem = secretFileProblem(GRANT_FILE_ENV, env, repoRoot)
+  return problem?.endsWith('does not hold one secret on one line')
+    ? `${problem}, so the grant in it can be neither used nor ended from here. End it from the account's own settings (remove this app's access), then run revoke --local to remove the local files, and consent again`
+    : problem
+}
+
+/** What the key file holds: the key, and the client the grant was issued to where the file names it. */
+function readKeyFile(env: Env, repoRoot: string): { key: JsonWebKey; clientId?: string } {
   const text = readSecretFile(DPOP_FILE_ENV, env, repoRoot)
   let jwk: unknown
   try { jwk = JSON.parse(text) } catch { jwk = undefined }
-  const k = jwk as JsonWebKey | undefined
+  const k = jwk as (JsonWebKey & { client_id?: unknown }) | undefined
   if (!k || typeof k !== 'object' || k.kty !== 'EC' || k.crv !== 'P-256' || typeof k.d !== 'string') throw new Error(`${DPOP_FILE_ENV} points at a file that does not hold a P-256 key`)
-  return k
+  const { client_id: clientId, ...key } = k
+  return { key, ...(typeof clientId === 'string' ? { clientId } : {}) }
+}
+
+/** The key the grant is bound to, from its file. Throws, without the value, if the file cannot be used. */
+export function readDpopKey(env: Env, repoRoot: string): JsonWebKey {
+  return readKeyFile(env, repoRoot).key
+}
+
+/**
+ * The client the stored grant was issued to. The key file names it; one that names none holds a
+ * grant for the room with no action named.
+ */
+export function storedClientId(env: Env, repoRoot: string, space: string): string {
+  return readKeyFile(env, repoRoot).clientId ?? unnamedActionsClientId(space)
+}
+
+/**
+ * Why the stored grant is not one a start signs in with, or undefined when it is: it was issued to
+ * another client than this config makes, which a server refuses. The client's name follows from the
+ * room and from what is asked for in it.
+ */
+export function storedGrantProblem(env: Env, repoRoot: string, space: string): string | undefined {
+  if (storedClientId(env, repoRoot, space) === consentClientId(space)) return undefined
+  return 'the stored Colibri grant was given for something other than this config asks for: another room, or more in the room than the agent does (to read it, and to make and remove its own messages and reactions). It is not used. Run consent --replace to end it and get a new one'
 }
 
 // ---- The cursor ----
@@ -224,6 +281,133 @@ export function createCursorStore(stateDir: string, log: (line: string) => void 
   }
 }
 
+// ---- What the connector knows, for `status` ----
+
+export const surfaceStatusFile = (stateDir: string): string => path.join(stateDir, 'surface-status.json')
+
+/**
+ * What a running connector knows of its room, as `status` prints it: counts and reasons. It names
+ * no account, as the rest of what `status` prints names none.
+ */
+export interface SurfaceStatus {
+  surface: 'colibri'
+  /** When this was written. */
+  at: string
+  state: ColibriStatus['state']
+  why?: string
+  /** Whether the room lists the agent as a writer. While it does not, no request it posts can be answered. */
+  listed: boolean
+  dropped: ColibriStatus['dropped']
+  /** How many writers' repos are being read whole. */
+  resync: number
+  /** Absent while the member records have not been read to their end. The two reasons are counted over the members the connector names, fifty at most. */
+  unheard?: { count: number; mayAnswer: number; notListed: number; noKey: number; unreachable: number; partial?: true; stale?: true }
+  /** Present when this start posted its one line as the agent, because the room did not list it. */
+  announced?: true
+  /** How many posts and reactions of the agent's the room did not take, when any. */
+  failedPosts?: number
+  /** Present, and false, when the newest grant could not be written to its file. */
+  grantStored?: false
+}
+
+const ACCOUNT = /did:[a-z]+:[A-Za-z0-9._:%-]+/g
+
+/** A connector's status as the status file holds it: no account, no list of names. */
+export function surfaceStatusOf(s: ColibriStatus): Omit<SurfaceStatus, 'at'> {
+  return {
+    surface: 'colibri', state: s.state, ...(s.why ? { why: s.why.replace(ACCOUNT, '[an account]') } : {}), listed: s.listed, dropped: { ...s.dropped }, resync: s.resync?.length ?? 0,
+    ...(s.unheard ? { unheard: {
+      count: s.unheard.count, mayAnswer: s.unheard.mayAnswer,
+      notListed: s.unheard.members.filter((m) => m.why === 'not-listed').length, noKey: s.unheard.members.filter((m) => m.why === 'no-key').length, unreachable: s.unheard.members.filter((m) => m.why === 'unreachable').length,
+      ...(s.unheard.partial ? { partial: true as const } : {}), ...(s.unheard.stale ? { stale: true as const } : {}),
+    } } : {}),
+  }
+}
+
+export interface StatusWriter {
+  /** Look now, and write if what is known changed and a write is due. */
+  look(): void
+  /** Write what is known now if it changed, due or not. */
+  flush(): void
+  /** Write what is known now if it changed, due or not, and stop looking. */
+  stop(): void
+}
+
+/**
+ * Keep `surface-status.json` in the state folder in step with what `read` says. It is written,
+ * beside the file and moved into place, when what is known changed: at once when the state or its
+ * reason changed, and otherwise no sooner than `everyMs` (30 seconds) after the write before.
+ * What is known is looked at every `lookMs` (one second). A write that fails is said once.
+ */
+export function startStatusWriter(o: { stateDir: string; read: () => Omit<SurfaceStatus, 'at'>; everyMs?: number; lookMs?: number; now?: () => number; log?: (line: string) => void }): StatusWriter {
+  const file = surfaceStatusFile(o.stateDir)
+  const now = o.now ?? Date.now
+  const everyMs = o.everyMs ?? 30_000
+  let written: string | undefined
+  let head: string | undefined
+  let writtenAt = 0
+  let failed = false
+  const write = (force: boolean): void => {
+    const known = o.read()
+    const text = JSON.stringify(known)
+    if (text === written) return
+    const changedState = JSON.stringify([known.state, known.why, known.listed, known.announced]) !== head
+    if (!force && !changedState && now() - writtenAt < everyMs) return
+    const tmp = beside(file)
+    try {
+      writeNew(tmp, JSON.stringify({ ...known, at: new Date(now()).toISOString() } satisfies SurfaceStatus) + '\n')
+      renameSync(tmp, file)
+      failed = false
+    } catch {
+      rmSync(tmp, { force: true })
+      if (!failed) o.log?.('colibri: what the connector knows could not be written for `status`; the agent runs on')
+      failed = true
+      return
+    }
+    written = text
+    head = JSON.stringify([known.state, known.why, known.listed, known.announced])
+    writtenAt = now()
+  }
+  const timer = setInterval(() => write(false), o.lookMs ?? 1_000)
+  timer.unref?.()
+  write(true)
+  return { look: () => write(false), flush: () => write(true), stop() { clearInterval(timer); write(true) } }
+}
+
+/** The status file of a run, or undefined when there is none that reads as one. */
+export function readSurfaceStatus(stateDir: string): SurfaceStatus | undefined {
+  try {
+    const v = JSON.parse(readFileSync(surfaceStatusFile(stateDir), 'utf8')) as SurfaceStatus | null
+    return v !== null && typeof v === 'object' && v.surface === 'colibri' && typeof v.state === 'string' && typeof v.at === 'string' && v.dropped !== null && typeof v.dropped === 'object' ? v : undefined
+  } catch { return undefined }
+}
+
+const many = (n: number, one: string, more: string): string => `${n} ${n === 1 ? one : more}`
+
+/** The lines `status` prints for a Colibri run, from its status file. */
+export function surfaceStatusLines(s: SurfaceStatus | undefined): string[] {
+  if (!s) return ['colibri: nothing is recorded yet about the room']
+  const d = s.dropped
+  const lines = [
+    `colibri: ${s.state}${s.why ? ` (${s.why})` : ''}, as of ${s.at}`,
+    s.listed ? 'room: lists the agent as a writer' : 'room: does NOT list the agent as a writer, so no request it posts can be answered',
+  ]
+  if (!s.unheard) lines.push('members: who can be heard is not known: the member records have not been read to their end')
+  else {
+    const u = s.unheard
+    lines.push(u.count === 0 ? 'members: every member of the room can be heard'
+      : `members: ${many(u.count, 'member cannot', 'members cannot')} be heard (${u.notListed} not listed as a writer, ${u.noKey} with no key to vouch for their repo${u.unreachable > 0 ? `, ${u.unreachable} that could not be looked up, which may pass` : ''}); ${u.mayAnswer} of them may answer a request, and cannot`)
+    if (u.partial) lines.push('members: roles are withheld until the member records are read whole; the counts are as last read to their end')
+    if (u.stale) lines.push('members: the member records could not be read for a while; the counts are as they were then')
+  }
+  lines.push(`left out: ${many(d.byFloor + d.byCap, 'record', 'records')} (${d.byFloor} older than a new writer's first listing or beyond its newest few, ${d.byCap} beyond what is held); answers not counted: ${d.reactions} reaction(s), ${d.replies} repl${d.replies === 1 ? 'y' : 'ies'}, ${d.early} dated before the request, ${d.unjudged} that could not be judged`)
+  if (s.resync > 0) lines.push(`reading whole: ${many(s.resync, 'writer\'s repo', 'writers\' repos')}, because its log stopped adding up`)
+  if (s.announced) lines.push('announced: this start posted one line as the agent, because the room did not list it')
+  if (s.failedPosts) lines.push(`posts: ${many(s.failedPosts, 'post or reaction', 'posts or reactions')} of the agent's could not be made; the log says why`)
+  if (s.grantStored === false) lines.push('grant: the newest grant could NOT be written to its file. Once this run stops, a new consent is needed')
+  return lines
+}
+
 // ---- The commands ----
 
 export interface GrantCommand {
@@ -257,11 +441,14 @@ export async function consentCommand(o: GrantCommand & { paste?: ConsentOptions[
   try {
     if (exists(grantFile)) {
       if (!o.replace) throw new Error(`a grant is already stored (${GRANT_FILE_ENV}). Run revoke to end it, or consent --replace to end it and get a new one`)
+      const unusable = grantFileProblem(o.env, o.repoRoot)
+      if (unusable) throw new Error(`${unusable}. Nothing was changed`)
       const old = readSecretFile(GRANT_FILE_ENV, o.env, o.repoRoot)
-      let oldKey: JsonWebKey
-      try { oldKey = readDpopKey(o.env, o.repoRoot) } catch (err) { throw new Error(`${noKey(err as Error)}. Nothing was changed`) }
+      let oldKey: { key: JsonWebKey; clientId?: string }
+      try { oldKey = readKeyFile(o.env, o.repoRoot) } catch (err) { throw new Error(`${noKey(err as Error)}. Nothing was changed`) }
       lock.confirm()
-      try { await endGrant({ ...net, did: o.colibri.did, clientId, grant: old, dpopKey: oldKey }) } catch (err) {
+      // Ended under the name it was issued to, which is not always the one this config makes now.
+      try { await endGrant({ ...net, did: o.colibri.did, clientId: oldKey.clientId ?? unnamedActionsClientId(o.colibri.space), grant: old, dpopKey: oldKey.key }) } catch (err) {
         throw new Error(`the stored grant could not be ended at the server (${(err as Error).message}). Nothing was changed`)
       }
       unlinkSync(grantFile)
@@ -270,7 +457,7 @@ export async function consentCommand(o: GrantCommand & { paste?: ConsentOptions[
     const got = await obtainConsent({
       ...net, did: o.colibri.did, space: o.colibri.space, paste: o.paste,
       show: (url, how) => {
-        o.say('Open this address in a browser and sign in as the agent account. It asks for one room: its messages and reactions, and who holds which role.')
+        o.say('Open this address in a browser and sign in as the agent account. It asks for one room: to read it, to make and remove its own messages and reactions, and to read who holds which role.')
         o.say('')
         o.say(`  ${url}`)
         o.say('')
@@ -283,14 +470,14 @@ export async function consentCommand(o: GrantCommand & { paste?: ConsentOptions[
       lock.confirm()
       if (!oneLine(got.grant)) throw new Error('the grant is not one secret on one line')
       // The key first: a key with no grant is of no use to anyone, a grant with no key cannot be ended.
-      writeFileAtomic(dpopFile, `${JSON.stringify(got.dpopKey)}\n`, { mode: 0o600 })
+      writeFileAtomic(dpopFile, `${JSON.stringify({ ...got.dpopKey, client_id: got.clientId })}\n`, { mode: 0o600 })
       writeFileAtomic(grantFile, `${got.grant}\n`, { mode: 0o600 })
     } catch (err) {
       const ended = await endGrant({ ...net, did: o.colibri.did, clientId, grant: got.grant, dpopKey: got.dpopKey })
         .then(() => 'It has been ended at the server', (e: Error) => `It could NOT be ended at the server (${e.message}); end it from the account's own settings`)
       throw new Error(`the grant could not be stored (${(err as Error).message}). ${ended}`)
     }
-    o.say(`The grant is stored (${GRANT_FILE_ENV}), and the key it is bound to (${DPOP_FILE_ENV}). Starting an agent on Colibri is not available yet.`)
+    o.say(`The grant is stored (${GRANT_FILE_ENV}), and the key it is bound to (${DPOP_FILE_ENV}). The agent signs in with them at its next start.`)
   } finally { lock.release() }
 }
 
@@ -312,24 +499,35 @@ export async function revokeCommand(o: GrantCommand & { local?: boolean }): Prom
   const grantFile = o.env[GRANT_FILE_ENV] as string
   const dpopFile = o.env[DPOP_FILE_ENV] as string
   if (o.local) {
+    if (path.resolve(grantFile) === path.resolve(dpopFile)) throw new Error(`${GRANT_FILE_ENV} and ${DPOP_FILE_ENV} name the same file. Each secret has its own. Nothing was removed`)
+    // Looked at before anything is removed, so that it removes both or says why it removed neither.
+    for (const [name, file] of [[GRANT_FILE_ENV, grantFile], [DPOP_FILE_ENV, dpopFile]]) {
+      let stat
+      try { stat = lstatSync(file) } catch { continue }
+      if (stat.isDirectory()) throw new Error(`${name} points at a folder, not a file. Nothing was removed`)
+    }
     const lock = lockGrant(grantFile)
     try {
       const there = [grantFile, dpopFile].filter(exists)
       if (there.length === 0) throw new Error('neither the grant file nor the key file is there. Nothing was removed')
-      for (const file of there) unlinkSync(file)
+      for (const file of there) {
+        try { unlinkSync(file) } catch (err) {
+          throw new Error(`${file === grantFile ? 'the grant file' : 'the key file'} could not be removed (${(err as NodeJS.ErrnoException).code ?? 'error'}). Remove it by hand`)
+        }
+      }
       o.say(`Removed from this machine: ${there.length === 2 ? 'the grant file and the key file' : there[0] === grantFile ? 'the grant file' : 'the key file'}. The grant was NOT ended at the server: if it was not ended before, end it from the account's own settings (remove this app's access).`)
     } finally { lock.release() }
     return
   }
-  const problem = secretFileProblem(GRANT_FILE_ENV, o.env, o.repoRoot)
+  const problem = grantFileProblem(o.env, o.repoRoot)
   if (problem) throw new Error(problem)
   const lock = lockGrant(grantFile)
   try {
     const grant = readSecretFile(GRANT_FILE_ENV, o.env, o.repoRoot)
-    let dpopKey: JsonWebKey
-    try { dpopKey = readDpopKey(o.env, o.repoRoot) } catch (err) { throw new Error(`${noKey(err as Error)}. The grant file is left in place`) }
+    let held: { key: JsonWebKey; clientId?: string }
+    try { held = readKeyFile(o.env, o.repoRoot) } catch (err) { throw new Error(`${noKey(err as Error)}. The grant file is left in place`) }
     lock.confirm()
-    try { await endGrant({ plcUrl: o.colibri.plcUrl, env: o.env, ...o.net, did: o.colibri.did, clientId: consentClientId(o.colibri.space), grant, dpopKey }) } catch (err) {
+    try { await endGrant({ plcUrl: o.colibri.plcUrl, env: o.env, ...o.net, did: o.colibri.did, clientId: held.clientId ?? unnamedActionsClientId(o.colibri.space), grant, dpopKey: held.key }) } catch (err) {
       throw new Error(`the server did not confirm that the grant is ended (${(err as Error).message}). The grant file is left in place`)
     }
     unlinkSync(grantFile)

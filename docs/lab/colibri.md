@@ -25,9 +25,9 @@ The code is `lib/door/connectors/colibri.ts`. The surface id is `colibri`.
   signing and the keys live there. There are two transports: the HTTP one for real servers
   (`lib/door/connectors/colibri-http.ts`, see The HTTP transport) and the in-memory fake the
   tests use.
-- **The door runs it only where the surface is named live.** The test rig
-  (`lib/door/testing/colibri-rig.ts`) is the one place that does, after it has proved the grant
-  is the fake's.
+- **The door runs it only where the surface is named live.** The lab launcher names it for a
+  config with a `colibri` block (see Starting an agent). The test rig
+  (`lib/door/testing/colibri-rig.ts`) names it after it has proved the grant is the fake's.
 
 ```
   member's server  <--\
@@ -39,7 +39,7 @@ The code is `lib/door/connectors/colibri.ts`. The surface id is `colibri`.
 
 | Rule | What the connector does |
 |---|---|
-| Room-scoped session | It signs in with a session whose scope names its one room: one community, one channel key, and of the room's collections only messages and reactions, named in the scope. A scope that names no collection for the room, or carries a part or an action the connector does not know, is not read as harmless: it is refused. A session with a wider scope, with no scope, or without a key binding is not used, and `connect()` fails. It may also hold read access to the community's members space, for roles, and nothing else. A session that carries a right to manage any room is not used. |
+| Room-scoped session | It signs in with a session whose scope names its one room: one community, one channel key, of the room's collections only messages and reactions, and of the actions only `read`, `create` and `delete`, all named in the scope. The connector reads, makes records of its own and removes them; it never changes a record, so `update` is not among them, and a session that leaves out any of the three is refused, since the agent would start and then fail at every post. A scope that names no collection or no action for the room (no action named is every action), or carries a part or an action the connector does not know, is not read as harmless: it is refused. A session with a wider scope, with no scope, or without a key binding is not used, and `connect()` fails. It may also hold read access to the community's members space, for roles, and nothing else. A session that carries a right to manage any room is not used. |
 | Confirmed posts | After a write it checks that the room lists this account as a writer and that the record is there with the content hash the server returned. A write that is not confirmed is taken back and the post fails. The error says what is in the room: see Posting. |
 | Listed writers only | It asks only for the repos the room lists as writers. A record in any other repo is never fetched. The room's list says who writes now and not since when, so the connector keeps the time of each look at the list. An account that turns up on the list is new to it, and two bounds apply to what it wrote before. A count is the real bound: of a new writer's records only the newest `newWriterBacklog` (20 unless set) are handed on, whatever any clock says. A time is an advisory bound on top: records older than the last look that did not show the account, less `listingSlackMs` (five minutes unless set), are left out, by the member server's own word for when they were written. Guaranteed: everything a member writes after the first look that shows it is delivered. Of what it wrote before that look, at most `newWriterBacklog` records are delivered, the newest ones. Every record left out by either bound is logged as a count and added to `status().dropped` (`byFloor`, `byCap`). Neither bound applies to a change to a message that was handed on: its edit or its removal is always passed. |
 | One writer at a time | Each writer is read on its own, eight at once at most. A read of the room waits `readWaitMs` (two seconds, or `requestTimeoutMs` if that is less) for them and then hands on what has come; a read still under way carries on and is handed on by a later read of the room. A writer whose server took longer than that is read in a lane of its own, two at a time, until it answers in time again. A member's server that fails or never answers delays its own writers. It holds one read slot until its time limit, and never more than half the slots of a lane once it has failed three times in a row. A writer's place moves only after a listener has been handed what was read. A reaction holds up nothing: the records read with it are handed on at once. |
@@ -230,14 +230,139 @@ server. No index or app view sits between.
   last read of the agent's repo began is seen at the next answer, which is judged against a
   newer read.
 
-## The launcher config
+## Starting an agent
 
-The lab launcher (`lib/lab/pi-discord/`, see the [runbook](pi-discord.md)) reads a config with
-a `colibri` block in place of the `discord` block. **Starting an agent on Colibri is not
-available yet.** `start` refuses such a config before it makes a folder or opens a secret file.
-`dry-run` reads the config, prints the policy record it becomes, and ends with
-`RESULT: not ready`. `consent` and `revoke` get and end the grant such an agent signs in with:
-see The sign-in grant. The dashboard keeps Discord records only and refuses a `colibri` block.
+The lab launcher (`lib/lab/pi-discord/`, see the [runbook](pi-discord.md)) starts one agent in
+one Colibri channel from a config with a `colibri` block in place of the `discord` block. The
+cell, the seal checks, the model route, the budget and the receipts are the ones a Discord agent
+gets. The dashboard keeps Discord records only and refuses a `colibri` block.
+
+```sh
+node lib/lab/pi-discord/cli.ts consent --config <file>     once: the sign-in grant (see The sign-in grant)
+node lib/lab/pi-discord/cli.ts dry-run --config <file>
+node lib/lab/pi-discord/cli.ts start   --config <file>
+node lib/lab/pi-discord/cli.ts status  --config <file>
+node lib/lab/pi-discord/cli.ts stop    --config <file>
+```
+
+Three files are named by variables, each a full path outside the repo, readable by this user
+only: `SMLAB_COLIBRI_GRANT_FILE` and `SMLAB_COLIBRI_DPOP_FILE` (written by `consent`), and
+`SMLAB_MODEL_KEY_FILE` as for Discord. There is no bot token.
+
+**`dry-run`** checks the config, those files and the cell, as for Discord. It signs in nowhere
+and does not read the room.
+
+**`start`** does this, in order:
+
+1. **Before anything is made.** The grant file and the key file are in place, and the grant was
+   issued to the client this config makes. The client's name follows from the room and from what
+   is asked for in it, so a grant given for another room, or for more in the room than `read`,
+   `create` and `delete`, is under another name and a server refuses it. Such a grant is not
+   used: the line says to run `consent --replace`. A sign-in the server refuses, and a session
+   that leaves out any of the three actions, fail the start with the same pointer.
+2. **The cell** is started and looked at from outside, as for Discord.
+3. **The grant's lock is taken** (see The grant store). A second process on the same grant is
+   refused with a line that names the first one's pid.
+4. **The connector signs in** and reads the room's writer list and the community's member
+   records. Nobody listens yet, so nothing said in the room has reached the agent.
+5. **Where the room does not list the agent as a writer, one line is posted as the agent**, as
+   under The first start, and the room is read again.
+6. **The room is judged**, as under What a start refuses.
+7. **The door listens**, the cell joins, and the agent is live.
+
+The connector is given the HTTP transport, the cursor store, `botRoster`, `mentionNames`,
+`plcUrl`, and as `answerers` the admins of the policy: `colibriAnswerersOf(policy)`, always.
+Each new grant is told to the door's sanitizer first and then written to the grant file in one
+step. No line the launcher writes carries a grant.
+
+### The first start
+
+A room lists an account as a writer once the account has posted there, and no request an unlisted
+agent posts can be answered (see Approvals bind to content). Nothing posts as the agent but its
+own door, so a start does it: where the first read of the room shows the agent is not listed, the
+start posts one line as the agent and reads the room again, up to five times, half a second
+apart.
+
+- **The line** is the agent's name and two fixed words: `<persona.name> is here.` A name with an
+  `@` in it is passed over for `agentId`, so the line mentions nobody. Nothing in it comes from
+  the model or from the cell, which has not joined yet. Because the name is posted, the config of
+  an agent on Colibri takes a plain one, 40 characters at most: letters of any script with their
+  marks, digits, spaces, `-`, an apostrophe, and a full stop that no letter or digit follows
+  (`Dr. Bot`, and not `pi.example`). It is kept and posted in its composed form (NFC).
+- **It is sent as any message is**, through the connector's own send: the one room, the scope,
+  the limits on sending, and the look for the post in the room afterwards all hold for it. It
+  does not pass the door, so the start writes its receipt: rule `start.announce`, with the room
+  and the length and none of the text.
+- **Once in a start, and only where the room does not list the agent.** A room that lists the
+  agent gets nothing, so a second start posts nothing. `status` says when a start posted it.
+- **`colibri.announce: false` turns it off.** Then a first start posts nothing. Where a tool
+  class asks, that start is refused, and since nothing else can post as the agent, the way on is
+  one start with `announce` on.
+
+### What a start refuses
+
+A tool class in `ask` mode waits for an admin's yes, given as a reaction or a reply in the room.
+A yes that cannot be heard never comes, and the agent would ask and wait for nothing. So where
+any class asks, a start is refused, with one line, when:
+
+| What the connector found | Why it is refused | What to do |
+|---|---|---|
+| The room still does not list the agent's account as a writer (`status().listed` is false) | No request the agent posts there can be answered. The line says what the start did: the post failed, the room did not come to list the agent, or `announce` is off | Check that the agent's account may write in the room. With `announce` off, set it on for one start |
+| No admin can be heard (`status().unheard.mayAnswer` covers every admin) | Nobody could say yes. An admin named in the config counts as unheard while the room does not list the account, whether or not the community has a member record for it, and while the account has no key to vouch for its repo. Before the room is judged the connector looks up the key of each admin the room lists, eight at a time and for 30 seconds in all; no record of theirs is read for it. An admin whose look-up fails or brings no answer in that time (a server that does not answer, an account that does not resolve) counts as unheard too, as `unreachable`: the line says how many, and that it may pass | An admin posts once in the channel, which lists the account. If one has, that admin's account is on a server the agent cannot read. Where the line says an account could not be looked up, start again |
+| The member records were not read to their end in 30 seconds | It cannot be told whether any admin would be heard | Start again. If it says the same, the grant cannot read the members space |
+
+A refused start stops cleanly: the connector is closed, the cell is removed, the lock is let go
+of and the grant is kept. The command ends with a non-zero status.
+
+Where no class asks, the same findings are warnings and the agent is started. Some admins
+unheard, roles withheld (`partial`) and member records out of date (`stale`) are warnings in
+either case. A warning gives counts and names no account.
+
+The room is judged once, at the start. What changes later is in the log and in `status`.
+
+### What `status` shows
+
+While it runs, the door process writes what the connector knows to `surface-status.json` in the
+run's state folder, beside the file and moved into place. A change of state or of its reason is
+written at once, and so is a change in whether the room lists the agent; any other change no
+sooner than 30 seconds after the write before. `status`
+prints it under the door and cell lines:
+
+- the connector's state and, where it stopped, why, with the time it was written;
+- whether the room lists the agent as a writer, and whether this start posted its one line;
+- how many members cannot be heard, by reason (not listed, no key, could not be looked up), and
+  how many of them may answer a request; whether
+  roles are withheld or the member records are out of date;
+- how many records were left out and how many answers were not counted (`status().dropped`);
+- how many writers' repos are being read whole;
+- how many of the agent's posts and reactions the room did not take, when any; the log has a
+  line for each, with the reason;
+- that the newest grant could not be written to its file, when that is so.
+
+It holds counts and reasons and no account, as the rest of what `status` prints holds none.
+
+### `stop`
+
+`stop`, Ctrl-C, and a stop for good by the connector all close the connector, remove the cell and
+let go of the grant's lock. The grant stays in its file, and the next start signs in with it.
+`revoke` ends it.
+
+Ctrl-C or a termination signal while the start is still under way does the same, and the command
+ends with a non-zero status. A sign-in spends the stored grant, so a stop that comes in the
+middle of one waits for its answer, up to 15 seconds, and the grant it brings is in the file
+before the lock is let go of. A stop that is asked for again while that wait goes on waits for
+the same stop, so the command does not end before it. A signal that comes before the start has
+anything to take down ends the command with a non-zero status as well.
+
+### What is not shown
+
+- **A hosted Colibri server.** The connector, `consent` and the launcher's start are run against
+  the in-memory fake and against the reference AT Protocol servers on one machine. Neither has
+  been run against a Colibri community on servers someone else hosts.
+- **A start with the cell.** The tests of a Colibri start put an echo in the cell's place. The
+  cell itself is the one the Discord suites start; no suite starts it for a Colibri config.
+
+## The launcher config
 
 `lib/lab/pi-discord/config.colibri.example.json` is a config that reads as it stands. Every
 account and host in it is made up. A config names one surface: `discord` or `colibri`, never
@@ -258,10 +383,11 @@ both. Everything outside the block (`agentId`, `harness`, `persona`, `memory`, `
 | `mentionRequired` | Only answer when the agent is mentioned. Default true. |
 | `bots` | `none` ignores other bots; `mentions` hears the bots on `botRoster`, and no other, when they write the agent's mention. `mentions` with an empty roster is refused. Default `none`. |
 | `botLoopLimit` | How many bot messages in a row are answered before a person has to speak. 0 to 20, default 4. |
+| `announce` | At a start that finds the room does not list the agent as a writer, post one fixed line as the agent, which lists it (see The first start). Default `true`. |
 
 An account is a DID: `did:plc:` and 24 lower-case letters and digits, or `did:web:` and a
 lower-case host. A list names each account once. The file holds no token, grant or key: those are kept as under The sign-in grant. `lib/lab/pi-discord/__tests__/colibri-config.test.ts` covers what
-is read and refused, the policy, the answerers and the refused start.
+is read and refused, the policy, the answerers, and what a start asks of this machine before it does anything.
 
 The policy record has one surface, `colibri`, shaped as the Discord one is. Its room is the
 space. Its users are the admins, the allowed accounts and the allowed role keys. Its admins are
@@ -273,8 +399,8 @@ request only from an admin named as a user. `colibriAnswerersOf(policy)`
 ## The sign-in grant
 
 An agent signs in with a grant that a person gives it once, in a browser, signed in as the
-agent's own account. Two commands of the launcher get and end it. **Starting an agent on
-Colibri is not available yet**: these two commands and the stores below are all that runs.
+agent's own account. Two commands of the launcher get and end it, and a start reads it from the
+stores below.
 
 ```sh
 node lib/lab/pi-discord/cli.ts consent --config <file> [--paste] [--replace]
@@ -291,16 +417,21 @@ link where the next write lands. The commands and the store refuse such a folder
 | Variable | What its file holds |
 |---|---|
 | `SMLAB_COLIBRI_GRANT_FILE` | The grant. It is replaced at every sign-in. |
-| `SMLAB_COLIBRI_DPOP_FILE` | The private key the grant is bound to, a P-256 JWK. Written by `consent`, and not again. |
+| `SMLAB_COLIBRI_DPOP_FILE` | The private key the grant is bound to, a P-256 JWK, with the name of the client the grant was issued to as its `client_id` member. Written by `consent`, and not again. |
 
 **`consent`** (`lib/door/connectors/colibri-consent.ts`):
 
-- **What it asks for.** The config's one room with its messages and reactions, and read access
-  to the community's members space, for roles. Nothing wider, and no right to manage a room. It
-  is the scope under Room-scoped session in The rules it keeps.
-- **Who asks.** A loopback public client, named by the room alone:
+- **What it asks for.** The config's one room: to read it, and to make and remove messages and
+  reactions there. Each action is written once, as `action=read&action=create&action=delete`; a
+  scope that names no action carries all four, `update` among them, and the connector never
+  changes a record. And read access to the community's members space, for roles. Nothing wider,
+  and no right to manage a room. It is the scope under Room-scoped session in The rules it keeps.
+- **Who asks.** A loopback public client, named by the scope:
   `http://localhost?redirect_uri=...&scope=...`. Whoever signs in with the grant later builds
-  the same name from the same config.
+  the same name from the same config. `consent` writes the name into the key file, and a grant is
+  ended under the name it was issued to. A key file that names none holds a grant for the room
+  with no action named: a start refuses it, and `consent --replace` ends it under that name and
+  gets a new one.
 - **Where.** The sign-in server is found from the agent account's own DID document, as under
   Where to sign in. Its pushed-request and authorization endpoints are held to the same rule as
   its token endpoint: at the server's own origin, or nothing is asked. A server with no
@@ -320,8 +451,8 @@ link where the next write lands. The commands and the store refuse such a folder
   that was found, or its code is not used. Then the code is traded for the grant, and the grant
   is kept only when it is bound to the key, its `sub` is the config's `did`, and its scope is
   the one that was asked: no more and no less. It passes the connector's own `scopeProblem()`.
-  It has one part for the room, which names messages and reactions, both, and leaves out no
-  action. It has one part for the members space, read-only, with no collection but member
+  It has one part for the room, which names messages and reactions, both, and the three
+  actions, no more. It has one part for the members space, read-only, with no collection but member
   records. A scope with less is refused too, with a line that says what the agent could not
   do: post, react, or know who holds which role. A grant that fails any of these is ended at
   the server and nothing is written. The command says which check failed, and whether the
@@ -341,10 +472,15 @@ stays; the next `consent` writes a new key. Ending a grant takes the key it is b
 the key file cannot be read, `revoke` and `consent --replace` say that the server was not asked
 and change nothing: the grant is ended from the account's own settings instead, and
 `revoke --local` then removes the grant file and the key file from this machine. `--local` asks
-the server nothing and says so.
+the server nothing and says so. It looks before it removes: when both variables name one file, or
+one names a folder, it says so and removes nothing. A grant file that does not hold one grant on
+one line can be neither used nor ended from here: `start`, `revoke` and `consent --replace` say
+so, and point to the account's own settings and then `revoke --local`.
 
 **The grant store** (`openGrantStore` in `lib/lab/pi-discord/colibri.ts`) is what a run reads
-the grant from and hands each new one to.
+the grant from and hands each new one to. The path names the file plainly: one with `.`, `..`
+or a doubled `/` in it is refused, so the folder that is looked at is the folder the write lands
+in, and a folder that is a link is refused.
 
 - **One step.** A new grant is written to a temp file beside the grant file, synced, and moved
   into place. A crash leaves the old grant or the new one whole. A temp file left by a crash is
@@ -354,18 +490,27 @@ the grant from and hands each new one to.
   step with the pid already in it. A second process is refused with a line that names that pid.
   A lock whose process is gone is cleared by one process at a time, after a second look. A lock
   that is empty or names no process is taken to be held: the line says which file to remove by
-  hand once no agent is running. The store looks at its lock again each time the grant is read
+  hand once no agent is running. A temp file that a crash left of a lock being made is removed
+  when the lock is next taken, where it names a process that is gone. The store looks at its lock again each time the grant is read
   to be used, and hands out no grant once the lock is another process's. `consent` and `revoke`
   take the same lock.
 - **What the lock does not do.** It narrows the chance of two processes on one grant and does
-  not end it. A lock removed by hand while its holder runs, a pid given to a new process after
-  the holder died, or two machines sharing the folder can each let a second process in. Two
+  not end it. A lock removed by hand while its holder runs, or two machines sharing the folder,
+  can each let a second process in. A pid given to a new process after the holder died does the
+  opposite: the lock reads as held, and a start is refused until the file is removed by hand. Two
   processes that sign in with the same grant do not both succeed: the server takes the grant
   from one and refuses the other, which stops. Where the server then ends the grant for both,
   a new grant is needed: `consent` is run again.
 - **Never in a log.** The store's `hold` option is told of each grant before it is used. The
   door's sanitizer has a `hold()` for it (`lib/door/sanitizer.ts`), which redacts a grant that
-  arrived a moment ago like the secrets it started with.
+  arrived a moment ago like the secrets it started with. A start passes it in, and takes every
+  grant it has held out of each line it writes.
+- **A grant that cannot be written.** When the file cannot be replaced, the run goes on with the
+  grant in memory, says so in its log and in `status`, and tries again at the next sign-in. Once
+  such a run stops, the file holds a grant that is spent, and `consent --replace` is needed.
+- **A sign-in under way at a stop.** Every grant a sign-in brings is written the moment the
+  answer is in hand. A stop waits for a sign-in that is under way, up to 15 seconds, and lets go
+  of the lock after. A grant that arrives later still is written to the file all the same.
 
 **The cursor store** (`createCursorStore`, same file) keeps the connector's cursor as
 `colibri-cursor.json` in the run's state folder, written beside the file and moved into place.
@@ -400,7 +545,14 @@ reads, socket limits, and that no secret reaches an error. Its servers are ones 
 starts on 127.0.0.1 (`lib/door/testing/fake-consent-server.ts`): what is asked for, each check
 on the answer, the listener, the pasted address, and that a refused grant is ended.
 `lib/lab/pi-discord/__tests__/colibri-grant.test.ts` covers the two commands, the grant store
-through a crash and a held lock, the cursor store, and that `start` still refuses.
+through a crash and a held lock, how every temp file is opened, the folder's owner and a folder
+behind a link, the second look before a stale lock is cleared, the client's name in the key
+file, and the cursor store.
+`lib/lab/pi-discord/__tests__/colibri-start.test.ts` covers a start as far as it goes without
+Docker: the launcher's surface for a Colibri config, on the fake, behind a real door with an
+echo in the cell's place. A message reaches the agent and the reply is posted; the one line of a first start, and each case
+where none is posted; each refusal and each warning; the answerers; a new grant written and redacted; a second process refused; a stop
+that lets go of the lock and keeps the grant; and the status file.
 
 `lib/door/__tests__/colibri-http.stack.test.ts` runs the connector and the HTTP transport
 against a real AT Protocol stack on this machine: a room-pinned sign-in, a person's message
@@ -414,7 +566,9 @@ holds its set-up, which obtains a grant with no browser for throwaway accounts.
 
 `lib/door/__tests__/colibri-consent.stack.test.ts` runs the same way against the same stack:
 `consent` with a pasted address and with its listener, a sign-in and a read of the room with the
-stored grant and key, and `revoke`, after which the grant signs in no more. The person's yes at
+stored grant and key, the launcher's start on that grant (an account that has never posted starts, with its one line
+in the room; the next start posts nothing more, hears a person, posts the reply as a record in
+the room, and keeps the status file in step), and `revoke`, after which the grant signs in no more. The person's yes at
 the consent page is given over HTTP by the same set-up. The server answers with the scope that
 was asked, with the members space written out with the collections of its type.
 

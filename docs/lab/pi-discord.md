@@ -28,6 +28,9 @@ Every id on this page is a placeholder. Keep your config, your token and your ke
   model    <-->  door
 ```
 
+The same commands start an agent in one Colibri channel, from a config with a `colibri` block
+and a sign-in grant in place of the bot token: see [The Colibri connector](colibri.md#starting-an-agent).
+
 ## What you need
 
 - Docker running on this machine, and Node 22.18 or newer.

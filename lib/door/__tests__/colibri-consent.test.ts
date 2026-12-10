@@ -35,8 +35,9 @@ function consent(w: ConsentServer, o: Partial<ConsentOptions> & { over?: Record<
 }
 
 describe('Colibri consent: what is asked for', () => {
-  it('asks for exactly one room: its messages and reactions, and read access to the members space', () => {
-    expect(consentScope(FAKE_ROOM)).toBe(`atproto space:social.colibri.beta.channel.text?authority=${FAKE_ORG}&skey=garden&collection=social.colibri.beta.message&collection=social.colibri.beta.reaction space:social.colibri.beta.community.members?authority=${FAKE_ORG}&skey=self&action=read`)
+  it('asks for exactly one room: to read it and to make and remove its messages and reactions, never to change one, and read access to the members space', () => {
+    expect(consentScope(FAKE_ROOM)).toBe(`atproto space:social.colibri.beta.channel.text?authority=${FAKE_ORG}&skey=garden&collection=social.colibri.beta.message&collection=social.colibri.beta.reaction&action=read&action=create&action=delete space:social.colibri.beta.community.members?authority=${FAKE_ORG}&skey=self&action=read`)
+    expect(consentScope(FAKE_ROOM)).not.toMatch(/action=update/)
     // It is the scope the connector itself takes for this room, and for no other.
     expect(scopeProblem(consentScope(FAKE_ROOM), FAKE_ROOM, [membersSpaceOf(FAKE_ROOM)])).toBeUndefined()
     expect(scopeProblem(consentScope(FAKE_ROOM), FAKE_ROOM.replace('/garden', '/greenhouse'), [membersSpaceOf(FAKE_ROOM)])).toBe('the session reaches a room other than its own')
@@ -335,7 +336,9 @@ describe('Colibri consent: what is checked before a grant is handed on', () => {
 
   const ROOM_PART = `space:social.colibri.beta.channel.text?authority=${FAKE_ORG}&skey=garden`
   const ROLES_PART = `space:social.colibri.beta.community.members?authority=${FAKE_ORG}&skey=self`
-  const both = `&collection=${MESSAGE}&collection=${REACTION}`
+  const cols = `&collection=${MESSAGE}&collection=${REACTION}`
+  const acts = '&action=read&action=create&action=delete'
+  const both = `${cols}${acts}`
   // Each scope a server could answer with that is more than was asked, and why it is refused.
   const WIDER: [string, string][] = [
     [`atproto ${ROOM_PART}${both} ${ROLES_PART}&action=read ${ROOM_PART.replace('garden', 'greenhouse')}${both}`, 'the session reaches a room other than its own'],
@@ -344,6 +347,10 @@ describe('Colibri consent: what is checked before a grant is handed on', () => {
     // No collection named in the room: a server may read that as every collection.
     [`atproto ${ROOM_PART} ${ROLES_PART}&action=read`, 'the session does not name what it may write in its room'],
     [`atproto ${ROOM_PART}&action=read&action=create&action=update&action=delete ${ROLES_PART}&action=read`, 'the session does not name what it may write in its room'],
+    // No action named in the room: that is every action, changing a record among them.
+    [`atproto ${ROOM_PART}${cols} ${ROLES_PART}&action=read`, 'the session does not name the actions it may take in its room, which gives it all of them'],
+    [`atproto ${ROOM_PART}${cols}&action=read&action=create&action=update&action=delete ${ROLES_PART}&action=read`, 'the session may change records in its room, and the agent only makes and removes its own'],
+    [`atproto ${ROOM_PART}${both}&action=read_self ${ROLES_PART}&action=read`, 'the grant names an action in its room that was not asked for'],
     [`atproto ${ROOM_PART}&collection=* ${ROLES_PART}&action=read`, 'the session may write more than messages and reactions in its room'],
     [`atproto ${ROOM_PART}${both}&collection=${MEMBER} ${ROLES_PART}&action=read`, 'the session may write more than messages and reactions in its room'],
     [`atproto ${ROOM_PART}${both}&everything=1 ${ROLES_PART}&action=read`, 'the session carries a part of a scope that is not known here'],
@@ -359,11 +366,11 @@ describe('Colibri consent: what is checked before a grant is handed on', () => {
   // Each scope with less than was asked, and what the agent could then not do.
   const LESS: [string, string][] = [
     [`atproto ${ROOM_PART}${both}`, 'the grant gives no read access to the community\'s members space, so the agent could not know who holds which role'],
-    [`atproto ${ROOM_PART}&collection=${MESSAGE} ${ROLES_PART}&action=read`, 'the grant does not let the agent react in its room'],
-    [`atproto ${ROOM_PART}&collection=${REACTION} ${ROLES_PART}&action=read`, 'the grant does not let the agent post messages in its room'],
-    [`atproto ${ROOM_PART}${both}&action=read ${ROLES_PART}&action=read`, 'the grant leaves out what the agent needs to do in its room (create, update, delete)'],
-    [`atproto ${ROOM_PART}${both}&action=read&action=create&action=update ${ROLES_PART}&action=read`, 'the grant leaves out what the agent needs to do in its room (delete)'],
-    [`atproto ${ROOM_PART}${both}&action=read_self&action=create&action=update&action=delete ${ROLES_PART}&action=read`, 'the grant leaves out what the agent needs to do in its room (read)'],
+    [`atproto ${ROOM_PART}&collection=${MESSAGE}${acts} ${ROLES_PART}&action=read`, 'the grant does not let the agent react in its room'],
+    [`atproto ${ROOM_PART}&collection=${REACTION}${acts} ${ROLES_PART}&action=read`, 'the grant does not let the agent post messages in its room'],
+    [`atproto ${ROOM_PART}${cols}&action=read ${ROLES_PART}&action=read`, 'the session leaves out what the agent needs to do in its room (create, delete)'],
+    [`atproto ${ROOM_PART}${cols}&action=read&action=create ${ROLES_PART}&action=read`, 'the session leaves out what the agent needs to do in its room (delete)'],
+    [`atproto ${ROOM_PART}${cols}&action=read_self&action=create&action=delete ${ROLES_PART}&action=read`, 'the session leaves out what the agent needs to do in its room (read)'],
     [`atproto ${ROLES_PART}&action=read`, 'the session is not pinned to its room'],
     ['atproto', 'the session is not pinned to its room'],
     ['', 'the session carries no scope'],
@@ -374,8 +381,8 @@ describe('Colibri consent: what is checked before a grant is handed on', () => {
       consentScope(FAKE_ROOM),
       // The members space written out with the collections of its type, as the reference server answers.
       `atproto ${ROOM_PART}${both} ${ROLES_PART}&collection=${MEMBER}&action=read`,
-      // The room's actions written out in full, and its parts in another order.
-      `atproto ${ROLES_PART}&action=read ${ROOM_PART}&collection=${REACTION}&collection=${MESSAGE}&action=read&action=create&action=update&action=delete`,
+      // The room's actions and its parts in another order.
+      `atproto ${ROLES_PART}&action=read ${ROOM_PART}&action=delete&collection=${REACTION}&action=create&collection=${MESSAGE}&action=read`,
     ]) expect([same, grantScopeProblem(same, FAKE_ROOM)]).toEqual([same, undefined])
     for (const [scope, why] of [...WIDER, ...LESS]) expect([scope, grantScopeProblem(scope, FAKE_ROOM)]).toEqual([scope, why])
   })

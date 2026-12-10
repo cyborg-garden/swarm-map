@@ -186,6 +186,8 @@ export interface ColibriOptions {
   answerers?: { kind: 'user' | 'role'; id: string }[]
   /** How long after the log said who cannot be read it says so again, when that changed. Default five minutes. */
   unheardLogMs?: number
+  /** How long the look-up of the accounts that may answer, made before anyone listens, may take in all. Default 30 seconds. */
+  vouchWaitMs?: number
   cursor?: ColibriCursorStore
   /** Called with the grant to keep, each time the session is refreshed. It is a secret: store it, never log it. */
   onGrantRotated?: (refreshToken: string) => void
@@ -254,6 +256,8 @@ export interface ColibriStatus {
    * Accounts in the room whose records the connector cannot read, by the member records and the
    * writer list as last read: members of the community the room does not list as writers
    * (`not-listed`), and listed writers whose account has no key to vouch for its repo (`no-key`).
+   * A listed account the door lets answer by name whose key could not be looked up before anyone
+   * listened is `unreachable` until a look-up or a read of its repo gets through.
    * Nothing such an account writes is heard, so no answer of its counts. A member whose records sit
    * in a repo of its own leaves the list with its first record in the room; one whose records the
    * community's server holds for it never does. `members` names fifty at most: first those the door
@@ -265,7 +269,7 @@ export interface ColibriStatus {
    * last (`rolesMaxStaleMs`), so this is the set as it was then. Absent until the member records
    * have been read to their end, and while they may not be read.
    */
-  unheard?: { count: number; mayAnswer: number; members: { did: string; why: 'not-listed' | 'no-key' }[]; partial?: true; stale?: true }
+  unheard?: { count: number; mayAnswer: number; members: { did: string; why: UnheardWhy }[]; partial?: true; stale?: true }
 }
 
 export interface ColibriConnector extends SurfaceConnector {
@@ -315,13 +319,18 @@ export function parseRecordId(id: string, space: string): { did: string; collect
 /** The parts a space scope is made of, and the actions it can name. Anything else is refused. */
 const SCOPE_PARTS = ['authority', 'skey', 'collection', 'action']
 const SCOPE_ACTIONS = ['read_self', 'read', 'create', 'update', 'delete']
+/**
+ * What the connector does in its room: it reads, makes records of its own and removes them. It
+ * never changes a record, so a session for it names these actions and does not carry `update`.
+ */
+export const ROOM_ACTIONS: readonly string[] = ['read', 'create', 'delete']
 
 /**
  * Why a session's scope is not the room-pinned one this connector needs, or
  * undefined when it is. The scope must name this room and nothing wider: one
- * community, one channel key, and of its collections only messages and
- * reactions, named in the scope. A part or an action that is not known here
- * is refused. `readOnly` lists spaces the session may also
+ * community, one channel key, of its collections only messages and
+ * reactions, and of the actions only reading, making and removing, all named
+ * in the scope. A part or an action that is not known here is refused. `readOnly` lists spaces the session may also
  * read (the members space), and may not write.
  */
 export function scopeProblem(scope: string, space: string, readOnly: string[] = []): string | undefined {
@@ -349,6 +358,13 @@ export function scopeProblem(scope: string, space: string, readOnly: string[] = 
       const collections = q.getAll('collection')
       if (collections.length === 0) return 'the session does not name what it may write in its room'
       if (collections.some((c) => c !== MESSAGE && c !== REACTION)) return 'the session may write more than messages and reactions in its room'
+      // What it may do there must be named too: a scope that names no action carries every one of them.
+      const may = q.getAll('action')
+      if (may.length === 0) return 'the session does not name the actions it may take in its room, which gives it all of them'
+      if (may.some((a) => a !== 'read_self' && !ROOM_ACTIONS.includes(a))) return 'the session may change records in its room, and the agent only makes and removes its own'
+      // All three, or the agent would start and then fail at every post, or at every reaction it takes back.
+      const missing = ROOM_ACTIONS.filter((a) => !may.includes(a))
+      if (missing.length > 0) return `the session leaves out what the agent needs to do in its room (${missing.join(', ')})`
       pinned = true
       continue
     }
@@ -451,6 +467,12 @@ const CREDENTIAL_GONE = new Set(['JwtExpired', 'CredentialRevoked', 'InvalidCred
 const retryable = (status: number): boolean => status >= 500 || status === 408 || status === 425 || status === 429
 const MAX_FIELD = 512
 const READS_AT_ONCE = 8
+/** Why an account in the room cannot be heard. `unreachable` is only ever said of an account the door lets answer by name. */
+export type UnheardWhy = 'not-listed' | 'no-key' | 'unreachable'
+
+/** How many of the accounts the door lets answer are looked up for a key before anyone listens. */
+const MAX_VOUCH_LOOKS = 50
+
 /** How many writers whose servers were slow last time are read at once. They wait on each other and on nobody else. */
 const SLOW_AT_ONCE = 2
 
@@ -540,6 +562,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   const resyncMaxMs = opts.resyncMaxMs ?? 600_000
   const revokeWaitMs = opts.revokeWaitMs ?? 3000
   const unheardLogMs = opts.unheardLogMs ?? 300_000
+  const vouchWaitMs = opts.vouchWaitMs ?? 30_000
   const listeners: ((e: ConnectorEvent) => void)[] = []
 
   // What is delivered once stays delivered once: this outlives close() and a new connect().
@@ -595,6 +618,9 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   const memberDids = new Map<string, string>()
   /** Listed writers whose last read was not sent, because their account has no key to vouch for its repo. */
   const noKey = new Set<string>()
+  /** Listed accounts the door lets answer by name whose key could not be looked up before anyone listened: no answer, or an account that does not resolve. */
+  const unreachable = new Set<string>()
+  let unreachableSaid = 0
   /**
    * Member records were left out for want of room, so what they said of roles and members is not
    * known: the records are read again whole, and until then nobody is given a role.
@@ -1385,13 +1411,18 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
    * as a writer has no repo the connector may ask for: it has written nothing here yet, or its
    * records are held for it by the community's server and not in a repo of its own. A listed writer
    * with no key to vouch for its repo is never sent a read. Neither is heard, so no answer of
-   * theirs counts. Those the door lets answer come first, then by account. The agent's own account
-   * is left out: `listed` speaks for it. Undefined while the member records are not read.
+   * theirs counts. An account the door lets answer by name (`answerers`) that the room does not
+   * list is counted the same way, whether or not the community has a member record for it: a yes
+   * from it would not be heard either. Those the door lets answer come first, then by account. The
+   * agent's own account is left out: `listed` speaks for it. Undefined while the member records
+   * are not read.
    */
-  function unheardNow(): { did: string; why: 'not-listed' | 'no-key'; answers: boolean }[] | undefined {
+  function unheardNow(): { did: string; why: UnheardWhy; answers: boolean }[] | undefined {
     if (rolesReadAt === undefined) return undefined
-    const why = new Map<string, 'not-listed' | 'no-key'>()
+    const why = new Map<string, UnheardWhy>()
     for (const did of memberDids.values()) if (did !== self && !listed.has(did)) why.set(did, 'not-listed')
+    for (const a of opts.answerers ?? []) if (a.kind === 'user' && a.id !== self && !listed.has(a.id)) why.set(a.id, 'not-listed')
+    for (const did of unreachable) if (did !== self) why.set(did, 'unreachable')
     for (const did of noKey) if (did !== self) why.set(did, 'no-key')
     return [...why].map(([did, w]) => ({ did, why: w, answers: mayAnswer(did) }))
       .sort((a, b) => (a.answers !== b.answers ? (a.answers ? -1 : 1) : a.did < b.did ? -1 : a.did > b.did ? 1 : 0))
@@ -1417,7 +1448,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
     unheardSaidAt = now()
     if (all.length === 0) { log('colibri: every member of the room can be read'); return }
     const unlisted = all.filter((m) => m.why === 'not-listed').length
-    log(`colibri: ${all.length} member${all.length === 1 ? '' : 's'} of the room cannot be read (${unlisted} not listed as ${unlisted === 1 ? 'a writer' : 'writers'}, ${all.length - unlisted} with no key to vouch for their repo; ${all.filter((m) => m.answers).length} of them may answer a request by the door's rules): nothing they write is heard, and no answer of theirs counts`)
+    log(`colibri: ${all.length} member${all.length === 1 ? '' : 's'} of the room cannot be read (${unlisted} not listed as ${unlisted === 1 ? 'a writer' : 'writers'}, ${all.filter((m) => m.why === 'no-key').length} with no key to vouch for their repo; ${all.filter((m) => m.answers).length} of them may answer a request by the door's rules): nothing they write is heard, and no answer of theirs counts`)
   }
 
   /**
@@ -1587,15 +1618,20 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       await readMembers(my)
       // Nothing is kept about the key of an account the room no longer lists.
       for (const repo of [...noKey]) if (!writers.has(repo)) noKey.delete(repo)
+      for (const repo of [...unreachable]) if (!writers.has(repo)) unreachable.delete(repo)
       sayUnheard()
+      // While the room does not list the agent as a writer, no post of its can be answered, now or later.
+      // Known from the first look, listener or not, so that whoever starts the agent can ask before it acts.
+      listedSelf = writers.has(self)
+      if (!listedSelf) sent.clear()
       // With nobody listening there is nobody to hand a message to. Nothing is read, and no place moves.
-      if (listeners.length === 0) return
+      if (listeners.length === 0) {
+        await vouchedAnswerers(my, writers)
+        return
+      }
 
       // Listed writers only: a repo the room does not list is never asked for. Each is read on its own,
       // so one that fails or never answers costs the others nothing.
-      // While the room does not list the agent as a writer, no post of its can be answered, now or later.
-      listedSelf = writers.has(self)
-      if (!listedSelf) sent.clear()
       const moved = [...writers].filter(([repo, rev]) => revs.get(repo) !== rev || partial.has(repo) || resync.has(repo)|| arrived.has(repo) || inflight.has(repo)).map(([repo]) => repo)
       // What came back for a writer that is no longer listed, or for an earlier connect, is thrown away.
       for (const [repo, a] of arrived) if (a.my !== my || !writers.has(repo)) arrived.delete(repo)
@@ -1636,7 +1672,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
           try {
             const got = await readChecked(my, 'room', space, repo, budget, writers.get(repo))
             // An answer that was read came from an account with a key.
-            if (got) { if (noKey.delete(repo)) unheardDirty = true; got.started = number }
+            if (got) { if (noKey.delete(repo) || unreachable.delete(repo)) unheardDirty = true; got.started = number }
             if (my === gen) { arrived.set(repo, { my, read: got }); settled(repo, got) }
           } catch (err) {
             if (my !== gen || err instanceof Stopped) return
@@ -1773,6 +1809,55 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       if (err instanceof Stopped || my !== gen) return
       if (err instanceof Refused) { fatal(err.message); return }
       log('colibri: the room could not be read, and is read again next time')
+    }
+  }
+
+  /**
+   * Before anyone listens no writer's repo is read, so an account whose repo cannot be read would
+   * only be found out once it wrote. For the listed accounts the door lets answer by name, the
+   * repo's latest commit is asked for: the transport looks up the account's key first, as for any
+   * read of a repo, and says when there is none (`no-key`). A look-up that fails any other way, or
+   * brings no answer in time, leaves the account `unreachable`: it counts as not heard until a
+   * later look-up or a read of its repo gets through. No record is asked for, and the answer is
+   * not used. A few are asked at a time, and all of them together get `vouchWaitMs`.
+   */
+  async function vouchedAnswerers(my: number, writers: Map<string, string>): Promise<void> {
+    const named = (opts.answerers ?? []).filter((a) => a.kind === 'user' && a.id !== self && writers.has(a.id) && !noKey.has(a.id)).slice(0, MAX_VOUCH_LOOKS).map((a) => a.id)
+    if (named.length === 0) return
+    const waiting = new Set(named)
+    const settle = (id: string, how: 'heard' | 'no-key' | 'unreachable'): void => {
+      if (my !== gen || !waiting.delete(id)) return
+      const was = unreachable.has(id)
+      if (how === 'unreachable') unreachable.add(id); else unreachable.delete(id)
+      if (how === 'no-key') noKey.add(id)
+      if (how === 'no-key' || was !== unreachable.has(id)) unheardDirty = true
+    }
+    let next = 0
+    let over = false
+    const one = async (): Promise<void> => {
+      while (!over && next < named.length) {
+        const id = named[next++]
+        try {
+          const res = await read(my, 'room', id, 'com.atproto.space.getLatestCommit', { space, repo: id })
+          settle(id, res.ok ? 'heard' : 'unreachable')
+        } catch (err) {
+          if (err instanceof Stopped) return
+          settle(id, err instanceof ColibriNoKey ? 'no-key' : 'unreachable')
+        }
+      }
+    }
+    let bound: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      Promise.all(Array.from({ length: Math.min(READS_AT_ONCE, named.length) }, one)),
+      new Promise<void>((resolve) => { bound = setTimeout(resolve, vouchWaitMs) }),
+    ])
+    clearTimeout(bound)
+    over = true
+    // Whoever has not answered by now is not waited for. An answer that comes later is not used.
+    for (const id of [...waiting]) settle(id, 'unreachable')
+    if (my === gen && unreachable.size !== unreachableSaid) {
+      unreachableSaid = unreachable.size
+      if (unreachable.size > 0) log(`colibri: ${unreachable.size} of the ${named.length} listed account(s) that may answer a request could not be looked up: no answer in time, or an account that does not resolve. They count as not heard until a look-up gets through, which a later try may do`)
     }
   }
 

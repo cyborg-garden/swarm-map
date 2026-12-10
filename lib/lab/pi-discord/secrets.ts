@@ -45,6 +45,8 @@ export function secretFolderProblem(name: string, env: Record<string, string | u
   const file = env[name]
   if (!file) return `${name} is not set. Point it at the file to keep the secret in`
   if (!path.isAbsolute(file)) return `${name} must be an absolute path`
+  // `link/./file`, `link/../file` and `link//file` each name a folder other than the one that is looked at, so none is read.
+  if (path.normalize(file) !== file) return `${name} must name the file plainly, with no ., .. or doubled / in the path`
   let stat
   try { stat = lstatSync(path.dirname(file)) } catch { return `${name} points into a folder that is not there` }
   if (!stat.isDirectory()) return `${name} points into a folder that is a link or not a folder. Point it into the folder itself`

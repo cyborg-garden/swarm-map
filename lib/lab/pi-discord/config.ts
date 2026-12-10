@@ -23,7 +23,7 @@ export type LabConfig = DiscordLabConfig | ColibriLabConfig
 
 /**
  * An agent in one Colibri channel. Everything but the surface block is as for Discord. The launcher
- * reads this config and writes its policy; it does not start it (surfaces.ts).
+ * reads this config, writes its policy and starts it from the command line (surfaces.ts).
  */
 export type ColibriLabConfig = Omit<DiscordLabConfig, 'discord'> & {
   colibri: {
@@ -54,6 +54,11 @@ export type ColibriLabConfig = Omit<DiscordLabConfig, 'discord'> & {
     bots: 'none' | 'mentions'
     /** How many bot messages in a row are answered before a person has to speak. */
     botLoopLimit: number
+    /**
+     * At a start that finds the room does not list the agent as a writer, post one fixed line as the
+     * agent, which lists it. Off, such a start is refused where a tool waits for an admin.
+     */
+    announce: boolean
   }
 }
 
@@ -248,6 +253,13 @@ const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/
 
 // One line of ordinary text: no line break or other control character to start a new instruction with.
 const ONE_LINE = /^[^\u0000-\u001f\u007f]*$/
+/**
+ * A persona name that is posted in a Colibri room as it stands: letters with their combining marks,
+ * digits, spaces, a hyphen, an apostrophe of either kind and a full stop. No address, mention or
+ * markup, and nothing unseen. A full stop with a letter or digit after it could read as an address.
+ */
+const COLIBRI_NAME = /^[\p{L}\p{N}][\p{L}\p{M}\p{N} '\u2019.-]*$/u
+const colibriNameFits = (name: string): boolean => { const n = name.trim().normalize('NFC'); return COLIBRI_NAME.test(n) && !/\.[\p{L}\p{N}]/u.test(n) }
 
 const DEFAULTS: Record<string, unknown> = {
   allowedUserIds: [], allowedRoleIds: [], anyoneInChannel: false, mentionRequired: true,
@@ -263,7 +275,7 @@ const SPACE = /^at:space\/(did:[^/\s]+)\/social\.colibri\.beta\.channel\.[a-z][a
 const ROLE_KEY = /^[^\s\u0000-\u001f\u007f]{1,64}$/
 const MAX_MENTION_NAMES = 10
 const COLIBRI_DEFAULTS: Record<string, unknown> = {
-  allowedDids: [], allowedRoleKeys: [], botRoster: [], mentionNames: [], anyoneInChannel: false, mentionRequired: true, bots: 'none', botLoopLimit: 4,
+  allowedDids: [], allowedRoleKeys: [], botRoster: [], mentionNames: [], anyoneInChannel: false, mentionRequired: true, bots: 'none', botLoopLimit: 4, announce: true,
 }
 
 /** Check a `colibri` block, already filled with its defaults. Every reason it is refused goes on `errors`. */
@@ -300,6 +312,7 @@ function colibriProblems(k: Record<string, unknown>, errors: string[]): void {
   }
   flag(k.anyoneInChannel, 'colibri.anyoneInChannel')
   flag(k.mentionRequired, 'colibri.mentionRequired')
+  flag(k.announce, 'colibri.announce')
   if (k.bots !== 'none' && k.bots !== 'mentions') errors.push("colibri.bots: must be 'none' or 'mentions'")
   // Which accounts are bots is the door's list. With none named, `mentions` would hear whoever calls itself one.
   if (k.bots === 'mentions' && Array.isArray(k.botRoster) && k.botRoster.length === 0) errors.push("colibri.bots: 'mentions' hears the bots on botRoster and no other, and botRoster is empty. Name the bots, or set bots to 'none'")
@@ -333,7 +346,7 @@ export function parseConfig(raw: unknown, opts: { allowLoopbackModel?: boolean; 
   const p: Record<string, unknown> = { name: root.agentId, description: '', ...(root.persona === undefined ? {} : obj(root.persona, 'persona', ['name', 'description', 'document'])) }
   const mem = root.memory === undefined ? undefined : obj(root.memory, 'memory', ['notes'])
   const d: Record<string, unknown> = onColibri ? {} : { ...DEFAULTS, ...obj(root.discord, 'discord', ['guildId', 'channelId', 'channelIds', 'perChannel', 'adminUserIds', 'allowedUserIds', 'allowedRoleIds', 'anyoneInChannel', 'mentionRequired', 'bots', 'allowedBotIds', 'botLoopLimit', 'readAllMessages', 'statusReactions', 'typing']) }
-  const k: Record<string, unknown> = !onColibri ? {} : { ...COLIBRI_DEFAULTS, ...obj(root.colibri, 'colibri', ['space', 'did', 'adminDids', 'allowedDids', 'allowedRoleKeys', 'botRoster', 'mentionNames', 'plcUrl', 'anyoneInChannel', 'mentionRequired', 'bots', 'botLoopLimit']) }
+  const k: Record<string, unknown> = !onColibri ? {} : { ...COLIBRI_DEFAULTS, ...obj(root.colibri, 'colibri', ['space', 'did', 'adminDids', 'allowedDids', 'allowedRoleKeys', 'botRoster', 'mentionNames', 'plcUrl', 'anyoneInChannel', 'mentionRequired', 'bots', 'botLoopLimit', 'announce']) }
   const hearsAnyone = (onColibri ? k : d).anyoneInChannel === true
   const b = obj(root.budget, 'budget', ['monthlyUsd'])
   const t: Record<string, unknown> = { ...NO_TOOLS, ...(root.tools === undefined ? {} : obj(root.tools, 'tools', ['enabled', 'mode', 'approvalSeconds', 'keepScratch', 'web', 'commands'])) }
@@ -351,6 +364,9 @@ export function parseConfig(raw: unknown, opts: { allowLoopbackModel?: boolean; 
 
   if (typeof root.agentId !== 'string' || !AGENT_ID.test(root.agentId)) errors.push('agentId: lower-case letters, digits and dashes, 2 to 31 characters')
   if (typeof p.name !== 'string' || p.name.trim() === '' || p.name.length > 40 || !ONE_LINE.test(p.name)) errors.push('persona.name: one line, 1 to 40 characters')
+  // On Colibri the name is posted in the room, in the one line of a first start (surfaces.ts). So it is plain there:
+  // no address, no markup, no mention, and no character that ends a line or cannot be seen.
+  else if (onColibri && !colibriNameFits(p.name)) errors.push("persona.name: for an agent on Colibri, letters, digits, spaces, - ' and a full stop that no letter follows, starting with a letter or a digit. The name is posted in the room at a first start")
   if (typeof p.description !== 'string' || p.description.length > 600 || !ONE_LINE.test(p.description)) errors.push('persona.description: one line, up to 600 characters')
   const document = typeof p.document === 'string' ? normalisePersona(p.document) : p.document
   if (document !== undefined) { const problem = personaDocumentProblem(document); if (problem) errors.push(problem) }
@@ -465,12 +481,12 @@ export function parseConfig(raw: unknown, opts: { allowLoopbackModel?: boolean; 
   const colibri = {
     space: k.space, did: k.did, adminDids: k.adminDids, allowedDids: k.allowedDids, allowedRoleKeys: k.allowedRoleKeys, botRoster: k.botRoster, mentionNames: k.mentionNames,
     ...(k.plcUrl === undefined ? {} : { plcUrl: k.plcUrl }),
-    anyoneInChannel: k.anyoneInChannel, mentionRequired: k.mentionRequired, bots: k.bots, botLoopLimit: k.botLoopLimit,
+    anyoneInChannel: k.anyoneInChannel, mentionRequired: k.mentionRequired, bots: k.bots, botLoopLimit: k.botLoopLimit, announce: k.announce,
   }
   const config = {
     agentId: root.agentId, ...(harness === DEFAULT_HARNESS ? {} : { harness }),
     // An empty document is no document: the config is written as it always was.
-    persona: { name: (p.name as string).trim(), description: (p.description as string).trim(), ...(document ? { document } : {}) },
+    persona: { name: onColibri ? (p.name as string).trim().normalize('NFC') : (p.name as string).trim(), description: (p.description as string).trim(), ...(document ? { document } : {}) },
     ...(mem?.notes === true ? { memory: { notes: true } } : {}),
     ...(onColibri ? { colibri } : { discord }), budget: b,
     // Only these settings are kept, and only when a class (or the web) is switched on: a config with no tools is written as it always was.

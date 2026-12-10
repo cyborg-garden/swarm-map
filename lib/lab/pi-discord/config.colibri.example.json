@@ -1,5 +1,5 @@
 {
-  "$comment": "An agent in one Colibri channel. Every account and host below is made up: replace each one. No token, grant or key goes in this file. The launcher reads this config and its dry run prints the policy; starting an agent on Colibri is not available yet.",
+  "$comment": "An agent in one Colibri channel. Every account and host below is made up: replace each one. No token, grant or key goes in this file. Run consent once to get the sign-in grant, then dry-run and start: see docs/lab/colibri.md.",
   "agentId": "pi-lab",
   "persona": { "name": "Pi", "description": "" },
   "colibri": {
