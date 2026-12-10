@@ -384,6 +384,12 @@ wrote. With `COLIBRI_STACK_LEXICONS` naming the `lexicons` folder of Colibri's l
 the space types and records it publishes are Colibri's own. `lib/door/testing/colibri-stack.ts`
 holds its set-up, which obtains a grant with no browser for throwaway accounts.
 
+`lib/door/__tests__/colibri-consent.stack.test.ts` runs the same way against the same stack:
+`consent` with a pasted address and with its listener, a sign-in and a read of the room with the
+stored grant and key, and `revoke`, after which the grant signs in no more. The person's yes at
+the consent page is given over HTTP by the same set-up. The server answers with the scope that
+was asked, with the members space written out with the collections of its type.
+
 ```sh
 COLIBRI_STACK_NET=/path/to/net.json COLIBRI_STACK_LEXICON_PASSWORD=... npm run colibri:stack
 ```
