@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { DockerService, READ_SNAPSHOT_TTL_MS } from '../docker'
+import { DockerService, READ_SNAPSHOT_TTL_MS, READ_SNAPSHOT_MAX_STALE_MS, READ_REFRESH_CONCURRENCY } from '../docker'
 import { HarnessService } from '../harness'
 import { Storage } from '../storage'
 import { AuditService } from '../audit'
@@ -14,14 +14,19 @@ import { isRestarting, clearRestarting } from '../restart-tracker'
 // READ_SNAPSHOT_TTL_MS. These tests run the real DockerService and the real
 // HarnessService over a counting fake of the `docker` CLI: the fake holds the
 // one agent container's state, and every spawn is recorded.
+//
+// A read older than the TTL is refreshed in the background through the async
+// `execFile`. The fake of it holds every call open until the test settles
+// it, so a test decides when a background read returns.
 const mockExecFileSync = vi.hoisted(() => vi.fn())
 const mockSpawn = vi.hoisted(() => vi.fn())
+const mockExecFile = vi.hoisted(() => vi.fn())
 
 vi.mock('child_process', () => ({
-  default: { execFileSync: mockExecFileSync, spawn: mockSpawn, execFile: vi.fn() },
+  default: { execFileSync: mockExecFileSync, spawn: mockSpawn, execFile: mockExecFile },
   execFileSync: mockExecFileSync,
   spawn: mockSpawn,
-  execFile: vi.fn(),
+  execFile: mockExecFile,
 }))
 
 describe('DockerService read snapshot', () => {
@@ -38,7 +43,32 @@ describe('DockerService read snapshot', () => {
   /** Set to make the next state-changing command fail the way docker does. */
   let failMutations: boolean
 
+  /** Every `docker` argv the code started without blocking, joined. */
+  let asyncCalls: string[]
+  /** Background reads that have started and not yet returned. */
+  let pending: Array<{ line: string; finish: () => void; child: FakeChild }>
+  /** The most background reads that were open at one moment. */
+  let maxOpen: number
+  /** Set to make every background read fail the way a dead daemon does. */
+  let failAsync: boolean
+
+  type FakeChild = {
+    unref: ReturnType<typeof vi.fn>
+    kill: ReturnType<typeof vi.fn>
+    stdout: { unref: ReturnType<typeof vi.fn> }
+    stderr: { unref: ReturnType<typeof vi.fn> }
+  }
+
   const count = (needle: string) => calls.filter((c) => c.includes(needle)).length
+  const asyncCount = (needle: string) => asyncCalls.filter((c) => c.includes(needle)).length
+  /** Let every background read that has started return, and the refresh take its result. */
+  const settleRefresh = async () => {
+    while (pending.length > 0) {
+      for (const p of pending.splice(0)) p.finish()
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    await vi.advanceTimersByTimeAsync(0)
+  }
   /** Spawns of the three reads one discovery makes. */
   const discoveryReads = () => ({
     version: count('docker version'),
@@ -49,8 +79,37 @@ describe('DockerService read snapshot', () => {
   const TWO_DISCOVERIES = { version: 2, ls: 2, ps: 2 }
 
   function fakeDocker(cmd: string, args: string[] = []): Buffer {
+    calls.push([cmd, ...args].join(' '))
+    return dockerAnswer(cmd, args)
+  }
+
+  /** The async fake: the answer is fixed when docker is asked, and handed over when the test says. */
+  function fakeDockerAsync(
+    cmd: string,
+    args: string[],
+    _opts: unknown,
+    done: (err: Error | null, stdout: string, stderr: string) => void,
+  ): FakeChild {
     const line = [cmd, ...args].join(' ')
-    calls.push(line)
+    asyncCalls.push(line)
+    let answer: string | Error
+    try {
+      if (failAsync) throw new Error('Cannot connect to the Docker daemon')
+      answer = dockerAnswer(cmd, args).toString()
+    } catch (err) {
+      answer = err as Error
+    }
+    const child: FakeChild = { unref: vi.fn(), kill: vi.fn(), stdout: { unref: vi.fn() }, stderr: { unref: vi.fn() } }
+    pending.push({
+      line,
+      child,
+      finish: () => (answer instanceof Error ? done(answer, '', '') : done(null, answer, '')),
+    })
+    maxOpen = Math.max(maxOpen, pending.length)
+    return child
+  }
+
+  function dockerAnswer(cmd: string, args: string[] = []): Buffer {
     if (cmd !== 'docker') return Buffer.from('')
     if (args[0] === 'version') return Buffer.from('Docker version 27')
     if (args[0] === 'stats') return Buffer.from('')
@@ -64,6 +123,7 @@ describe('DockerService read snapshot', () => {
         State: containerState,
         Status: containerState,
         Publishers: [{ PublishedPort: 8642, TargetPort: 8642 }],
+        Labels: `com.docker.compose.project=gamma,com.docker.compose.project.config_files=${composeFile},x=y`,
       }) + '\n')
     }
     if (args[0] === 'compose' && args.includes('stop')) {
@@ -97,7 +157,12 @@ describe('DockerService read snapshot', () => {
     containerState = 'running'
     calls = []
     failMutations = false
+    asyncCalls = []
+    pending = []
+    maxOpen = 0
+    failAsync = false
     mockExecFileSync.mockImplementation(fakeDocker)
+    mockExecFile.mockImplementation(fakeDockerAsync)
     // A detached step: the test decides when it exits, and what it did.
     mockSpawn.mockImplementation(() => ({ unref: vi.fn(), on: vi.fn() }))
 
@@ -218,24 +283,29 @@ describe('DockerService read snapshot', () => {
       vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
     })
 
-    it('reuses the snapshot until the TTL, then runs a new discovery', () => {
+    it('reuses the snapshot until the TTL without asking Docker at all', () => {
       service.get('h_gamma')
       vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS - 1)
       service.get('h_gamma')
       expect(discoveryReads()).toEqual(ONE_DISCOVERY)
-
-      vi.advanceTimersByTime(1)
-      service.get('h_gamma')
-      expect(discoveryReads()).toEqual(TWO_DISCOVERIES)
+      expect(asyncCalls).toEqual([])
     })
 
-    it('a change made outside Swarm Map shows once the TTL has passed, not before', () => {
+    it('a change made outside Swarm Map shows after the refresh the first late read starts', async () => {
       expect(service.get('h_gamma')?.status).toBe('running')
       containerState = 'exited' // someone ran `docker stop` in a terminal
       vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS - 1)
       expect(service.get('h_gamma')?.status).toBe('running')
+      expect(asyncCalls).toEqual([])
+
       vi.advanceTimersByTime(1)
+      // The held answer comes back at once, and the refresh is started.
+      expect(service.get('h_gamma')?.status).toBe('running')
+      expect(asyncCalls.length).toBeGreaterThan(0)
+      await settleRefresh()
       expect(service.get('h_gamma')?.status).toBe('stopped')
+      // No read after the first discovery blocked on Docker.
+      expect(discoveryReads()).toEqual(ONE_DISCOVERY)
     })
 
     it('an answer stamped later than the clock now reads is not reused', () => {
@@ -251,7 +321,7 @@ describe('DockerService read snapshot', () => {
       expect(discoveryReads()).toEqual(TWO_DISCOVERIES)
     })
 
-    it('a failed read is shared for the TTL too, then retried', () => {
+    it('a failed read is shared for the TTL too, then retried in the background', async () => {
       mockExecFileSync.mockImplementation((cmd: string, args: string[] = []) => {
         calls.push([cmd, ...args].join(' '))
         throw new Error('Cannot connect to the Docker daemon')
@@ -260,10 +330,293 @@ describe('DockerService read snapshot', () => {
       expect(docker.isAvailable()).toBe(false)
       expect(count('docker version')).toBe(1)
 
-      mockExecFileSync.mockImplementation(fakeDocker)
       vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS)
+      expect(docker.isAvailable()).toBe(false)
+      await settleRefresh()
       expect(docker.isAvailable()).toBe(true)
-      expect(count('docker version')).toBe(2)
+      expect(count('docker version')).toBe(1)
+      expect(asyncCount('docker version')).toBe(1)
+    })
+  })
+
+  describe('background refresh', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+    })
+
+    /** Every read one discovery makes, plus the per-file one. */
+    const readAll = () => ({
+      available: docker.isAvailable(),
+      projects: docker.listComposeProjects(),
+      containers: docker.inspectContainers('gamma'),
+      byFile: docker.listContainers(composeFile),
+    })
+    const blockingReads = () => calls.filter((c) => /^docker (version|compose)/.test(c)).length
+
+    it('an expired answer comes back at once with no blocking spawn, and the new one follows', async () => {
+      expect(service.get('h_gamma')?.status).toBe('running')
+      const blockedBefore = blockingReads()
+      containerState = 'exited'
+      vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS)
+
+      for (let i = 0; i < 5; i++) expect(service.get('h_gamma')?.status).toBe('running')
+      expect(blockingReads()).toBe(blockedBefore)
+      // One refresh, however many readers found the answer expired.
+      expect(asyncCalls.sort()).toEqual(['docker compose -p gamma ps --format json', 'docker compose ls --format json', 'docker version'])
+
+      await settleRefresh()
+      expect(service.get('h_gamma')?.status).toBe('stopped')
+      expect(blockingReads()).toBe(blockedBefore)
+      expect(asyncCalls).toHaveLength(3)
+    })
+
+    it('a background read gives the same answer as a blocking read of the same output', async () => {
+      const blocking = readAll()
+      vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS)
+      readAll()
+      await settleRefresh()
+      expect(asyncCalls).toHaveLength(4)
+      const refreshed = readAll()
+      expect(refreshed).toEqual(blocking)
+      expect(refreshed.containers[0].composeFile).toBe(composeFile)
+      expect(refreshed.containers[0].project).toBe('gamma')
+      expect(blockingReads()).toBe(4)
+    })
+
+    it('runs one refresh at a time, with a bound on the docker processes open at once', async () => {
+      const projects = Array.from({ length: 11 }, (_, i) => `p${i}`)
+      for (const p of projects) docker.inspectContainers(p)
+      vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS)
+
+      for (const p of projects) docker.inspectContainers(p)
+      expect(pending).toHaveLength(READ_REFRESH_CONCURRENCY)
+      await settleRefresh()
+      expect(asyncCalls).toHaveLength(projects.length)
+      expect(new Set(asyncCalls).size).toBe(projects.length)
+      expect(maxOpen).toBe(READ_REFRESH_CONCURRENCY)
+
+      // The answers are new: no reader starts another refresh inside the TTL.
+      for (const p of projects) docker.inspectContainers(p)
+      expect(asyncCalls).toHaveLength(projects.length)
+    })
+
+    it('the new answers are swapped in together, when the last read returns', async () => {
+      docker.inspectContainers('gamma')
+      docker.isAvailable()
+      containerState = 'exited'
+      vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS)
+      docker.isAvailable()
+      expect(pending).toHaveLength(2)
+
+      pending.splice(pending.findIndex((p) => p.line.includes('ps')), 1)[0].finish()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(docker.inspectContainers('gamma')[0].state).toBe('running')
+      await settleRefresh()
+      expect(docker.inspectContainers('gamma')[0].state).toBe('exited')
+    })
+
+    it('invalidateReads() during a refresh discards what the refresh read', async () => {
+      expect(docker.inspectContainers('gamma')[0].state).toBe('running')
+      vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS)
+      containerState = 'paused'
+      // Starts the refresh; docker answers it "paused".
+      expect(docker.inspectContainers('gamma')[0].state).toBe('running')
+      expect(pending).toHaveLength(1)
+
+      // A lifecycle action lands while the refresh is out.
+      containerState = 'exited'
+      docker.invalidateReads()
+      expect(docker.inspectContainers('gamma')[0].state).toBe('exited')
+      expect(count('compose -p gamma ps')).toBe(2)
+
+      await settleRefresh()
+      expect(docker.inspectContainers('gamma')[0].state).toBe('exited')
+      expect(count('compose -p gamma ps')).toBe(2)
+    })
+
+    it('a refresh retired by invalidateReads() starts no further reads', async () => {
+      const projects = Array.from({ length: 9 }, (_, i) => `p${i}`)
+      for (const p of projects) docker.inspectContainers(p)
+      vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS)
+      docker.inspectContainers('p0')
+      expect(asyncCalls).toHaveLength(READ_REFRESH_CONCURRENCY)
+
+      docker.invalidateReads()
+      await settleRefresh()
+      expect(asyncCalls).toHaveLength(READ_REFRESH_CONCURRENCY)
+      // Nothing was written over the cleared snapshot: the next read blocks.
+      docker.inspectContainers('p0')
+      expect(count('compose -p p0 ps')).toBe(2)
+    })
+
+    it('a read after the first refresh has been retired can start the next one', async () => {
+      docker.isAvailable()
+      vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS)
+      docker.isAvailable()
+      docker.invalidateReads()
+      await settleRefresh()
+
+      docker.isAvailable()
+      vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS)
+      docker.isAvailable()
+      expect(asyncCount('docker version')).toBe(2)
+      await settleRefresh()
+    })
+
+    it('an answer at the age limit is never served: the reader blocks on Docker', () => {
+      expect(service.get('h_gamma')?.status).toBe('running')
+      containerState = 'exited'
+      vi.advanceTimersByTime(READ_SNAPSHOT_MAX_STALE_MS - 1)
+      expect(docker.inspectContainers('gamma')[0].state).toBe('running')
+
+      vi.advanceTimersByTime(1)
+      expect(service.get('h_gamma')?.status).toBe('stopped')
+      expect(discoveryReads()).toEqual(TWO_DISCOVERIES)
+    })
+
+    it('a refresh that never returns stops being served at the age limit', async () => {
+      expect(docker.inspectContainers('gamma')[0].state).toBe('running')
+      vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS)
+      docker.inspectContainers('gamma')
+      const hung = pending.splice(0)
+      expect(hung).toHaveLength(1)
+
+      containerState = 'exited'
+      vi.advanceTimersByTime(READ_SNAPSHOT_MAX_STALE_MS - READ_SNAPSHOT_TTL_MS)
+      expect(docker.inspectContainers('gamma')[0].state).toBe('exited')
+      expect(count('compose -p gamma ps')).toBe(2)
+
+      // The hung read returns at last, with the answer from when it was
+      // asked. The reader's own newer answer stays.
+      hung[0].finish()
+      await settleRefresh()
+      expect(docker.inspectContainers('gamma')[0].state).toBe('exited')
+    })
+
+    it('a background read past its time limit is killed', async () => {
+      docker.inspectContainers('gamma')
+      vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS)
+      docker.inspectContainers('gamma')
+      const { child } = pending[0]
+      expect(child.kill).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(10_000)
+      expect(child.kill).toHaveBeenCalledTimes(1)
+      await settleRefresh()
+    })
+
+    it('a background read is over at its time limit even when the child never reports back', async () => {
+      const unhandled = vi.fn()
+      process.on('unhandledRejection', unhandled)
+      try {
+        docker.inspectContainers('gamma')
+        vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS)
+        docker.inspectContainers('gamma')
+        // The child is never finished: its callback never runs.
+        const hung = pending.splice(0)
+        expect(hung).toHaveLength(1)
+        const destroy = vi.fn()
+        Object.assign(hung[0].child.stdout, { destroy })
+
+        // A reader keeps the answer in use, so the refresh still owns it.
+        await vi.advanceTimersByTimeAsync(5_000)
+        docker.inspectContainers('gamma')
+        await vi.advanceTimersByTimeAsync(5_000)
+        expect(hung[0].child.kill).toHaveBeenCalledTimes(1)
+        expect(destroy).toHaveBeenCalledTimes(1)
+
+        // The refresh ended with the failed answer, without a blocking read,
+        // and the next late reader starts a new refresh.
+        expect(docker.inspectContainers('gamma')).toEqual([])
+        expect(count('compose -p gamma ps')).toBe(1)
+        vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS)
+        docker.inspectContainers('gamma')
+        expect(asyncCount('compose -p gamma ps')).toBe(2)
+
+        // The first child reporting back late changes nothing.
+        hung[0].finish()
+        await settleRefresh()
+        expect(docker.inspectContainers('gamma')).toEqual([{
+          name: 'hermes-gamma', service: 'hermes-gamma', state: 'running', status: 'running',
+          ports: [{ published: 8642, target: 8642 }], composeFile, project: 'gamma',
+        }])
+        expect(unhandled).not.toHaveBeenCalled()
+      } finally {
+        process.off('unhandledRejection', unhandled)
+      }
+    })
+
+    it('a failing refresh is contained, and its failed answers are shared like a failed blocking read', async () => {
+      const unhandled = vi.fn()
+      process.on('unhandledRejection', unhandled)
+      try {
+        expect(readAll().available).toBe(true)
+        failAsync = true
+        vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS)
+        expect(readAll().available).toBe(true)
+        await settleRefresh()
+
+        expect(readAll()).toEqual({ available: false, projects: [], containers: [], byFile: [] })
+        expect(service.discover()).toEqual({ harnesses: [], error: 'Docker is not available' })
+        expect(blockingReads()).toBe(4)
+
+        // The daemon comes back: the next refresh picks it up.
+        failAsync = false
+        vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS)
+        readAll()
+        await settleRefresh()
+        expect(readAll().available).toBe(true)
+        expect(service.get('h_gamma')?.status).toBe('running')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(unhandled).not.toHaveBeenCalled()
+      } finally {
+        process.off('unhandledRejection', unhandled)
+      }
+    })
+
+    it('an execFile that throws outright is contained the same way', async () => {
+      const unhandled = vi.fn()
+      process.on('unhandledRejection', unhandled)
+      try {
+        expect(docker.isAvailable()).toBe(true)
+        mockExecFile.mockImplementation(() => { throw new Error('spawn docker EAGAIN') })
+        vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS)
+        expect(docker.isAvailable()).toBe(true)
+        await settleRefresh()
+        expect(docker.isAvailable()).toBe(false)
+        expect(count('docker version')).toBe(1)
+        expect(unhandled).not.toHaveBeenCalled()
+      } finally {
+        process.off('unhandledRejection', unhandled)
+      }
+    })
+
+    it('holds nothing that keeps the process open: child and pipes are unref\'d, the timer is cleared', async () => {
+      docker.isAvailable()
+      vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS)
+      docker.isAvailable()
+      const { child } = pending[0]
+      expect(child.unref).toHaveBeenCalledTimes(1)
+      expect(child.stdout.unref).toHaveBeenCalledTimes(1)
+      expect(child.stderr.unref).toHaveBeenCalledTimes(1)
+      expect(vi.getTimerCount()).toBe(1)
+      docker.invalidateReads()
+      await settleRefresh()
+      // The time-limit timer is cleared once the read returns.
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('an answer nobody reads any more is dropped, not refreshed', async () => {
+      docker.inspectContainers('gone')
+      docker.isAvailable()
+      vi.advanceTimersByTime(READ_SNAPSHOT_MAX_STALE_MS - 1)
+      docker.isAvailable()
+      await settleRefresh()
+      vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS)
+      docker.isAvailable()
+      await settleRefresh()
+      expect(asyncCount('compose -p gone ps')).toBe(1)
+      expect(asyncCount('docker version')).toBe(2)
     })
   })
 
@@ -380,8 +733,8 @@ describe('DockerService read snapshot', () => {
       state: 'running',
       status: 'running',
       ports: [{ published: 8642, target: 8642 }],
-      composeFile: undefined,
-      project: undefined,
+      composeFile,
+      project: 'gamma',
     })
   })
 

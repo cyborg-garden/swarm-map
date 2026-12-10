@@ -2505,8 +2505,13 @@ If this is your very first startup ever, introduce yourself briefly in your home
   /**
    * Quick-restart every running agent. A busy agent (see activity) is
    * skipped and listed in `skipped`, unless `force` is set.
+   *
+   * Which agents are running is read from Docker at the moment of the call,
+   * not from a held answer: restarting a container starts it, so one stopped
+   * outside Swarm Map a few seconds ago must not be in the list.
    */
   restartRunning(opts: { force?: boolean } & ActorOpts = {}): { restarted: string[]; skipped: string[]; errors: Record<string, string> } {
+    this.docker.invalidateReads()
     const running = this.list().filter((h) => h.status === 'running')
     const restarted: string[] = []
     const skipped: string[] = []
