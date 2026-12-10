@@ -257,9 +257,18 @@ const ONE_LINE = /^[^\u0000-\u001f\u007f]*$/
  * A persona name that is posted in a Colibri room as it stands: letters with their combining marks,
  * digits, spaces, a hyphen, an apostrophe of either kind and a full stop. No address, mention or
  * markup, and nothing unseen. A full stop with a letter or digit after it could read as an address.
+ * A mark sits on a letter: it follows a letter, or a mark that does, so none is on a digit, a space
+ * or a full stop. No more than COLIBRI_NAME_MARKS of them in a row, since a pile of marks is drawn
+ * over the lines around it, and none that encloses its letter.
  */
 const COLIBRI_NAME = /^[\p{L}\p{N}][\p{L}\p{M}\p{N} '\u2019.-]*$/u
-const colibriNameFits = (name: string): boolean => { const n = name.trim().normalize('NFC'); return COLIBRI_NAME.test(n) && !/\.[\p{L}\p{N}]/u.test(n) }
+const COLIBRI_NAME_MARKS = 3
+const TOO_MANY_MARKS = new RegExp(`\\p{M}{${COLIBRI_NAME_MARKS + 1}}`, 'u')
+/** A mark with no letter under it: one that follows anything but a letter or another mark. */
+const STRAY_MARK = /[^\p{L}\p{M}]\p{M}/u
+/** The name as it is kept and posted for an agent on Colibri: trimmed, in its composed form. */
+const colibriName = (name: string): string => name.trim().normalize('NFC')
+const colibriNameFits = (name: string): boolean => { const n = colibriName(name); return COLIBRI_NAME.test(n) && !/\.[\p{L}\p{N}]/u.test(n) && !STRAY_MARK.test(n) && !/\p{Me}/u.test(n) && !TOO_MANY_MARKS.test(n) }
 
 const DEFAULTS: Record<string, unknown> = {
   allowedUserIds: [], allowedRoleIds: [], anyoneInChannel: false, mentionRequired: true,
@@ -363,10 +372,11 @@ export function parseConfig(raw: unknown, opts: { allowLoopbackModel?: boolean; 
   }
 
   if (typeof root.agentId !== 'string' || !AGENT_ID.test(root.agentId)) errors.push('agentId: lower-case letters, digits and dashes, 2 to 31 characters')
-  if (typeof p.name !== 'string' || p.name.trim() === '' || p.name.length > 40 || !ONE_LINE.test(p.name)) errors.push('persona.name: one line, 1 to 40 characters')
+  // On Colibri the 40 are counted on what is kept and posted: the composed form.
+  if (typeof p.name !== 'string' || p.name.trim() === '' || (onColibri ? colibriName(p.name) : p.name).length > 40 || !ONE_LINE.test(p.name)) errors.push('persona.name: one line, 1 to 40 characters')
   // On Colibri the name is posted in the room, in the one line of a first start (surfaces.ts). So it is plain there:
   // no address, no markup, no mention, and no character that ends a line or cannot be seen.
-  else if (onColibri && !colibriNameFits(p.name)) errors.push("persona.name: for an agent on Colibri, letters, digits, spaces, - ' and a full stop that no letter follows, starting with a letter or a digit. The name is posted in the room at a first start")
+  else if (onColibri && !colibriNameFits(p.name)) errors.push(`persona.name: for an agent on Colibri, letters, digits, spaces, - ' and a full stop that no letter or digit follows, starting with a letter or a digit. A mark sits on a letter, at most ${COLIBRI_NAME_MARKS} in a row, and none that encloses it. The name is posted in the room at a first start`)
   if (typeof p.description !== 'string' || p.description.length > 600 || !ONE_LINE.test(p.description)) errors.push('persona.description: one line, up to 600 characters')
   const document = typeof p.document === 'string' ? normalisePersona(p.document) : p.document
   if (document !== undefined) { const problem = personaDocumentProblem(document); if (problem) errors.push(problem) }
@@ -486,7 +496,7 @@ export function parseConfig(raw: unknown, opts: { allowLoopbackModel?: boolean; 
   const config = {
     agentId: root.agentId, ...(harness === DEFAULT_HARNESS ? {} : { harness }),
     // An empty document is no document: the config is written as it always was.
-    persona: { name: onColibri ? (p.name as string).trim().normalize('NFC') : (p.name as string).trim(), description: (p.description as string).trim(), ...(document ? { document } : {}) },
+    persona: { name: onColibri ? colibriName(p.name as string) : (p.name as string).trim(), description: (p.description as string).trim(), ...(document ? { document } : {}) },
     ...(mem?.notes === true ? { memory: { notes: true } } : {}),
     ...(onColibri ? { colibri } : { discord }), budget: b,
     // Only these settings are kept, and only when a class (or the web) is switched on: a config with no tools is written as it always was.

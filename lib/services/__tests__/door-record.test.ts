@@ -6,7 +6,7 @@
  * script are written from it. The record names two secret files by path and
  * never holds what is in them.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -29,8 +29,15 @@ const RULES = {
 }
 
 let tmp: string
-beforeEach(() => { tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'door-record-'))) })
-afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }))
+beforeEach(() => {
+  // The Colibri switch is off here whatever the shell that runs the tests has set, and is put back after.
+  vi.stubEnv('SWARM_MAP_COLIBRI', '')
+  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'door-record-')))
+})
+afterEach(() => {
+  vi.unstubAllEnvs()
+  fs.rmSync(tmp, { recursive: true, force: true })
+})
 
 describe('a draft', () => {
   it('is named, typed and not yet startable', () => {
@@ -56,20 +63,20 @@ describe('checking an edit', () => {
     expect(rules).toEqual(parseConfig(RULES).config)
   })
 
-  it('refuses rules for any surface but Discord: a colibri block is not a setting of a record, and nothing is returned to store', () => {
+  it('with the Colibri switch off, refuses rules for any surface but Discord: a colibri block is not a setting of a record, and nothing is returned to store', () => {
     const { discord: _none, ...rest } = RULES
     void _none
     const colibri = { space: 'at:space/did:plc:orgoorgoorgoorgoorgoorgo/social.colibri.beta.channel.text/general', did: 'did:plc:agentagentagentagentagen', adminDids: ['did:plc:adminadminadminadminadmi'] }
     // The launcher's own command reads this config. A record does not.
     expect(parseConfig({ ...rest, colibri }, { colibri: true }).errors).toEqual([])
     for (const rules of [{ ...rest, colibri }, { ...RULES, colibri }]) {
-      const checked = checkRecordInput(draft(), { rules, secrets: { discordTokenFile: '', modelKeyFile: '' } })
+      const checked = checkRecordInput(draft(), { rules, secrets: { discordTokenFile: '', modelKeyFile: '' } }, {})
       expect(checked.rules).toBeUndefined()
       expect(checked.errors).toContain('config.colibri: not a setting this file has')
     }
   })
 
-  it('refuses the Colibri config the launcher itself starts: an agent on Colibri is started from the command line, and the dashboard keeps no record of one', () => {
+  it('with the Colibri switch off, refuses the Colibri config the launcher itself starts: the dashboard keeps no record of one', () => {
     const example = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', '..', 'lab', 'pi-discord', 'config.colibri.example.json'), 'utf8')) as Record<string, unknown>
     // The launcher's own command reads the file as it stands, and a start has a branch for it.
     const read = parseConfig(example, { colibri: true })
@@ -79,7 +86,7 @@ describe('checking an edit', () => {
     const { agentId: _id, ...rules } = example
     void _id
     for (const given of [rules, { ...RULES, colibri: example.colibri }]) {
-      const checked = checkRecordInput(draft(), { rules: given, secrets: { discordTokenFile: '', modelKeyFile: '' } })
+      const checked = checkRecordInput(draft(), { rules: given, secrets: { discordTokenFile: '', modelKeyFile: '' } }, {})
       expect(checked.rules).toBeUndefined()
       expect(checked.errors).toContain('config.colibri: not a setting this file has')
     }

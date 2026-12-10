@@ -8,7 +8,7 @@
 // the relay. Nothing here puts a secret in a container, a log or an error.
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
 import { sinkProblems, startHostListener } from '../../../conformance/docker/runner.ts'
@@ -25,7 +25,8 @@ import { DEFAULT_TOOL_LIMITS } from '../../core/tools/call.ts'
 import { cellDown, cellStopStart, cellUp, type CellRole, type ExpectedGate, REAL_GATE, KEPT_SCRATCH_FILE, KEPT_SCRATCH_RULES_FILE, keptScratchPlan, readScratch, writeScratch, docker, dockerProblems, findTargets, launcherImages, networksWritten, probeCell, renderCell, runningCellProblems, scratchProblems, sealProblems, type CellOptions } from './cell.ts'
 import { approvalSecondsOf, channelIdsOf, harnessOf, reducedRoomsOf, turnSecondsOf, policyFor, statusOf, systemPromptFor, toolModes, type LabConfig } from './config.ts'
 import { DEFAULT_HARNESS, harnessFacts, harnessPolicyProblems, isLauncherHarness, type LauncherHarness } from './harnesses.ts'
-import { startProblem, surfaceFor, type ColibriTestKnobs, type StartSurface } from './surfaces.ts'
+import { clearSurfaceStatus, noteStartRefused, refusalOf } from './colibri.ts'
+import { startRefusal, surfaceFor, type ColibriTestKnobs, type StartSurface } from './surfaces.ts'
 
 export const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', '..')
 
@@ -44,6 +45,19 @@ export interface Check { id: string; title: string; pass: boolean; detail: strin
 const inside = (child: string, parent: string): boolean => {
   const rel = path.relative(parent, child)
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+}
+
+/**
+ * Whether a folder that is already there would pass as a state folder, by the checks
+ * `prepareStateDir` makes and one more: it is a folder itself, not a link to one. Nothing is made
+ * or changed. A folder that is not there yet does not pass.
+ */
+export function stateDirFits(dir: string): boolean {
+  if (!path.isAbsolute(dir)) return false
+  try {
+    if (!lstatSync(dir).isDirectory()) return false
+    return !inside(realpathSync(dir), realpathSync(REPO_ROOT))
+  } catch { return false }
 }
 
 /** The folder that keeps receipts, the spend ledger and the record of what is running. Never in the repo. */
@@ -198,10 +212,38 @@ export function startSecrets(o: Pick<StartOptions, 'config' | 'secrets'>): strin
   return [...('colibri' in o.config ? [] : [o.secrets.discordToken]), o.secrets.modelKey, ...(o.secrets.searchKey ? [o.secrets.searchKey] : [])]
 }
 
+/**
+ * The status file of a Colibri start, kept this start's own. `begin` forgets what the start before
+ * left, before anything that can refuse; `refused` writes why this start ended, with its word, or
+ * `failed` where it has none. Neither makes a state folder, neither touches a folder that would be
+ * refused as one (`stateDirFits`) or the file of a door that is running beside this start, and for
+ * a start on Discord both do nothing.
+ */
+export function startStatusFor(config: LabConfig, stateDir: string): { begin(): void; refused(err: unknown): void } {
+  if (!('colibri' in config)) return { begin() {}, refused() {} }
+  // Whether a door runs there is asked once, now: later, the record of what runs is this start's own.
+  const running = stateDirFits(stateDir) ? readRun(stateDir) : undefined
+  if (running !== undefined && typeof running.pid === 'number' && alive(running.pid)) return { begin() {}, refused() {} }
+  // Whether the folder passes is asked each time: a start makes it between the two.
+  return {
+    begin: () => { if (stateDirFits(stateDir)) clearSurfaceStatus(stateDir) },
+    refused: (err) => { if (stateDirFits(stateDir)) noteStartRefused(stateDir, refusalOf(err) ?? 'failed') },
+  }
+}
+
 export async function start(o: StartOptions): Promise<Running> {
+  const status = startStatusFor(o.config, o.stateDir)
+  status.begin()
+  try { return await startChecked(o) } catch (err) {
+    status.refused(err)
+    throw err
+  }
+}
+
+async function startChecked(o: StartOptions): Promise<Running> {
   // What this machine holds for the surface is looked at first: before a folder, Docker, a cell or a door.
-  const unfit = startProblem(o.config, o.env)
-  if (unfit !== undefined) throw new Error(unfit)
+  const unfit = startRefusal(o.config, o.env)
+  if (unfit !== undefined) throw unfit
   // The rules the door is about to be handed, held to what the launcher gives this harness (harnesses.ts). The parser
   // refuses the same things. This is the second check, for rules that reached a start some other way: it comes before
   // a folder is made, before Docker is asked anything, and long before a cell or a door exists.

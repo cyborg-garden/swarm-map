@@ -5,7 +5,7 @@
 // here opens a socket: the tripwire is armed and must record nothing. A start that goes through is
 // in colibri-start.test.ts.
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
@@ -61,7 +61,7 @@ describe('reading a Colibri config', () => {
 
   it('[U:colibri-config] the persona name of an agent on Colibri is plain, since a first start posts it in the room: names in any script, and no address, markup, mention, or character that ends a line', () => {
     const named = (name: string): string[] => errorsOf({}, { persona: { name } })
-    const refused = ["persona.name: for an agent on Colibri, letters, digits, spaces, - ' and a full stop that no letter follows, starting with a letter or a digit. The name is posted in the room at a first start"]
+    const refused = ["persona.name: for an agent on Colibri, letters, digits, spaces, - ' and a full stop that no letter or digit follows, starting with a letter or a digit. A mark sits on a letter, at most 3 in a row, and none that encloses it. The name is posted in the room at a first start"]
     const taken = [
       'Pi', 'Pi the helper', "Ember's 2nd-helper", 'Ωmega', 'pi-lab', 'Dr. Bot', 'Pi Jr.', 'O\u2019Brien',
       // Letters with their marks, composed or not: te reo Māori, Hindi, Thai, Tamil, Arabic with its vowels.
@@ -74,6 +74,17 @@ describe('reading a Colibri config', () => {
     ]
     for (const name of no) expect([name, named(name)]).toEqual([name, refused])
     expect(named('P'.repeat(41))).toEqual(['persona.name: one line, 1 to 40 characters'])
+    // The 40 are counted on the composed form, which is what is kept and posted.
+    expect(named('a\u0304'.repeat(40))).toEqual([])
+    expect(named('a\u0304'.repeat(41))).toEqual(['persona.name: one line, 1 to 40 characters'])
+    // A letter carries three marks at most, and a full stop carries none: either could be drawn over its neighbours.
+    // Counted on the composed form: marks that compose with their letter are part of it.
+    expect(named('Px\u0336\u0336\u0336')).toEqual([])
+    expect(named('Px\u0336\u0336\u0336\u0336')).toEqual(refused)
+    expect(named('Pi.\u0301')).toEqual(refused)
+    expect(named('Pi 2.0')).toEqual(refused)
+    // A mark sits on a letter: one after a space, a digit or a hyphen is refused, and so is one that encloses its letter.
+    for (const name of ['Pi \u0301x', 'Pi2\u0301', 'Pi-\u0301x', 'a\u20dd', 'Pi\u0488']) expect([name, named(name)]).toEqual([name, refused])
     // What is kept, and so what is posted, is the composed form.
     expect(parse({}, { persona: { name: 'Ma\u0304ui' } }).persona.name).toBe('M\u0101ui')
     // A Discord agent's name is held to one line, and kept as it was written.
@@ -332,9 +343,19 @@ describe('the command, given a Colibri config', () => {
   it('[U:colibri-start] start says which file is missing before a state folder is made', () => {
     const r = run('start', '--config', example)
     expect(r.status).toBe(1)
-    expect(r.stderr.trim()).toBe(`start: ${GRANT_FILE_ENV} is not set. Point it at the file to keep the secret in`)
+    expect(r.stderr.trim()).toBe(`start: ${GRANT_FILE_ENV} is not set. Point it at the file to keep the secret in code=secret-files`)
     expect(r.stdout).toBe('')
     expect(readdirSync(tmp)).toEqual([])
+  })
+
+  it('[U:colibri-start] a start refused before a state folder is made still says so in a state folder that is already there, in place of what was there', () => {
+    const state = path.join(tmp, 'state-there')
+    mkdirSync(state, { mode: 0o700 })
+    writeFileSync(path.join(state, 'surface-status.json'), JSON.stringify({ surface: 'colibri', at: '2026-01-01T00:00:00.000Z', state: 'closed', listed: true, resync: 0, dropped: {}, refused: 'not-listed' }))
+    const r = run('start', '--config', example, '--state', state)
+    expect(r.status).toBe(1)
+    expect(JSON.parse(readFileSync(path.join(state, 'surface-status.json'), 'utf8'))).toMatchObject({ state: 'idle', refused: 'secret-files' })
+    rmSync(state, { recursive: true, force: true })
   })
 
   it('[U:colibri-start] status prints what the connector last wrote down about the room', () => {

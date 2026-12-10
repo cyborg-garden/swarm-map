@@ -112,6 +112,8 @@ function stubLauncher(): DoorLauncher {
 }
 
 beforeEach(() => {
+  // The Colibri switch is off here whatever the shell that runs the tests has set, and is put back after.
+  vi.stubEnv('SWARM_MAP_COLIBRI', '')
   tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'door-agents-')))
   dataDir = path.join(tmp, 'data')
   fs.mkdirSync(dataDir)
@@ -139,7 +141,10 @@ beforeEach(() => {
     nameTaken: (name) => storage.read<Array<{ name?: string }>>('harnesses.json', []).some((h) => h.name === name),
   })
 })
-afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }))
+afterEach(() => {
+  vi.unstubAllEnvs()
+  fs.rmSync(tmp, { recursive: true, force: true })
+})
 
 const filled = async () => {
   svc.create('pi-one')
@@ -372,7 +377,7 @@ describe('the fleet row', () => {
     },
   )
 
-  it('a record for any surface but Discord is not acted on: it is listed as stopped, and a view or a start is refused', async () => {
+  it('with the Colibri switch off, a Colibri record on disk is not acted on: it is listed as stopped, and a view or a start is refused', async () => {
     await filled()
     const record = JSON.parse(fs.readFileSync(paths().record, 'utf8'))
     const { discord: _none, ...rest } = record.rules
@@ -380,8 +385,10 @@ describe('the fleet row', () => {
     const colibri = { space: 'at:space/did:plc:orgoorgoorgoorgoorgoorgo/social.colibri.beta.channel.text/general', did: 'did:plc:agentagentagentagentagen', adminDids: ['did:plc:adminadminadminadminadmi'] }
     fs.writeFileSync(paths().record, JSON.stringify({ ...record, rules: { ...rest, colibri } }))
     expect(svc.list()).toEqual([expect.objectContaining({ id: 'h_pi_one', status: 'stopped', channel: '' })])
-    expect((await refusal(() => svc.view('h_pi_one'))).status).toBe(404)
-    expect((await refusal(() => svc.start('h_pi_one'))).status).toBe(404)
+    // The record is whole, so it is not said to be missing: it is on a surface that is switched off here.
+    expect((await refusal(() => svc.view('h_pi_one'))).status).toBe(409)
+    const refused = await refusal(() => svc.start('h_pi_one'))
+    expect([refused.status, refused.message]).toEqual([409, 'Not started. This agent is on Colibri, which is switched off in this Swarm Map. It is kept as it is and cannot be started or edited. Set SWARM_MAP_COLIBRI=1 where Swarm Map runs to switch it on'])
     expect(calls).toEqual([])
   })
 

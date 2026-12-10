@@ -235,7 +235,8 @@ server. No index or app view sits between.
 The lab launcher (`lib/lab/pi-discord/`, see the [runbook](pi-discord.md)) starts one agent in
 one Colibri channel from a config with a `colibri` block in place of the `discord` block. The
 cell, the seal checks, the model route, the budget and the receipts are the ones a Discord agent
-gets. The dashboard keeps Discord records only and refuses a `colibri` block.
+gets. The dashboard's services keep a Colibri record only where `SWARM_MAP_COLIBRI=1`; without
+it they refuse a `colibri` block (see [A door agent on Colibri](dashboard-slice.md#a-door-agent-on-colibri)).
 
 ```sh
 node lib/lab/pi-discord/cli.ts consent --config <file>     once: the sign-in grant (see The sign-in grant)
@@ -286,9 +287,10 @@ apart.
 - **The line** is the agent's name and two fixed words: `<persona.name> is here.` A name with an
   `@` in it is passed over for `agentId`, so the line mentions nobody. Nothing in it comes from
   the model or from the cell, which has not joined yet. Because the name is posted, the config of
-  an agent on Colibri takes a plain one, 40 characters at most: letters of any script with their
-  marks, digits, spaces, `-`, an apostrophe, and a full stop that no letter or digit follows
-  (`Dr. Bot`, and not `pi.example`). It is kept and posted in its composed form (NFC).
+  an agent on Colibri takes a plain one: letters of any script with their marks, digits, spaces,
+  `-`, an apostrophe, and a full stop that no letter or digit follows (`Dr. Bot`, and not
+  `pi.example`). A mark sits on a letter, three in a row at most, and none that encloses it. It is kept and posted in its composed form (NFC),
+  and that form is 40 characters at most.
 - **It is sent as any message is**, through the connector's own send: the one room, the scope,
   the limits on sending, and the look for the post in the room afterwards all hold for it. It
   does not pass the door, so the start writes its receipt: rule `start.announce`, with the room
@@ -308,7 +310,7 @@ any class asks, a start is refused, with one line, when:
 | What the connector found | Why it is refused | What to do |
 |---|---|---|
 | The room still does not list the agent's account as a writer (`status().listed` is false) | No request the agent posts there can be answered. The line says what the start did: the post failed, the room did not come to list the agent, or `announce` is off | Check that the agent's account may write in the room. With `announce` off, set it on for one start |
-| No admin can be heard (`status().unheard.mayAnswer` covers every admin) | Nobody could say yes. An admin named in the config counts as unheard while the room does not list the account, whether or not the community has a member record for it, and while the account has no key to vouch for its repo. Before the room is judged the connector looks up the key of each admin the room lists, eight at a time and for 30 seconds in all; no record of theirs is read for it. An admin whose look-up fails or brings no answer in that time (a server that does not answer, an account that does not resolve) counts as unheard too, as `unreachable`: the line says how many, and that it may pass | An admin posts once in the channel, which lists the account. If one has, that admin's account is on a server the agent cannot read. Where the line says an account could not be looked up, start again |
+| No admin can be heard (`status().unheard.mayAnswer` covers every admin) | Nobody could say yes. An admin named in the config counts as unheard while the room does not list the account, whether or not the community has a member record for it, and while the account has no key to vouch for its repo. Before the room is judged the connector looks up the key of each admin the room lists, eight at a time and for 30 seconds in all, once in a start and again only when the admins the room lists have changed; no record of theirs is read for it. An admin whose look-up fails or brings no answer in that time (a server that does not answer, an account that does not resolve) counts as unheard too, as `unreachable`: the line says how many, and that it may pass | An admin posts once in the channel, which lists the account. If one has, that admin's account is on a server the agent cannot read. Where the line says an account could not be looked up, start again |
 | The member records were not read to their end in 30 seconds | It cannot be told whether any admin would be heard | Start again. If it says the same, the grant cannot read the members space |
 
 A refused start stops cleanly: the connector is closed, the cell is removed, the lock is let go
@@ -319,6 +321,49 @@ unheard, roles withheld (`partial`) and member records out of date (`stale`) are
 either case. A warning gives counts and names no account.
 
 The room is judged once, at the start. What changes later is in the log and in `status`.
+
+### A word for each refusal
+
+Every refusal of a Colibri start, and every warning, has one word beside its sentence. The
+sentence is for a person and may be reworded; the word stays. A program reads the word and
+never the sentence.
+
+- **Where it is.** The line the command prints ends with `code=<word>`: the `start:` line of a
+  refusal, each `WARNING` line, and the `FAIL` line of a dry run that finds the stored grant
+  unfit. It is also in `surface-status.json`: `refused` holds the one word of a refusal, `warned`
+  the words of the warnings. A start forgets the file the start before left before anything that
+  can refuse, and a refused start writes its own, so the words are this start's. The file
+  is left untouched, neither removed nor written, in these cases:
+  - the config does not parse, so no surface is known;
+  - the state folder fails the checks a state folder must pass (a relative path, inside the
+    repo), or is a link to a folder;
+  - the state folder does not exist yet: a start refused before it is made makes none for the
+    file;
+  - a door is already running in that state folder: the file is that door's.
+- **Refusals** (`START_REFUSALS` in `lib/lab/pi-discord/colibri.ts`):
+
+| Word | What it says |
+|---|---|
+| `no-grant` | The grant file or the key file is not there: nobody has signed in as the agent |
+| `secret-files` | One of the two files, or their folder, is not a fit place for a secret |
+| `key-unreadable` | The key file does not read as a key |
+| `old-client` | The stored grant was issued under another name than this config makes: another room, or a grant from before the actions were named |
+| `locked` | Another process holds the grant, or the lock beside it cannot be read |
+| `sign-in-refused` | The account's server refused the sign-in |
+| `scope` | The session is not one the agent can run on: more, less, or unbound |
+| `sign-in-failed` | The sign-in or the first read failed some other way, as a server that does not answer |
+| `stopped-early` | The connector stopped, or the start was stopped, before the room was judged |
+| `not-listed` | A tool waits for an admin, and the room does not list the agent |
+| `no-approver-heard` | A tool waits for an admin, and no admin can be heard |
+| `members-unread` | A tool waits for an admin, and the member records were not read to their end |
+| `failed` | Anything else that ended the start once the surface was being made |
+
+- **Warnings** (`START_WARNINGS`): `warn-not-listed`, `warn-no-approver-heard` and
+  `warn-members-unread` are the last three refusals where no tool waits for an admin;
+  `warn-approvers-unheard` (some admins), `warn-roles-withheld` (`partial`) and
+  `warn-members-stale` (`stale`) never refuse.
+- **A word the reader does not know** is not handed on: `readSurfaceStatus` gives `failed` for
+  such a refusal and leaves such a warning out.
 
 ### What `status` shows
 
@@ -338,6 +383,7 @@ prints it under the door and cell lines:
 - how many of the agent's posts and reactions the room did not take, when any; the log has a
   line for each, with the reason;
 - that the newest grant could not be written to its file, when that is so.
+- that the start was refused or what it warned of, as words (see A word for each refusal).
 
 It holds counts and reasons and no account, as the rest of what `status` prints holds none.
 
@@ -551,7 +597,7 @@ file, and the cursor store.
 `lib/lab/pi-discord/__tests__/colibri-start.test.ts` covers a start as far as it goes without
 Docker: the launcher's surface for a Colibri config, on the fake, behind a real door with an
 echo in the cell's place. A message reaches the agent and the reply is posted; the one line of a first start, and each case
-where none is posted; each refusal and each warning; the answerers; a new grant written and redacted; a second process refused; a stop
+where none is posted; each refusal and each warning, and the word each carries; the answerers; a new grant written and redacted; a second process refused; a stop
 that lets go of the lock and keeps the grant; and the status file.
 
 `lib/door/__tests__/colibri-http.stack.test.ts` runs the connector and the HTTP transport

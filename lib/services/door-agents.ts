@@ -19,6 +19,13 @@
  * The bot token and the model key are in two files named by the record. This
  * service checks that the files are in place and passes their paths on. It
  * never reads a secret into anything it returns, stores or logs.
+ *
+ * An agent on Colibri (door-colibri.ts) goes the same way: the same record
+ * folder, the same rendered files, the same launcher run as a child. It has
+ * no bot token. Its grant and the key the grant is bound to are in
+ * <data dir>/door-agents/<id>/secrets/, a folder this service makes for this
+ * user only and whose place no request and no record decides. Such a record
+ * is made, saved and started only where SWARM_MAP_COLIBRI is 1.
  */
 import fs from 'fs'
 import path from 'path'
@@ -35,8 +42,12 @@ import { SYSTEM_ACTOR, type ActorOpts, type AuditService } from './audit'
 import type { DoorLauncher, SupervisedApp } from './door-launcher'
 import { tailLogFile } from './harness'
 import {
-  checkRecordInput, doorAgentPaths, draftRecord, renderConfig, renderStartScript, rulesProblems, secretProblems,
-  supervisorCommand, type DoorRulesRecord,
+  COLIBRI_GUIDANCE, COLIBRI_NOT_OFFERED, colibriCodesIn, colibriEnabled, colibriGrantCommand, colibriRoomView, colibriSecretEnv, colibriSecretFiles, colibriSignedIn,
+  prepareColibriSecrets, SIGN_IN_FIRST, type ColibriRoomView, type ColibriSecretFiles,
+} from './door-colibri'
+import {
+  checkRecordInput, doorAgentPaths, draftColibriRecord, draftRecord, isColibriRecord, renderConfig, renderStartScript, rulesProblems, secretProblems,
+  supervisorCommand, surfaceProblem, type ColibriDoorRecord, type DoorRulesRecord, type DoorSurface, type StoredDoorRecord,
 } from './door-record'
 import { isDoorRuntime, type DoorRuntime, type DoorRuntimeAdapter, type DoorStarted, type DoorStatus, type DoorUsage } from './runtime-adapter'
 import type { Storage } from './storage'
@@ -62,8 +73,8 @@ export interface DryRunRecord {
   lines: string[]
 }
 
-export interface DoorAgentView {
-  record: DoorRulesRecord
+export interface DoorAgentView<R extends StoredDoorRecord = DoorRulesRecord> {
+  record: R
   status: DoorStatus
   usage: DoorUsage
   dryRun: DryRunRecord | null
@@ -74,6 +85,19 @@ export interface DoorAgentView {
   harness: { runtime: DoorRuntime; label: string; version: string; oneRoomOnly: boolean; limits: string[] }
   /** What the agent is told, persona and all, from the saved rules. Null while the rules cannot be started. */
   systemPrompt: string | null
+}
+
+/**
+ * What a page is given for an agent on Colibri, beside what every door agent
+ * has. Paths, counts and reasons: no grant, no key, and no account.
+ */
+export interface ColibriAgentView extends DoorAgentView<ColibriDoorRecord> {
+  colibri: {
+    /** Signing in as the bot: whether a grant and its key are stored, where, and the one command that stores them. */
+    signIn: { stored: boolean; grantFile: string; dpopFile: string; command: string }
+    /** What the door last wrote down about the room. Null when nothing is on record. */
+    room: ColibriRoomView | null
+  }
 }
 
 /** The Memory tab: the door's notes for each room, and a kept scratch folder. Nothing in it is secret-shaped: it is redacted on read. */
@@ -139,23 +163,50 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     return row
   }
 
-  private readRecord(id: string): DoorRulesRecord | undefined {
+  private readRecord(id: string): StoredDoorRecord | undefined {
     try {
       const record = JSON.parse(fs.readFileSync(doorAgentPaths(this.dataDir, id).record, 'utf8')) as DoorRulesRecord
       // A record that is not whole is treated as missing: nothing is read out of half of one.
       const isObject = (v: unknown): boolean => v !== null && typeof v === 'object' && !Array.isArray(v)
       const whole = record?.schema === 1 && record.id === id && typeof record.name === 'string' && typeof record.version === 'number'
         && isObject(record.secrets) && isObject(record.rules)
-        && [record.rules.persona, record.rules.discord, record.rules.budget, record.rules.model].every(isObject)
+        && [record.rules.persona, record.rules.budget, record.rules.model].every(isObject)
+        // One surface: a `discord` block or a `colibri` block, never both and never neither.
+        && isObject(record.rules.discord) !== isObject((record.rules as { colibri?: unknown }).colibri)
+        && ((record.rules as { colibri?: unknown }).colibri === undefined || record.rules.discord === undefined)
       return whole ? record : undefined
     } catch { return undefined }
   }
 
-  private record(id: string): DoorRulesRecord {
+  /** The record of a door agent, on whichever surface it is. */
+  private stored(id: string): StoredDoorRecord {
     this.doorRow(id)
     const record = this.readRecord(id)
     if (!record) throw new DoorError(404, 'This agent has no rules record. Remove it and create it again')
     return record
+  }
+
+  /** The record of a door agent on Discord. An agent on Colibri is refused: what asks here shows Discord rules. */
+  private record(id: string): DoorRulesRecord {
+    const record = this.stored(id)
+    if (isColibriRecord(record)) throw new DoorError(409, 'This agent is on Colibri. Its rules are not Discord rules: they are read with colibriView')
+    return record
+  }
+
+  /**
+   * The record, for something that changes what is kept of the agent. An agent on Colibri is kept as
+   * it is while the switch is off, so the change is refused.
+   */
+  private changeable(id: string): StoredDoorRecord {
+    const record = this.stored(id)
+    const off = surfaceProblem(record)
+    if (off !== undefined) throw new DoorError(409, `Not changed. ${off}`)
+    return record
+  }
+
+  /** Where the grant and its key of an agent on Colibri are kept. */
+  private signInFiles(id: string): ColibriSecretFiles {
+    return colibriSecretFiles(this.dataDir, id)
   }
 
   /** Every door agent, as a fleet row. */
@@ -173,16 +224,21 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     const id = row.id as string
     const record = this.readRecord(id)
     const name = record?.name ?? row.name ?? id.replace(/^h_/, '').replace(/_/g, '-')
+    const onColibri = record !== undefined && isColibriRecord(record)
+    // A Colibri record while the switch is off is listed, with why it cannot be started.
+    const unavailable = record === undefined ? undefined : surfaceProblem(record)
+    // Its room is read from the rules only where the rules are read at all.
+    const room = unavailable !== undefined ? '' : onColibri ? record.rules.colibri.space : record?.rules.discord.channelId
     return {
       id,
       name,
       runtime: row.runtime as DoorRuntime,
       status: this.statusOf(id, record).state,
-      health: { errors: 0 },
+      health: unavailable === undefined ? { errors: 0 } : { errors: 0, errorMsg: unavailable },
       persona: record?.rules.persona.description || record?.rules.persona.name || name,
       // Every door agent is closed to a listed set of people in one channel.
-      platform: 'discord',
-      channel: record?.rules.discord.channelId ?? '',
+      platform: onColibri ? 'colibri' : 'discord',
+      channel: typeof room === 'string' ? room : '',
       lastSeen: 0,
       models: record?.rules.model.id ? [record.rules.model.id] : [],
       // The door keeps a monthly ledger and no daily figure or call count.
@@ -197,8 +253,17 @@ export class DoorAgentService implements DoorRuntimeAdapter {
 
   // --- create and remove ----------------------------------------------------
 
-  /** Make a draft door agent from a name. Nothing is started. */
-  create(rawName: unknown, runtime: unknown = 'pi', rawDescription: unknown = '', opts: ActorOpts = {}): DoorRulesRecord {
+  /**
+   * Make a draft door agent from a name. Nothing is started. It is on Discord unless `surface` says
+   * Colibri, which is taken only where the switch is on.
+   */
+  create(rawName: unknown, runtime?: unknown, rawDescription?: unknown, opts?: ActorOpts, surface?: 'discord'): DoorRulesRecord
+  create(rawName: unknown, runtime: unknown, rawDescription: unknown, opts: ActorOpts, surface: 'colibri'): ColibriDoorRecord
+  create(rawName: unknown, runtime: unknown, rawDescription: unknown, opts: ActorOpts, surface: unknown): StoredDoorRecord
+  create(rawName: unknown, runtime: unknown = 'pi', rawDescription: unknown = '', opts: ActorOpts = {}, surface: unknown = 'discord'): StoredDoorRecord {
+    if (surface !== 'discord' && surface !== 'colibri') throw new DoorError(400, `Swarm Map has no door for "${String(surface)}". Only: discord${colibriEnabled() ? ', colibri' : ''}`)
+    if (surface === 'colibri' && !colibriEnabled()) throw new DoorError(400, COLIBRI_NOT_OFFERED)
+    const on: DoorSurface = surface
     // Only a harness the launcher has a cell for.
     if (!isDoorRuntime(runtime) || !isLauncherHarness(runtime)) {
       throw new DoorError(400, `Swarm Map cannot start a "${String(runtime)}" agent behind a door. Only: ${LAUNCHER_HARNESSES.join(', ')}`)
@@ -214,6 +279,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     if (this.nameTaken(name) || doorNameTaken(named, Array.isArray(stored) ? stored : [])) {
       throw new DoorError(409, doorNameClash(name))
     }
+    if (on === 'colibri') return this.createOnColibri(draftColibriRecord(id, name, runtime, this.now(), description), stored, opts)
     const record = draftRecord(id, name, runtime, this.now(), description)
     this.writeRecord(record)
     this.storage.write(HARNESSES_FILE, [...stored, { id, name, runtime }])
@@ -221,11 +287,36 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     return record
   }
 
-  /** Stop the door, then forget the record, its folder and the fleet row. The secret files are not touched. */
+  /**
+   * Store a draft for an agent on Colibri, and make the folder its grant and key are kept in. Where
+   * the launcher would not write a secret there (a data folder inside the repo, say), nothing is
+   * kept, and the launcher's own line says why.
+   */
+  private createOnColibri(record: ColibriDoorRecord, stored: Row[], opts: ActorOpts): ColibriDoorRecord {
+    this.writeRecord(record)
+    const misplaced = prepareColibriSecrets(this.signInFiles(record.id), this.repoRoot)
+    if (misplaced.length > 0) {
+      fs.rmSync(doorAgentPaths(this.dataDir, record.id).dir, { recursive: true, force: true })
+      throw new DoorError(422, 'Not created. The sign-in files of an agent on Colibri cannot be kept where Swarm Map keeps its data', misplaced)
+    }
+    this.storage.write(HARNESSES_FILE, [...(Array.isArray(stored) ? stored : []), { id: record.id, name: record.name, runtime: record.runtime }])
+    this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'door:create', target: record.name, meta: { runtime: record.runtime, surface: 'colibri' } })
+    return record
+  }
+
+  /**
+   * Stop the door, then forget the record, its folder and the fleet row. The secret files are not touched.
+   * An agent on Colibri keeps its grant in that folder, and a grant that is only deleted is still good at
+   * the account's server with nothing left here to end it. So while one is stored the agent is not removed:
+   * the launcher's `revoke` ends it first.
+   */
   async remove(id: string, opts: ActorOpts = {}): Promise<{ removed: true }> {
     const row = this.doorRow(id)
     return this.exclusive(id, async () => {
       const record = this.readRecord(id)
+      if (fs.existsSync(this.signInFiles(id).grantFile)) {
+        throw new DoorError(409, 'Not removed. A sign-in as the bot is still stored for this agent, and removing it here would leave it good at the account\'s server with nothing to end it. End it first with the launcher\'s `revoke` (docs/lab/colibri.md), then remove the agent', [this.grantCommand('revoke', id)])
+      }
       if (record && rulesProblems(record).length === 0) await this.stopDoor(record)
       fs.rmSync(doorAgentPaths(this.dataDir, id).dir, { recursive: true, force: true })
       this.storage.write(HARNESSES_FILE, this.storage.read<Row[]>(HARNESSES_FILE, []).filter((r) => r?.id !== id))
@@ -241,7 +332,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     return this.statusOf(id, this.readRecord(id))
   }
 
-  private statusOf(id: string, record: DoorRulesRecord | undefined): DoorStatus {
+  private statusOf(id: string, record: StoredDoorRecord | undefined): DoorStatus {
     const p = doorAgentPaths(this.dataDir, id)
     const dryRun = this.readDryRun(id)
     // A dry run that never ran says nothing about the cell.
@@ -281,7 +372,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
   }
 
   usage(id: string): DoorUsage {
-    const record = this.record(id)
+    const record = this.stored(id)
     const month = monthOf(this.now())
     return {
       month,
@@ -340,23 +431,54 @@ export class DoorAgentService implements DoorRuntimeAdapter {
 
   /** Everything the agent page shows. Holds the two secret paths, and nothing the files hold. */
   view(id: string): DoorAgentView {
-    const record = this.record(id)
+    return this.viewOf(this.record(id))
+  }
+
+  private viewOf<R extends StoredDoorRecord>(record: R): DoorAgentView<R> {
+    const id = record.id
     const p = doorAgentPaths(this.dataDir, id)
     return {
       record,
       status: this.statusOf(id, record),
       usage: this.usage(id),
       dryRun: this.readDryRun(id),
-      problems: { rules: rulesProblems(record), secrets: secretProblems(record, this.repoRoot) },
+      problems: { rules: rulesProblems(record), secrets: secretProblems(record, this.repoRoot, isColibriRecord(record) ? this.signInFiles(id) : undefined) },
       supervisor: { command: supervisorCommand(record, { startScript: p.startScript, logPath: p.log }), startScript: p.startScript },
       harness: this.harnessOf(record),
       systemPrompt: this.promptOf(record),
     }
   }
 
-  private promptOf(record: DoorRulesRecord): string | null {
+  /**
+   * Everything a page shows for an agent on Colibri: what `view` holds for any door agent, and beside
+   * it whether someone has signed in as the bot, the command that does, and what the door last wrote
+   * down about the room. With the switch off it is refused, as `view` is: the rules are not edited
+   * here then, and the sign-in command is not given. An agent on Discord is refused: `view` is for those.
+   */
+  colibriView(id: string): ColibriAgentView {
+    const record = this.stored(id)
+    if (!isColibriRecord(record)) throw new DoorError(409, 'This agent is on Discord. It is read with view')
+    const off = surfaceProblem(record)
+    if (off !== undefined) throw new DoorError(409, off)
+    const files = this.signInFiles(id)
+    return {
+      ...this.viewOf(record),
+      colibri: {
+        signIn: { stored: colibriSignedIn(files), grantFile: files.grantFile, dpopFile: files.dpopFile, command: this.grantCommand('consent', id) },
+        room: colibriRoomView(doorAgentPaths(this.dataDir, id).stateDir),
+      },
+    }
+  }
+
+  /** The launcher's `consent` or `revoke` for an agent on Colibri, on the rendered config and the two files. */
+  private grantCommand(command: 'consent' | 'revoke', id: string): string {
+    return colibriGrantCommand(command, this.signInFiles(id), { ...this.launcher.command(), configPath: doorAgentPaths(this.dataDir, id).config })
+  }
+
+  private promptOf(record: StoredDoorRecord): string | null {
     if (rulesProblems(record).length > 0) return null
-    const { config } = parseConfig({ ...record.rules, agentId: record.name })
+    const rules = { ...record.rules, agentId: record.name }
+    const { config } = isColibriRecord(record) ? parseConfig(rules, { colibri: true }) : parseConfig(rules)
     return config ? systemPromptFor(config) : null
   }
 
@@ -371,7 +493,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
   }
 
   memory(id: string): DoorMemoryView {
-    const record = this.record(id)
+    const record = this.stored(id)
     const p = doorAgentPaths(this.dataDir, id)
     let scratch: DoorMemoryView['scratch'] = null
     try {
@@ -389,7 +511,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
 
   /** Replace one room's notes with what was written on the page. Checked as the door checks a note: size, and no secret. */
   saveMemory(id: string, input: { room: unknown; files: unknown }, opts: ActorOpts = {}): DoorMemoryView {
-    const record = this.record(id)
+    const record = this.changeable(id)
     const store = this.notesStore(id)
     const known = store.rooms().map((r) => r.key)
     if (typeof input.room !== 'string' || !known.includes(input.room)) throw new DoorError(404, 'No notes are kept for that room')
@@ -403,7 +525,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
 
   /** Remove one room's notes, or all of them. A running door reads its notes for every turn, so this counts at once. */
   wipeMemory(id: string, room?: unknown, opts: ActorOpts = {}): DoorMemoryView {
-    const record = this.record(id)
+    const record = this.changeable(id)
     const store = this.notesStore(id)
     if (room !== undefined) {
       if (typeof room !== 'string' || !store.rooms().some((r) => r.key === room)) throw new DoorError(404, 'No notes are kept for that room')
@@ -420,7 +542,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
    * again when it stops, so a wipe then would not be a wipe.
    */
   wipeScratch(id: string, opts: ActorOpts = {}): DoorMemoryView {
-    const record = this.record(id)
+    const record = this.changeable(id)
     if (this.statusOf(id, record).state === 'running') throw new DoorError(409, 'Stop the agent first. Its scratch folder is kept again when it stops, so wiping it now would not empty it')
     fs.rmSync(doorAgentPaths(this.dataDir, id).keptScratch, { force: true })
     fs.rmSync(doorAgentPaths(this.dataDir, id).keptScratchRules, { force: true })
@@ -433,13 +555,13 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     if (what.room !== null) return this.wipeMemory(id, what.room, opts)
     if (what.all === 'notes') return this.wipeMemory(id, undefined, opts)
     if (what.all === 'scratch') return this.wipeScratch(id, opts)
-    this.record(id)
+    this.changeable(id)
     throw new DoorError(400, 'Say what to wipe: ?room=<key>, ?all=notes or ?all=scratch')
   }
 
   /** Every room's notes as one Markdown file, redacted, for the Download button. */
   memoryMarkdown(id: string): { name: string; text: string } {
-    const record = this.record(id)
+    const record = this.stored(id)
     const rooms = this.notesStore(id).rooms()
     const lines = [`# Notes kept by the door for ${record.name}`, '', `Downloaded ${this.now().toISOString()}. Secret-shaped text is redacted.`]
     for (const room of rooms) {
@@ -453,7 +575,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     return { name: `${record.name}-notes.md`, text: lines.join('\n') + '\n' }
   }
 
-  private harnessOf(record: DoorRulesRecord): DoorAgentView['harness'] {
+  private harnessOf(record: StoredDoorRecord): DoorAgentView['harness'] {
     const { label, version, oneRoomOnly, limits } = harnessFacts(record.runtime)
     return { runtime: record.runtime, label, version, oneRoomOnly, limits }
   }
@@ -466,13 +588,20 @@ export class DoorAgentService implements DoorRuntimeAdapter {
    * beside it would be a second door, and one the supervisor does not watch.
    */
   async start(id: string, opts: ActorOpts = {}): Promise<DoorStarted> {
-    const record = this.record(id)
+    const record = this.stored(id)
     return this.exclusive(id, async () => {
+      // An agent on Colibri is started only where the switch is on.
+      const off = surfaceProblem(record)
+      if (off !== undefined) throw new DoorError(409, `Not started. ${off}`)
       const problems = rulesProblems(record)
       if (problems.length > 0) throw new DoorError(422, 'Not started. Fill in the rules first', problems)
       if (this.statusOf(id, record).state === 'running') throw new DoorError(409, 'This agent is already running')
       // The launcher checks the two files again, and what they hold. This is the cheap refusal, before a dry run.
-      const misplaced = secretProblems(record, this.repoRoot)
+      // The folder for the grant and its key is made here if it is gone, so that the consent command has where to write.
+      if (isColibriRecord(record)) prepareColibriSecrets(this.signInFiles(id), this.repoRoot)
+      const misplaced = this.secretProblemsOf(record)
+      // Nobody has signed in as the bot yet: said on its own, before anything is run.
+      if (misplaced.includes(SIGN_IN_FIRST)) throw new DoorError(422, 'Not started. Sign in as the bot first', misplaced)
       if (misplaced.length > 0) throw new DoorError(422, 'Not started. The secret files are not in place', misplaced)
       const p = this.render(record)
       const app = this.supervisedApp(record, undefined, 'Not started')
@@ -484,7 +613,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
   }
 
   async stop(id: string, opts: ActorOpts = {}): Promise<void> {
-    const record = this.record(id)
+    const record = this.stored(id)
     return this.exclusive(id, async () => {
       // A draft has never been started: its rules are not ones the launcher will read.
       if (rulesProblems(record).length > 0) return
@@ -501,21 +630,24 @@ export class DoorAgentService implements DoorRuntimeAdapter {
    * stopped keeps its old rules, so nothing is stored: the record never says
    * something else than the door that is running.
    */
-  async saveRules(id: string, input: { rules: unknown; secrets: unknown; version: unknown }, opts: ActorOpts = {}): Promise<{ record: DoorRulesRecord; applied: 'stored' } | ({ record: DoorRulesRecord; applied: 'restarted' } & DoorStarted)> {
-    const current = this.record(id)
+  async saveRules(id: string, input: { rules: unknown; secrets: unknown; version: unknown }, opts: ActorOpts = {}): Promise<{ record: StoredDoorRecord; applied: 'stored' } | ({ record: StoredDoorRecord; applied: 'restarted' } & DoorStarted)> {
+    const current = this.stored(id)
     return this.exclusive(id, async () => {
+      const off = surfaceProblem(current)
+      if (off !== undefined) throw new DoorError(409, `Not saved. ${off}`)
       const checked = checkRecordInput(current, input)
       if (checked.errors.length > 0) throw new DoorError(422, 'Not saved. The rules were refused', checked.errors)
       if (input.version !== current.version) {
         throw new DoorError(409, 'Not saved. The rules were changed somewhere else since this page loaded. Reload and try again')
       }
-      const next: DoorRulesRecord = { ...current, rules: checked.rules!, secrets: checked.secrets!, version: current.version + 1, updatedAt: this.now().toISOString() }
+      // The check held the rules to the record's own surface, so what is stored is a record of the same kind.
+      const next = { ...current, rules: checked.rules!, secrets: checked.secrets!, version: current.version + 1, updatedAt: this.now().toISOString() } as StoredDoorRecord
       const status = this.statusOf(id, current)
       const running = status.state === 'running'
       const p = doorAgentPaths(this.dataDir, id)
       let app: SupervisedApp | null = null
       if (running) {
-        const misplaced = secretProblems(next, this.repoRoot)
+        const misplaced = this.secretProblemsOf(next)
         if (misplaced.length > 0) throw new DoorError(422, 'Not saved. The door keeps running on the rules it had. The secret files are not in place', misplaced)
         // Who brings the door back is settled before anything is stopped. A door under a supervisor is
         // started again by it; one that cannot be asked is not stopped at all.
@@ -534,6 +666,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
       }
       this.writeRecord(next)
       this.render(next)
+      if (isColibriRecord(next)) prepareColibriSecrets(this.signInFiles(id), this.repoRoot)
       this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'door:rules', target: next.name, meta: { version: next.version, policy: policyFor(next.rules).hash.slice(0, 12) } })
       if (!running) return { record: next, applied: 'stored' as const }
       let started: DoorStarted
@@ -555,7 +688,12 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     try { return await work() } finally { this.busy.delete(id) }
   }
 
-  private writeRecord(record: DoorRulesRecord): void {
+  /** Why the record's secret files cannot be used, with the place of its sign-in files where it is on Colibri. */
+  private secretProblemsOf(record: StoredDoorRecord): string[] {
+    return secretProblems(record, this.repoRoot, isColibriRecord(record) ? this.signInFiles(record.id) : undefined)
+  }
+
+  private writeRecord(record: StoredDoorRecord): void {
     const p = doorAgentPaths(this.dataDir, record.id)
     fs.mkdirSync(p.dir, { recursive: true, mode: 0o700 })
     fs.chmodSync(p.dir, 0o700)
@@ -568,10 +706,13 @@ export class DoorAgentService implements DoorRuntimeAdapter {
   }
 
   /** Write the launcher's config and the start script from the record, over whatever is there. */
-  private render(record: DoorRulesRecord): ReturnType<typeof doorAgentPaths> {
+  private render(record: StoredDoorRecord): ReturnType<typeof doorAgentPaths> {
     const p = doorAgentPaths(this.dataDir, record.id)
     this.writeFile(p.config, renderConfig(record), 0o600)
-    this.writeFile(p.startScript, renderStartScript(record, { ...this.launcher.command(), configPath: p.config, stateDir: p.stateDir }), 0o700)
+    this.writeFile(p.startScript, renderStartScript(record, {
+      ...this.launcher.command(), configPath: p.config, stateDir: p.stateDir,
+      ...(isColibriRecord(record) ? { colibri: this.signInFiles(record.id) } : {}),
+    }), 0o700)
     return p
   }
 
@@ -583,7 +724,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
   }
 
   /** Run the dry run on a config, keep its result, and refuse unless it ended ready. */
-  private async dryRunOrRefuse(record: DoorRulesRecord, configPath: string, refusedAs: string): Promise<void> {
+  private async dryRunOrRefuse(record: StoredDoorRecord, configPath: string, refusedAs: string): Promise<void> {
     const p = doorAgentPaths(this.dataDir, record.id)
     // The start script names a Node by path. If that Node is gone or too old the door would
     // only crash, so say so here, where the page shows it, before anything is run or stopped.
@@ -595,7 +736,9 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     const { code, output } = await this.launcher.dryRun({
       configPath,
       env: {
-        SMLAB_DISCORD_TOKEN_FILE: record.secrets.discordTokenFile, SMLAB_MODEL_KEY_FILE: record.secrets.modelKeyFile, SMLAB_STATE_DIR: p.stateDir,
+        // An agent on Colibri has no bot token: the grant file and its key file are named in its place.
+        ...(isColibriRecord(record) ? colibriSecretEnv(this.signInFiles(record.id)) : { SMLAB_DISCORD_TOKEN_FILE: record.secrets.discordTokenFile }),
+        SMLAB_MODEL_KEY_FILE: record.secrets.modelKeyFile, SMLAB_STATE_DIR: p.stateDir,
         // As the start script hands it over: with search on, the dry run checks the search key's file too.
         ...(record.secrets.searchKeyFile ? { [SEARCH_KEY_FILE_ENV]: record.secrets.searchKeyFile } : {}),
       },
@@ -605,7 +748,9 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     const result: DryRunRecord['result'] = code === 0 && output.includes(READY_LINE) ? 'ready' : code === 3 ? 'secrets-missing' : 'not-ready'
     this.writeFile(p.dryRun, JSON.stringify({ at: this.now().toISOString(), result, lines } satisfies DryRunRecord, null, 2) + '\n', 0o600)
     if (result !== 'ready') {
-      throw new DoorError(422, `${refusedAs}. The dry run did not end "ready to start"`, lines.length > 0 ? lines : ['The dry run did not finish'])
+      // A line of a Colibri dry run can end with the launcher's word for what is wrong. What to do about it is said after the lines.
+      const advice = isColibriRecord(record) ? colibriCodesIn(lines).map((code) => COLIBRI_GUIDANCE[code]) : []
+      throw new DoorError(422, `${refusedAs}. The dry run did not end "ready to start"`, lines.length > 0 ? [...lines, ...advice] : ['The dry run did not finish'])
     }
   }
 
@@ -614,7 +759,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
    * asked refuses the change, as does a door whose parent is pm2 when pm2 lists no app for it: restarting
    * either around the supervisor could leave two doors, or one that nothing watches.
    */
-  private supervisedApp(record: DoorRulesRecord, pid: number | undefined, refusedAs: string): SupervisedApp | null {
+  private supervisedApp(record: StoredDoorRecord, pid: number | undefined, refusedAs: string): SupervisedApp | null {
     const startScript = doorAgentPaths(this.dataDir, record.id).startScript
     const found = this.launcher.supervisedBy?.({ startScript, pid }) ?? null
     if (found !== null && 'unknown' in found) throw new DoorError(409, `${refusedAs}. ${found.unknown}`)
@@ -625,7 +770,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
   }
 
   /** Start the door: through its supervisor app when it has one, else as this page's own background process. */
-  private async bringUp(record: DoorRulesRecord, app: SupervisedApp | null): Promise<DoorStarted> {
+  private async bringUp(record: StoredDoorRecord, app: SupervisedApp | null): Promise<DoorStarted> {
     if (!app) {
       await this.startDoor(record)
       return { by: 'page' }
@@ -639,7 +784,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     return { by: 'supervisor', supervisor: app.name }
   }
 
-  private async startDoor(record: DoorRulesRecord): Promise<void> {
+  private async startDoor(record: StoredDoorRecord): Promise<void> {
     const p = doorAgentPaths(this.dataDir, record.id)
     fs.mkdirSync(p.stateDir, { recursive: true, mode: 0o700 })
     fs.rmSync(p.startedByPage, { force: true })
@@ -651,7 +796,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     } catch { /* no run on record: the status says stopped */ }
   }
 
-  private async stopDoor(record: DoorRulesRecord): Promise<void> {
+  private async stopDoor(record: StoredDoorRecord): Promise<void> {
     const p = doorAgentPaths(this.dataDir, record.id)
     if (!fs.existsSync(p.config)) this.render(record)
     const { ok } = await this.launcher.stop({ configPath: p.config, stateDir: p.stateDir })

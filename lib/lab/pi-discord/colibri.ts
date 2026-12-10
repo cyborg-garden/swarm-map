@@ -286,6 +286,62 @@ export function createCursorStore(stateDir: string, log: (line: string) => void 
 export const surfaceStatusFile = (stateDir: string): string => path.join(stateDir, 'surface-status.json')
 
 /**
+ * Why a start on Colibri was refused, as one word that stays the same when the sentence beside it
+ * is reworded. A program reads the word: from the status file (`refused`), or from the `code=` at
+ * the end of the line the command prints. Every refusal of a Colibri start has one.
+ */
+export const START_REFUSALS = [
+  /** The grant file or the key file is not there: nobody has signed in as the agent yet. */
+  'no-grant',
+  /** One of the two files, or the folder that holds them, is not a fit place for a secret. */
+  'secret-files',
+  /** The key file cannot be read as a key. */
+  'key-unreadable',
+  /** The stored grant was issued to another client than this config makes: another room, or an older name. */
+  'old-client',
+  /** Another process holds the grant, or a lock beside it cannot be read. */
+  'locked',
+  /** The account's server refused the sign-in: the grant is spent, ended, or another account's. */
+  'sign-in-refused',
+  /** The session the sign-in brought is not one the agent can run on: its scope is wider, narrower or unbound. */
+  'scope',
+  /** The sign-in or the first read of the room failed for another reason, as a server that does not answer. */
+  'sign-in-failed',
+  /** The connector stopped, or the start was stopped, before the room was judged. */
+  'stopped-early',
+  /** A tool waits for an admin, and the room does not list the agent as a writer. */
+  'not-listed',
+  /** A tool waits for an admin, and no admin can be heard. */
+  'no-approver-heard',
+  /** A tool waits for an admin, and the member records were not read to their end. */
+  'members-unread',
+  /** Anything else that ended the start once the surface was being made. */
+  'failed',
+] as const
+export type StartRefusal = (typeof START_REFUSALS)[number]
+
+/** What a start on Colibri warned of and went on, each as one word. The same findings as the refusals, where no tool waits for an admin, and three that never refuse. */
+export const START_WARNINGS = ['warn-not-listed', 'warn-no-approver-heard', 'warn-members-unread', 'warn-approvers-unheard', 'warn-roles-withheld', 'warn-members-stale'] as const
+export type StartWarning = (typeof START_WARNINGS)[number]
+
+/** A start on Colibri that was refused, with its word. The message is the sentence, as before. */
+export class StartRefused extends Error {
+  readonly code: StartRefusal
+  constructor(code: StartRefusal, message: string) {
+    super(message)
+    this.name = 'StartRefused'
+    this.code = code
+  }
+}
+
+/** The word a refused start carries, where it carries one. */
+export const refusalOf = (err: unknown): StartRefusal | undefined =>
+  err instanceof StartRefused ? err.code : undefined
+
+/** A line with its word at the end, as `code=<word>`: what a program reads from a log. */
+export const withCode = (line: string, code: StartRefusal | StartWarning): string => `${line} code=${code}`
+
+/**
  * What a running connector knows of its room, as `status` prints it: counts and reasons. It names
  * no account, as the rest of what `status` prints names none.
  */
@@ -308,6 +364,10 @@ export interface SurfaceStatus {
   failedPosts?: number
   /** Present, and false, when the newest grant could not be written to its file. */
   grantStored?: false
+  /** Present when the start this file is from was refused: why, as one word (START_REFUSALS). */
+  refused?: StartRefusal
+  /** What the start warned of and went on, each as one word (START_WARNINGS). Absent when it warned of nothing. */
+  warned?: StartWarning[]
 }
 
 const ACCOUNT = /did:[a-z]+:[A-Za-z0-9._:%-]+/g
@@ -322,6 +382,48 @@ export function surfaceStatusOf(s: ColibriStatus): Omit<SurfaceStatus, 'at'> {
       ...(s.unheard.partial ? { partial: true as const } : {}), ...(s.unheard.stale ? { stale: true as const } : {}),
     } } : {}),
   }
+}
+
+/** Write the status file now, beside the file and moved into place. False when it could not be written. */
+export function writeSurfaceStatus(stateDir: string, known: Omit<SurfaceStatus, 'at'>, at: number = Date.now()): boolean {
+  const file = surfaceStatusFile(stateDir)
+  const tmp = beside(file)
+  try {
+    writeNew(tmp, JSON.stringify({ ...known, at: new Date(at).toISOString() } satisfies SurfaceStatus) + '\n')
+    renameSync(tmp, file)
+    return true
+  } catch {
+    rmSync(tmp, { force: true })
+    return false
+  }
+}
+
+/**
+ * What the status file holds for a start that was refused before there was a connector to ask:
+ * nothing is known of the room, and `refused` says why.
+ */
+export function refusedStatus(code: StartRefusal): Omit<SurfaceStatus, 'at'> {
+  return { surface: 'colibri', state: 'idle', listed: false, dropped: { byFloor: 0, byCap: 0, reactions: 0, replies: 0, early: 0, unjudged: 0 }, resync: 0, refused: code }
+}
+
+/** Forget what an earlier start left in the status file. Nothing is made: a state folder that is not there stays so. */
+export function clearSurfaceStatus(stateDir: string): void {
+  try { rmSync(surfaceStatusFile(stateDir), { force: true }) } catch { /* nothing there to forget */ }
+}
+
+/**
+ * Say in the status file that this start was refused, where the state folder is there to say it
+ * in. What the surface already wrote of its own refusal is kept, with the connector's counts; a
+ * file that holds no refusal has this one added to it; with no file, one is written.
+ */
+export function noteStartRefused(stateDir: string, code: StartRefusal): void {
+  try { if (!lstatSync(stateDir).isDirectory()) return } catch { return }
+  const now = readSurfaceStatus(stateDir)
+  if (now?.refused) return
+  if (!now) { writeSurfaceStatus(stateDir, refusedStatus(code)); return }
+  const { at: _then, ...known } = now
+  void _then
+  writeSurfaceStatus(stateDir, { ...known, refused: code })
 }
 
 export interface StatusWriter {
@@ -340,7 +442,6 @@ export interface StatusWriter {
  * What is known is looked at every `lookMs` (one second). A write that fails is said once.
  */
 export function startStatusWriter(o: { stateDir: string; read: () => Omit<SurfaceStatus, 'at'>; everyMs?: number; lookMs?: number; now?: () => number; log?: (line: string) => void }): StatusWriter {
-  const file = surfaceStatusFile(o.stateDir)
   const now = o.now ?? Date.now
   const everyMs = o.everyMs ?? 30_000
   let written: string | undefined
@@ -351,21 +452,16 @@ export function startStatusWriter(o: { stateDir: string; read: () => Omit<Surfac
     const known = o.read()
     const text = JSON.stringify(known)
     if (text === written) return
-    const changedState = JSON.stringify([known.state, known.why, known.listed, known.announced]) !== head
-    if (!force && !changedState && now() - writtenAt < everyMs) return
-    const tmp = beside(file)
-    try {
-      writeNew(tmp, JSON.stringify({ ...known, at: new Date(now()).toISOString() } satisfies SurfaceStatus) + '\n')
-      renameSync(tmp, file)
-      failed = false
-    } catch {
-      rmSync(tmp, { force: true })
+    const headNow = JSON.stringify([known.state, known.why, known.listed, known.announced, known.refused, known.warned])
+    if (!force && headNow === head && now() - writtenAt < everyMs) return
+    if (!writeSurfaceStatus(o.stateDir, known, now())) {
       if (!failed) o.log?.('colibri: what the connector knows could not be written for `status`; the agent runs on')
       failed = true
       return
     }
+    failed = false
     written = text
-    head = JSON.stringify([known.state, known.why, known.listed, known.announced])
+    head = headNow
     writtenAt = now()
   }
   const timer = setInterval(() => write(false), o.lookMs ?? 1_000)
@@ -378,7 +474,15 @@ export function startStatusWriter(o: { stateDir: string; read: () => Omit<Surfac
 export function readSurfaceStatus(stateDir: string): SurfaceStatus | undefined {
   try {
     const v = JSON.parse(readFileSync(surfaceStatusFile(stateDir), 'utf8')) as SurfaceStatus | null
-    return v !== null && typeof v === 'object' && v.surface === 'colibri' && typeof v.state === 'string' && typeof v.at === 'string' && v.dropped !== null && typeof v.dropped === 'object' ? v : undefined
+    if (v === null || typeof v !== 'object' || v.surface !== 'colibri' || typeof v.state !== 'string' || typeof v.at !== 'string' || v.dropped === null || typeof v.dropped !== 'object') return undefined
+    // A word this code does not know is not handed on as one: a refusal it cannot name is `failed`, and such a warning is left out.
+    const { refused, warned, ...rest } = v as SurfaceStatus & { refused?: unknown; warned?: unknown }
+    const warnings = Array.isArray(warned) ? START_WARNINGS.filter((w) => warned.includes(w)) : []
+    return {
+      ...rest,
+      ...(refused === undefined ? {} : { refused: START_REFUSALS.find((r) => r === refused) ?? 'failed' }),
+      ...(warnings.length > 0 ? { warned: warnings } : {}),
+    }
   } catch { return undefined }
 }
 
@@ -405,6 +509,8 @@ export function surfaceStatusLines(s: SurfaceStatus | undefined): string[] {
   if (s.announced) lines.push('announced: this start posted one line as the agent, because the room did not list it')
   if (s.failedPosts) lines.push(`posts: ${many(s.failedPosts, 'post or reaction', 'posts or reactions')} of the agent's could not be made; the log says why`)
   if (s.grantStored === false) lines.push('grant: the newest grant could NOT be written to its file. Once this run stops, a new consent is needed')
+  if (s.refused) lines.push(`start: refused (code=${s.refused}); the log has the line that says why`)
+  if (s.warned) lines.push(`start: warned of ${many(s.warned.length, 'thing', 'things')} and went on (${s.warned.map((w) => `code=${w}`).join(', ')}); the log has a line for each`)
   return lines
 }
 

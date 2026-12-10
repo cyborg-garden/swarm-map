@@ -447,8 +447,28 @@ export function toInbound(repo: string, rkey: string, value: unknown, ctx: Mappi
   }
 }
 
-/** A refusal: the answer was no. Trying again will not change it. */
-class Refused extends Error {}
+/**
+ * A refusal: the answer was no. Trying again will not change it. `kind` says which of the two a
+ * refused sign-in was, for whoever acts on it without reading the sentence.
+ */
+class Refused extends Error {
+  readonly kind?: ConnectRefusal
+  constructor(message: string, kind?: ConnectRefusal) {
+    super(message)
+    this.kind = kind
+  }
+}
+/** Why a connect was refused: the account's server said no to the grant (`sign-in`), or the session it gave is not one the connector uses (`session`). */
+export type ConnectRefusal = 'sign-in' | 'session'
+/** What `connect()` throws for a sign-in that was refused, with its kind. The message is the sentence, as for any failed connect. */
+export class ColibriConnectRefused extends Error {
+  readonly kind: ConnectRefusal
+  constructor(message: string, kind: ConnectRefusal) {
+    super(message)
+    this.name = 'ColibriConnectRefused'
+    this.kind = kind
+  }
+}
 /** The connector was closed or revoked while this was under way. Nothing it had in hand is kept. */
 class Stopped extends Error {}
 /** An answer that does not add up to the repo's commit. None of it is used. */
@@ -620,6 +640,8 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   const noKey = new Set<string>()
   /** Listed accounts the door lets answer by name whose key could not be looked up before anyone listened: no answer, or an account that does not resolve. */
   const unreachable = new Set<string>()
+  /** The connect, and the listed accounts that may answer by name, that were last looked up before anyone listened. */
+  let vouchedFor: string | undefined
   let unreachableSaid = 0
   /**
    * Member records were left out for want of room, so what they said of roles and members is not
@@ -798,7 +820,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
    * failing that, handed back, so that none is left live and unknown.
    */
   async function take(g: Grant): Promise<void> {
-    if (!g.ok) throw new Refused('the sign-in was refused')
+    if (!g.ok) throw new Refused('the sign-in was refused', 'sign-in')
     const problem = g.tokenType.toLowerCase() !== 'dpop' ? 'the session is not a scoped, key-bound one'
       : g.sub !== self ? 'the session belongs to another account'
         : scopeProblem(g.scope, space, wantRoles ? [membersSpace] : [])
@@ -812,7 +834,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
         log('colibri: a session that was refused had a grant that could not be ended, and it was handed back')
         opts.onGrantRotated?.(g.refreshToken)
       }
-      throw new Refused(problem)
+      throw new Refused(problem, 'session')
     }
     session = { accessToken: g.accessToken, expAt: now() + g.expiresInSec * 1000 }
     if (g.refreshToken !== refreshToken) {
@@ -1820,9 +1842,17 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
    * brings no answer in time, leaves the account `unreachable`: it counts as not heard until a
    * later look-up or a read of its repo gets through. No record is asked for, and the answer is
    * not used. A few are asked at a time, and all of them together get `vouchWaitMs`.
+   *
+   * They are asked once for each connect, and again only when the set of them that the room lists
+   * has changed: the room is read many times before anyone listens, and servers that never answer
+   * would cost `vouchWaitMs` at each of those reads.
    */
   async function vouchedAnswerers(my: number, writers: Map<string, string>): Promise<void> {
-    const named = (opts.answerers ?? []).filter((a) => a.kind === 'user' && a.id !== self && writers.has(a.id) && !noKey.has(a.id)).slice(0, MAX_VOUCH_LOOKS).map((a) => a.id)
+    const listedNamed = (opts.answerers ?? []).filter((a) => a.kind === 'user' && a.id !== self && writers.has(a.id)).map((a) => a.id)
+    const asking = `${my} ${[...listedNamed].sort().join(' ')}`
+    if (asking === vouchedFor) return
+    vouchedFor = asking
+    const named = listedNamed.filter((id) => !noKey.has(id)).slice(0, MAX_VOUCH_LOOKS)
     if (named.length === 0) return
     const waiting = new Set(named)
     const settle = (id: string, how: 'heard' | 'no-key' | 'unreachable'): void => {
@@ -2045,6 +2075,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
         // Closed or revoked meanwhile: that already let go of everything, and nothing was kept since.
         if (err instanceof Stopped || my !== gen) throw new Error('colibri: closed')
         drop()
+        if (err instanceof Refused && err.kind) throw new ColibriConnectRefused(`colibri: ${err.message}`, err.kind)
         throw new Error(`colibri: ${err instanceof Refused ? err.message : 'the room could not be reached'}`)
       }
       live = true
