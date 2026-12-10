@@ -1,10 +1,9 @@
 import { Storage } from './services/storage'
+import { resolveDataDir } from './services/data-dir'
 import path from 'path'
 import os from 'os'
 
-const DATA_DIR = process.env.DATA_DIR
-  ? process.env.DATA_DIR.replace('~', os.homedir())
-  : path.join(os.homedir(), '.hermes-swarm-map')
+const DATA_DIR = resolveDataDir()
 
 const storage = new Storage(DATA_DIR)
 

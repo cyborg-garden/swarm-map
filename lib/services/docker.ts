@@ -5,6 +5,7 @@ import os from 'os'
 import path from 'path'
 import type { RestartMode } from '@/lib/types'
 import type { DockerHostInfo } from './state-volume'
+import { invalidateFleetDrift } from './fleet-drift-cache'
 
 const execFileAsync = promisify(execFile)
 
@@ -332,6 +333,8 @@ export class DockerService {
   invalidateReads(): void {
     this.readGeneration++
     this.readSnapshot.clear()
+    // Whatever changed container state may have changed what an agent runs.
+    invalidateFleetDrift()
   }
 
   /** Run a state-changing step with the read snapshot dropped before and after it, thrown or not. */

@@ -7,6 +7,8 @@ import {
 } from '@/lib/services/integrity'
 import { sweepTargets } from '@/lib/services/integrity-scheduler'
 import { checkGithubCredentials } from '@/lib/services/github-credential-check'
+import { resolveComposeBaseDir } from '@/lib/services/data-dir'
+import { services } from '@/lib/services'
 
 // Fleet DB health view (#204, PR1): cached quick_check results from the
 // scheduled sweep + a per-harness write-failure signal from errors.log.
@@ -25,7 +27,7 @@ function fleetView() {
     sweepInProgress: snapshot.sweepInProgress,
     harnesses,
     // Read fresh: a credential coming back should show on the next poll.
-    githubCredentials: checkGithubCredentials({ agents: targets.map((t) => ({ name: t.name, dataDir: t.dataDir, composeFile: t.composeFile })) }),
+    githubCredentials: checkGithubCredentials({ agents: targets.map((t) => ({ name: t.name, dataDir: t.dataDir, composeFile: t.composeFile })), composeBaseDir: resolveComposeBaseDir(services.config.getSettings()) }),
   }
 }
 

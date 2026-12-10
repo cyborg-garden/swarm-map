@@ -22,8 +22,8 @@
  * Node only (fs, node:crypto). The proxy runs on the Node runtime.
  */
 import fs from 'fs'
-import os from 'os'
 import path from 'path'
+import { resolveDataDir } from '@/lib/services/data-dir'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 
 export type AccountRole = 'owner' | 'admin'
@@ -63,11 +63,7 @@ export class AccountError extends Error {
 
 /** Read at call time, so a test or a restart with a new DATA_DIR is honoured. */
 function accountsPath(): string {
-  const configured = process.env.DATA_DIR
-  const dir = configured
-    ? configured.replace('~', os.homedir())
-    : path.join(os.homedir(), '.hermes-swarm-map')
-  return path.join(dir, FILE_NAME)
+  return path.join(resolveDataDir(), FILE_NAME)
 }
 
 function isAccount(value: unknown): value is Account {

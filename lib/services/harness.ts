@@ -33,6 +33,7 @@ import type { ToolsService } from './tools'
 import { resolveUseStateVolume } from './state-volume'
 import { generateStandaloneCompose, setComposeImage, readComposeImage, readComposeBuildContext, stateVolumeName, MIGRATED_DB_FILES } from './harness-compose'
 import { isStateDbMigrated } from './db-path'
+import { resolveComposeRoot } from './data-dir'
 import { RegistryService, parseImageRef } from './registry'
 import {
   UnsupportedRuntimeError, isDoorRuntime, markRuntimeDrivable, unmanagedRowNote,
@@ -1111,9 +1112,7 @@ export class HarnessService {
         : getComposeFilesForDir(hermesDir)
 
     // Also scan standalone compose files created by Swarm Map
-    const swarmMapDataDir = settings?.dataDir
-      ? expandPath(settings.dataDir)
-      : path.join(os.homedir(), '.hermes-swarm-map')
+    const swarmMapDataDir = resolveComposeRoot(settings)
     const standaloneDir = path.join(swarmMapDataDir, 'compose')
     try {
       const dirs = fs.readdirSync(standaloneDir, { withFileTypes: true })
@@ -1435,7 +1434,7 @@ export class HarnessService {
   // bind failure, daemon hiccup) would otherwise have no composeFile and every
   // restart/start/stop would throw "no compose file configured" — leaving the
   // agent unmanageable through Swarm Map. Fall back to the conventional
-  // standalone layout (~/.hermes-swarm-map/compose/<name>/docker-compose.yml,
+  // standalone layout (<compose root>/compose/<name>/docker-compose.yml,
   // service hermes-<name>) so a known agent stays recoverable.
   private resolveComposeTarget(
     harness: Harness
@@ -1443,9 +1442,7 @@ export class HarnessService {
     let composeFile = harness.composeFile
     if (!composeFile && harness.name) {
       const settings = this.config?.getSettings()
-      const swarmMapDataDir = settings?.dataDir
-        ? expandPath(settings.dataDir)
-        : path.join(os.homedir(), '.hermes-swarm-map')
+      const swarmMapDataDir = resolveComposeRoot(settings)
       const candidate = path.join(swarmMapDataDir, 'compose', harness.name, 'docker-compose.yml')
       if (fs.existsSync(candidate)) composeFile = candidate
     }
@@ -1880,9 +1877,7 @@ export class HarnessService {
 
     // Settings for compose dir
     const settings = this.config?.getSettings()
-    const swarmMapDataDir = settings?.dataDir
-      ? expandPath(settings.dataDir)
-      : path.join(os.homedir(), '.hermes-swarm-map')
+    const swarmMapDataDir = resolveComposeRoot(settings)
     const composeBaseDir = path.join(swarmMapDataDir, 'compose')
 
     // Pick next available port — seed reserved ports from persisted overlays so
@@ -2210,9 +2205,7 @@ export class HarnessService {
 
     // Determine standalone compose directory from settings
     const settings = this.config?.getSettings()
-    const swarmMapDataDir = settings?.dataDir
-      ? expandPath(settings.dataDir)
-      : path.join(os.homedir(), '.hermes-swarm-map')
+    const swarmMapDataDir = resolveComposeRoot(settings)
     const composeBaseDir = path.join(swarmMapDataDir, 'compose')
 
     // Pick next available port — seed reserved ports from persisted overlays so
@@ -2401,9 +2394,7 @@ If this is your very first startup ever, introduce yourself briefly in your home
     // 7. Generate standalone compose file
     let composeGenerated = false
     const settings = this.config?.getSettings()
-    const swarmMapDataDir = settings?.dataDir
-      ? expandPath(settings.dataDir)
-      : path.join(os.homedir(), '.hermes-swarm-map')
+    const swarmMapDataDir = resolveComposeRoot(settings)
     const composeBaseDir = path.join(swarmMapDataDir, 'compose')
     const agentComposeDir = path.join(composeBaseDir, slug)
     const composePath = path.join(agentComposeDir, 'docker-compose.yml')
