@@ -13,7 +13,9 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 
-const AGENT_ENTRY = /^\.hermes/
+// Agent folders: `.hermes` and `.hermes-<name>`. Swarm Map's own data folder
+// is not one, and a running Swarm Map may create it.
+const AGENT_ENTRY = /^\.hermes(-(?!swarm-map$).+)?$/
 
 /** The real home's `.hermes*` entries: name → modification time (ms). */
 export function agentEntries(home: string): Map<string, number> {
@@ -36,9 +38,11 @@ export function agentEntries(home: string): Map<string, number> {
 }
 
 /**
- * What changed between two listings. `created` fails the run. `touched` is
- * reported only: a folder's modification time also moves when a running agent
- * adds or removes a file in it, which is not the suite's doing.
+ * What changed between two listings. `created` fails the run. `touched` does
+ * not: a folder's modification time also moves when a running agent adds or
+ * removes a file in it, which is not the suite's doing. A leak into a folder
+ * that already exists is therefore not seen here; the scratch home is what
+ * prevents it.
  */
 export function compareAgentEntries(before: Map<string, number>, after: Map<string, number>) {
   const created = [...after.keys()].filter((name) => !before.has(name)).sort()
@@ -54,18 +58,14 @@ export default function setup() {
   const before = agentEntries(realHome)
 
   return function teardown() {
-    const { created, touched } = compareAgentEntries(before, agentEntries(realHome))
-    if (touched.length > 0) {
-      console.warn(
-        `[home guard] modified during the test run (a running agent also does this): ${touched.map((n) => `~/${n}`).join(', ')}`,
-      )
-    }
+    const { created } = compareAgentEntries(before, agentEntries(realHome))
     if (created.length > 0) {
       // vitest prints an error thrown here and still exits 0, so the exit
       // code is set by hand: a green run must mean a clean home.
       process.exitCode = 1
       throw new Error(
-        `The test run created ${created.map((n) => `~/${n}`).join(', ')} in the real home directory. ` +
+        `${created.map((n) => `~/${n}`).join(', ')} appeared in the real home directory during the test run. ` +
+          'If no other program made it (a running Swarm Map adding an agent, say), a test did. ' +
           'Tests get a scratch home from vitest.setup.ts: find the test that left it ' +
           '(it unset HOME, or resolved the home directory some other way) and keep it in scratch.',
       )
