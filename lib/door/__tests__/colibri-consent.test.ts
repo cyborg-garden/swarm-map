@@ -5,11 +5,12 @@
 // The only servers here are ones this file starts on 127.0.0.1, on ports the
 // system picks, and stops.
 import { createHash, createPublicKey, verify } from 'node:crypto'
+import http from 'node:http'
 import net from 'node:net'
-import { afterEach, describe, expect, it } from 'vitest'
-import { consentClientId, consentScope, membersSpaceOf, obtainConsent, type ConsentOptions } from '../connectors/colibri-consent.ts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { consentClientId, consentScope, grantScopeProblem, membersSpaceOf, obtainConsent, type ConsentOptions } from '../connectors/colibri-consent.ts'
 import { oauthEndpoints, httpSend } from '../connectors/colibri-http.ts'
-import { scopeProblem } from '../connectors/colibri.ts'
+import { MEMBER, MESSAGE, REACTION, scopeProblem } from '../connectors/colibri.ts'
 import { answerJson, browse, FAKE_AGENT, FAKE_ORG, FAKE_ROOM, startConsentServer, type ConsentServer } from '../testing/fake-consent-server.ts'
 
 const worlds: ConsentServer[] = []
@@ -173,6 +174,70 @@ describe('Colibri consent: the answer comes back to a listener on this machine',
     expect(await portOpen(port)).toBe(false)
   })
 
+  it('turns away an answer with another request\'s state, or none, and keeps waiting: the real answer after it is still taken', async () => {
+    const w = await world()
+    const pages: { status: number; text: string }[] = []
+    const got = await obtainConsent({
+      did: FAKE_AGENT, space: FAKE_ROOM, plcUrl: w.base, allowLoopbackHttp: true,
+      show: (url) => {
+        void (async () => {
+          // Something else on this machine gets to the listener first, three times.
+          pages.push(await browse(w.approve(url, { state: 'someone-elses-state' })))
+          pages.push(await browse(w.approve(url, { state: null })))
+          pages.push(await browse(w.approve(url, { state: '' })))
+          pages.push(await browse(w.approve(url)))
+        })()
+      },
+    })
+    expect(pages.map((p) => [p.status, p.text === ''])).toEqual([[400, true], [400, true], [400, true], [200, false]])
+    expect(got.grant).toBe(w.issued[0])
+    expect(w.count('/oauth/token')).toBe(1)
+  })
+
+  it('an answer with another state alone never ends the wait early: it runs out its time, and nothing is traded', async () => {
+    const w = await world()
+    const pages: { status: number; text: string }[] = []
+    const err = await thrown(obtainConsent({
+      did: FAKE_AGENT, space: FAKE_ROOM, plcUrl: w.base, allowLoopbackHttp: true, waitMs: 150,
+      show: (url) => { void browse(w.approve(url, { state: 'someone-elses-state' })).then((p) => pages.push(p)) },
+    }))
+    expect(err.message).toBe('colibri consent: no answer came back in time. Nothing was issued')
+    expect(pages).toEqual([{ status: 400, text: '' }])
+    expect([w.count('/oauth/token'), w.issued]).toEqual([0, []])
+  })
+
+  it('takes the answer by GET only: any other method gets nothing and does not use the listener up', async () => {
+    const w = await world()
+    const statuses: number[] = []
+    const send = (method: string, url: string): Promise<number> => new Promise((resolve, reject) => {
+      const req = http.request(url, { method }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode ?? 0)) })
+      req.on('error', reject)
+      req.end()
+    })
+    const got = await obtainConsent({
+      did: FAKE_AGENT, space: FAKE_ROOM, plcUrl: w.base, allowLoopbackHttp: true,
+      show: (url) => {
+        const back = w.approve(url)
+        void (async () => {
+          for (const method of ['POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS']) statuses.push(await send(method, back))
+          statuses.push(await send('GET', back))
+        })()
+      },
+    })
+    expect(statuses).toEqual([404, 404, 404, 404, 404, 200])
+    expect(got.grant).toBe(w.issued[0])
+  })
+
+  it('listens on 127.0.0.1 and on no other address of this machine', async () => {
+    const w = await world()
+    const listen = vi.spyOn(net.Server.prototype, 'listen')
+    try {
+      await consent(w)
+      // One listener was opened for the answer, on a port the system picks, on this machine's own address.
+      expect(listen.mock.calls.map((args) => args.slice(0, 2))).toEqual([[0, '127.0.0.1']])
+    } finally { listen.mockRestore() }
+  })
+
   it('sends the pushed request once more with the nonce a server asks for', async () => {
     const w = await world()
     let n = 0
@@ -198,7 +263,7 @@ describe('Colibri consent: the answer comes back to a listener on this machine',
   it('closes its listener when the request is not taken, and when the answer is refused', async () => {
     const w = await world()
     let port = 0
-    const show = (url: string, how: { redirectUri: string }): void => { port = Number(new URL(how.redirectUri).port); void browse(w.approve(url, { state: 'another' })) }
+    const show = (url: string, how: { redirectUri: string }): void => { port = Number(new URL(how.redirectUri).port); void browse(w.approve(url, { iss: 'https://other.example.com' })) }
     await thrown(obtainConsent({ did: FAKE_AGENT, space: FAKE_ROOM, plcUrl: w.base, allowLoopbackHttp: true, show }))
     expect(await portOpen(port)).toBe(false)
     // A request the server turns away: the listener was opened for it, on the port in the redirect, and is closed.
@@ -240,17 +305,22 @@ describe('Colibri consent: the answer is pasted in', () => {
 })
 
 describe('Colibri consent: what is checked before a grant is handed on', () => {
-  it('uses no code from an answer to another request, or from another server', async () => {
-    const cases: [Record<string, string | null>, string][] = [
-      [{ state: 'someone-elses-state' }, 'colibri consent: the answer is not to this request (its state does not match). Its code was not used'],
-      [{ state: null }, 'colibri consent: the answer is not to this request (its state does not match). Its code was not used'],
-      [{ iss: 'https://other.example.com' }, 'colibri consent: the answer does not come from the sign-in server of this account (its issuer does not match). Its code was not used'],
-      [{ iss: null }, 'colibri consent: the answer does not come from the sign-in server of this account (its issuer does not match). Its code was not used'],
-    ]
-    for (const [over, message] of cases) {
+  it('uses no code from an answer that names another server, or none', async () => {
+    const message = 'colibri consent: the answer does not come from the sign-in server of this account (its issuer does not match). Its code was not used'
+    for (const over of [{ iss: 'https://other.example.com' }, { iss: null }]) {
       const w = await world()
       expect((await thrown(consent(w, { over }))).message).toBe(message)
       // Nothing was traded, so nothing was issued and there is nothing to end.
+      expect([w.count('/oauth/token'), w.issued, w.revoked]).toEqual([0, [], []])
+    }
+  })
+
+  it('uses no code from a pasted answer to another request', async () => {
+    for (const over of [{ state: 'someone-elses-state' }, { state: null }]) {
+      const w = await world()
+      let back = ''
+      const err = await thrown(obtainConsent({ did: FAKE_AGENT, space: FAKE_ROOM, plcUrl: w.base, allowLoopbackHttp: true, show: (url) => { back = w.approve(url, over) }, paste: async () => back }))
+      expect(err.message).toBe('colibri consent: the answer is not to this request (its state does not match). Its code was not used')
       expect([w.count('/oauth/token'), w.issued, w.revoked]).toEqual([0, [], []])
     }
   })
@@ -263,14 +333,85 @@ describe('Colibri consent: what is checked before a grant is handed on', () => {
     expect([w.issued, w.revoked]).toEqual([[], []])
   })
 
-  it('ends a grant issued to another account, wider than the room, or not bound to the key, and hands nothing on', async () => {
-    const wide = `${consentScope(FAKE_ROOM)} space:social.colibri.beta.channel.text?authority=${FAKE_ORG}&skey=greenhouse`
+  const ROOM_PART = `space:social.colibri.beta.channel.text?authority=${FAKE_ORG}&skey=garden`
+  const ROLES_PART = `space:social.colibri.beta.community.members?authority=${FAKE_ORG}&skey=self`
+  const both = `&collection=${MESSAGE}&collection=${REACTION}`
+  // Each scope a server could answer with that is more than was asked, and why it is refused.
+  const WIDER: [string, string][] = [
+    [`atproto ${ROOM_PART}${both} ${ROLES_PART}&action=read ${ROOM_PART.replace('garden', 'greenhouse')}${both}`, 'the session reaches a room other than its own'],
+    [`${consentScope(FAKE_ROOM)} transition:generic`, 'the session reaches beyond its room'],
+    [`atproto ${ROOM_PART}&manage=create${both} ${ROLES_PART}&action=read`, 'the session carries a right to manage a room'],
+    // No collection named in the room: a server may read that as every collection.
+    [`atproto ${ROOM_PART} ${ROLES_PART}&action=read`, 'the session does not name what it may write in its room'],
+    [`atproto ${ROOM_PART}&action=read&action=create&action=update&action=delete ${ROLES_PART}&action=read`, 'the session does not name what it may write in its room'],
+    [`atproto ${ROOM_PART}&collection=* ${ROLES_PART}&action=read`, 'the session may write more than messages and reactions in its room'],
+    [`atproto ${ROOM_PART}${both}&collection=${MEMBER} ${ROLES_PART}&action=read`, 'the session may write more than messages and reactions in its room'],
+    [`atproto ${ROOM_PART}${both}&everything=1 ${ROLES_PART}&action=read`, 'the session carries a part of a scope that is not known here'],
+    [`atproto ${ROOM_PART}${both} ${ROLES_PART}&action=read&depth=all`, 'the session carries a part of a scope that is not known here'],
+    [`atproto ${ROOM_PART}${both}&action=purge ${ROLES_PART}&action=read`, 'the session carries an action that is not known here'],
+    [`atproto ${ROOM_PART}${both} ${ROLES_PART}&action=read&action=create`, 'the session reaches a room other than its own'],
+    [`atproto ${ROOM_PART}${both} ${ROLES_PART}`, 'the session reaches a room other than its own'],
+    [`atproto ${ROOM_PART}${both} ${ROLES_PART}&action=read&collection=*`, 'the grant reaches more of the members space than its member records'],
+    [`atproto ${ROOM_PART}${both} ${ROLES_PART}&action=read&collection=${MESSAGE}`, 'the grant reaches more of the members space than its member records'],
+    [`atproto ${ROOM_PART}${both} ${ROOM_PART}${both} ${ROLES_PART}&action=read`, 'the grant names a part of its scope twice'],
+    [`atproto ${ROOM_PART}${both} ${ROLES_PART}&action=read ${ROLES_PART}&action=read`, 'the grant names a part of its scope twice'],
+  ]
+  // Each scope with less than was asked, and what the agent could then not do.
+  const LESS: [string, string][] = [
+    [`atproto ${ROOM_PART}${both}`, 'the grant gives no read access to the community\'s members space, so the agent could not know who holds which role'],
+    [`atproto ${ROOM_PART}&collection=${MESSAGE} ${ROLES_PART}&action=read`, 'the grant does not let the agent react in its room'],
+    [`atproto ${ROOM_PART}&collection=${REACTION} ${ROLES_PART}&action=read`, 'the grant does not let the agent post messages in its room'],
+    [`atproto ${ROOM_PART}${both}&action=read ${ROLES_PART}&action=read`, 'the grant leaves out what the agent needs to do in its room (create, update, delete)'],
+    [`atproto ${ROOM_PART}${both}&action=read&action=create&action=update ${ROLES_PART}&action=read`, 'the grant leaves out what the agent needs to do in its room (delete)'],
+    [`atproto ${ROOM_PART}${both}&action=read_self&action=create&action=update&action=delete ${ROLES_PART}&action=read`, 'the grant leaves out what the agent needs to do in its room (read)'],
+    [`atproto ${ROLES_PART}&action=read`, 'the session is not pinned to its room'],
+    ['atproto', 'the session is not pinned to its room'],
+    ['', 'the session carries no scope'],
+  ]
+
+  it('takes the scope that was asked, as it was sent and as a server may write it out, and no other', () => {
+    for (const same of [
+      consentScope(FAKE_ROOM),
+      // The members space written out with the collections of its type, as the reference server answers.
+      `atproto ${ROOM_PART}${both} ${ROLES_PART}&collection=${MEMBER}&action=read`,
+      // The room's actions written out in full, and its parts in another order.
+      `atproto ${ROLES_PART}&action=read ${ROOM_PART}&collection=${REACTION}&collection=${MESSAGE}&action=read&action=create&action=update&action=delete`,
+    ]) expect([same, grantScopeProblem(same, FAKE_ROOM)]).toEqual([same, undefined])
+    for (const [scope, why] of [...WIDER, ...LESS]) expect([scope, grantScopeProblem(scope, FAKE_ROOM)]).toEqual([scope, why])
+  })
+
+  it('ends a grant that came back wider than the room, and hands nothing on', async () => {
+    for (const [scope, why] of WIDER) {
+      const w = await world()
+      w.tokenAnswer = { scope }
+      const err = await thrown(consent(w))
+      expect([scope, err.message]).toEqual([scope, `colibri consent: ${why}. What was issued has been ended at the server`])
+      expect([w.issued.length, w.revoked]).toEqual([1, w.issued])
+    }
+  })
+
+  it('ends a grant that came back with less than the agent needs, and says what is missing', async () => {
+    for (const [scope, why] of LESS) {
+      const w = await world()
+      w.tokenAnswer = { scope }
+      const err = await thrown(consent(w))
+      expect([scope, err.message]).toEqual([scope, `colibri consent: ${why}. What was issued has been ended at the server`])
+      expect([w.issued.length, w.revoked]).toEqual([1, w.issued])
+    }
+  })
+
+  it('takes a grant whose members space the server wrote out with its member records', async () => {
+    const w = await world()
+    const written = `atproto ${ROOM_PART}${both} ${ROLES_PART}&collection=${MEMBER}&action=read`
+    w.tokenAnswer = { scope: written }
+    expect(await consent(w)).toMatchObject({ grant: w.issued[0], scope: written })
+    expect(w.revoked).toEqual([])
+  })
+
+  it('ends a grant issued to another account or not bound to the key, and hands nothing on', async () => {
     const cases: [Record<string, unknown>, string][] = [
       [{ sub: 'did:plc:alcealcealcealcealcealce' }, 'consent was given by another account than the agent\'s'],
       [{ sub: undefined }, 'consent was given by another account than the agent\'s'],
-      [{ scope: wide }, 'the session reaches a room other than its own'],
-      [{ scope: `${consentScope(FAKE_ROOM)} transition:generic` }, 'the session reaches beyond its room'],
-      [{ scope: consentScope(FAKE_ROOM).replace('&collection=', '&manage=1&collection=') }, 'the session carries a right to manage a room'],
       [{ scope: undefined }, 'the session carries no scope'],
       [{ token_type: 'Bearer' }, 'the grant is not bound to the key'],
     ]

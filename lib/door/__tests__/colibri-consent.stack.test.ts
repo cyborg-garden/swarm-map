@@ -10,7 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { ConnectorEvent, ConnectorInbound } from '../connector.ts'
-import { consentClientId, consentScope, endGrant, membersSpaceOf, obtainConsent } from '../connectors/colibri-consent.ts'
+import { consentClientId, consentScope, endGrant, grantScopeProblem, membersSpaceOf, obtainConsent } from '../connectors/colibri-consent.ts'
 import { createColibriHttpTransport } from '../connectors/colibri-http.ts'
 import { createColibriConnector, MEMBERS_SPACE_TYPE, MESSAGE, scopeProblem, type ColibriTransport } from '../connectors/colibri.ts'
 import { CHANNEL_TYPE, createSpace, headlessApprove, loadStackNet, mintAccount, publishLexicons, putMembers, writeRecord, type StackAccount, type StackNet } from '../testing/colibri-stack.ts'
@@ -52,6 +52,7 @@ describe.skipIf(!netPath)('Colibri consent on a real local stack', () => {
     const q = new URLSearchParams(membersPart.slice(membersPart.indexOf('?') + 1))
     expect([membersPart.slice(0, membersPart.indexOf('?')), q.getAll('authority'), q.getAll('skey'), q.getAll('action'), q.has('manage')]).toEqual([`space:${MEMBERS_SPACE_TYPE}`, [org.did], ['self'], ['read'], false])
     expect(scopeProblem(scope, room, [membersSpaceOf(room)])).toBeUndefined()
+    expect(grantScopeProblem(scope, room)).toBeUndefined()
   }
 
   beforeAll(async () => {

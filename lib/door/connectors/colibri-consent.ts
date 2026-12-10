@@ -12,11 +12,12 @@
 //     a key proof, and hands the caller the address of the consent page. It
 //     opens no browser.
 //   - It takes the answer on a listener bound to 127.0.0.1, on a port the
-//     system picks, or from text the caller reads from the operator.
+//     system picks, or from text the caller reads from the operator. The
+//     listener takes only an answer that carries this request's state.
 //   - It trades the code for the grant, and hands the grant on only when the
 //     answer is to this request, from the server that was found, for this
-//     account, and no wider than the room. Otherwise it ends what was issued
-//     at the server and says why.
+//     account, and for the room: no wider than was asked, and no less.
+//     Otherwise it ends what was issued at the server and says why.
 //
 // Every request goes through the transport's guarded sender (httpSend), to
 // servers found by the transport's own rules. Nothing is written here: the
@@ -25,7 +26,7 @@ import { createHash, randomBytes, type JsonWebKey } from 'node:crypto'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { createColibriHttpTransport, dpopProof, httpSend, newP256, oauthEndpoints, readAccount, refuseProxy, type HttpAnswer, type P256, type Resolver } from './colibri-http.ts'
-import { MEMBERS_SPACE_TYPE, MESSAGE, REACTION, parseSpace, scopeProblem } from './colibri.ts'
+import { MEMBER, MEMBERS_SPACE_TYPE, MESSAGE, REACTION, parseSpace, scopeProblem } from './colibri.ts'
 
 /** Where the sign-in server sends the browser back to. The port is the listener's, and is not part of the client's name. */
 export const REDIRECT_PATH = '/callback'
@@ -52,9 +53,44 @@ export function consentScope(space: string): string {
   if (!ref) throw new Error('colibri consent: the room is not a channel space')
   if (![ref.authority, ref.type, ref.skey].every((part) => SCOPE_SAFE.test(part))) throw new Error('colibri consent: the room is named with a character a scope cannot carry')
   const scope = `atproto space:${ref.type}?authority=${ref.authority}&skey=${ref.skey}&collection=${MESSAGE}&collection=${REACTION} space:${MEMBERS_SPACE_TYPE}?authority=${ref.authority}&skey=self&action=read`
-  const problem = scopeProblem(scope, space, [membersSpaceOf(space)])
+  const problem = grantScopeProblem(scope, space)
   if (problem) throw new Error(`colibri consent: the scope for this room would not be used (${problem})`)
   return scope
+}
+
+// What a scope gives in a room where it names no action, and so what the room part must still give where it names them.
+const ROOM_ACTIONS = ['read', 'create', 'update', 'delete']
+
+/**
+ * Why the scope a grant came back with is not the one that was asked for, or undefined when it is.
+ * It must pass the connector's own `scopeProblem()`, and be neither more nor less than was asked:
+ * one part for the room, with messages and reactions and every action; one part for the members
+ * space, read-only, with no collection but member records. A grant with less would be stored and
+ * then leave the agent unable to post, react or know roles, so it is refused here too.
+ */
+export function grantScopeProblem(scope: string, space: string): string | undefined {
+  const members = membersSpaceOf(space)
+  const wide = scopeProblem(scope, space, [members])
+  if (wide) return wide
+  let room: URLSearchParams | undefined
+  let roles: URLSearchParams | undefined
+  for (const token of scope.split(/\s+/).filter((t) => t !== '' && t !== 'atproto')) {
+    const at = token.indexOf('?')
+    const q = new URLSearchParams(token.slice(at + 1))
+    const own = `at:space/${q.get('authority')}/${token.slice(6, at)}/${q.get('skey')}` === space
+    if (own ? room : roles) return 'the grant names a part of its scope twice'
+    if (own) room = q; else roles = q
+  }
+  if (!room) return 'the grant is not for the room'
+  const lacks = [MESSAGE, REACTION].filter((c) => !room.getAll('collection').includes(c))
+  if (lacks.includes(MESSAGE)) return 'the grant does not let the agent post messages in its room'
+  if (lacks.includes(REACTION)) return 'the grant does not let the agent react in its room'
+  const actions = room.getAll('action')
+  const missing = actions.length === 0 ? [] : ROOM_ACTIONS.filter((a) => !actions.includes(a))
+  if (missing.length > 0) return `the grant leaves out what the agent needs to do in its room (${missing.join(', ')})`
+  if (!roles) return 'the grant gives no read access to the community\'s members space, so the agent could not know who holds which role'
+  if (roles.getAll('collection').some((c) => c !== MEMBER)) return 'the grant reaches more of the members space than its member records'
+  return undefined
 }
 
 /** The client the grant is issued to. It follows from the room alone, so whoever signs in with the grant later names the same one. */
@@ -106,19 +142,22 @@ const object = (text: string): Record<string, unknown> | undefined => {
 const errorCode = (v: unknown): string => (typeof v === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(v) ? v : 'error')
 const PAGE = '<!doctype html><meta charset="utf-8"><title>Swarm Map</title><p>You can close this tab and go back to the terminal.</p>'
 
-/** A listener for the one answer: the expected path, once. Anything else gets an empty 404. */
-async function redirectListener(): Promise<{ port: number; answer: Promise<URLSearchParams>; close(): void }> {
+/**
+ * A listener for the one answer to the request that carries `state`: a GET of the expected path
+ * with that state, once. A request to that path with any other state is turned away and does not
+ * use the listener up, so nothing else on this machine can end the wait by getting there first.
+ * Anything else gets an empty 404.
+ */
+async function redirectListener(state: string): Promise<{ port: number; answer: Promise<URLSearchParams>; close(): void }> {
   let take: (q: URLSearchParams) => void = () => {}
   const answer = new Promise<URLSearchParams>((resolve) => { take = resolve })
   let answered = false
   const server = http.createServer((req, res) => {
     let u: URL | undefined
     try { u = new URL(req.url ?? '', REDIRECT_HOST) } catch { /* not an address */ }
-    if (answered || req.method !== 'GET' || u?.pathname !== REDIRECT_PATH) {
-      res.writeHead(404, { 'content-length': '0', connection: 'close' })
-      res.end()
-      return
-    }
+    const empty = (status: number): void => { res.writeHead(status, { 'content-length': '0', connection: 'close' }); res.end() }
+    if (answered || req.method !== 'GET' || u?.pathname !== REDIRECT_PATH) return empty(404)
+    if (u.searchParams.get('state') !== state) return empty(400)
     answered = true
     const q = u.searchParams
     // The page says the same whatever came back, and carries nothing of it.
@@ -191,13 +230,13 @@ export async function obtainConsent(opts: ConsentOptions): Promise<Consent> {
     }
   }
 
-  const listener = opts.paste ? undefined : await redirectListener()
+  const state = b64u(randomBytes(16))
+  const listener = opts.paste ? undefined : await redirectListener(state)
   const waiting = new AbortController()
   let timer: NodeJS.Timeout | undefined
   try {
     const redirectUri = `${REDIRECT_HOST}${listener ? `:${listener.port}` : ''}${REDIRECT_PATH}`
     const verifier = b64u(randomBytes(32))
-    const state = b64u(randomBytes(16))
     const par = await proven(at.pushed, {
       client_id: clientId, redirect_uri: redirectUri, response_type: 'code', response_mode: 'query', scope, state,
       code_challenge: b64u(createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256', login_hint: opts.did,
@@ -229,7 +268,7 @@ export async function obtainConsent(opts: ConsentOptions): Promise<Consent> {
     const why = !grant ? 'the sign-in server issued no grant to keep'
       : String(b.token_type ?? '').toLowerCase() !== 'dpop' ? 'the grant is not bound to the key'
         : b.sub !== opts.did ? 'consent was given by another account than the agent\'s'
-          : scopeProblem(String(b.scope ?? ''), opts.space, [membersSpaceOf(opts.space)])
+          : grantScopeProblem(String(b.scope ?? ''), opts.space)
     if (why !== undefined) {
       const dpopKey = key.privateKey.export({ format: 'jwk' })
       let ended = 'Nothing was issued that could be ended'
