@@ -603,7 +603,8 @@ export class DoorAgentService implements DoorRuntimeAdapter {
   async colibriLookUp(id: string, typed: unknown, opts: { actorId?: string } = {}): Promise<{ account: string; handle: string }> {
     const record = this.colibriRecord(id)
     if (typeof typed !== 'string' || colibriHandle(typed) === undefined) throw new DoorError(422, LOOK_UP_GUIDANCE['not-a-handle'])
-    if (!this.lookUpAllowed(opts.actorId ?? SYSTEM_ACTOR)) throw new DoorError(429, LOOK_UP_GUIDANCE['too-many'])
+    // A call with no account behind it shares one allowance.
+    if (!this.lookUpAllowed(opts.actorId ?? 'unknown')) throw new DoorError(429, LOOK_UP_GUIDANCE['too-many'])
     let found: HandleAnswer
     try { found = await this.lookUpHandle(typed, { plcUrl: record.rules.colibri.plcUrl }) } catch { found = { ok: false, why: 'not-read' } }
     if (!found.ok) throw new DoorError(422, LOOK_UP_GUIDANCE[found.why])
