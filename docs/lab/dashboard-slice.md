@@ -73,6 +73,9 @@ changed. This slice reuses that guard and adds the door paths beside it.
    | `GET /api/harnesses/:id/door/receipts` | The decision log, newest first |
    | `GET /api/harnesses` and `GET`, `DELETE`, `start`, `stop`, `logs`, `usage` under `:id` | Now also answer for a door agent |
 
+   An agent on Colibri, an open-source chat app built on AT Protocol, has more, behind a switch:
+   see [Signing in as the bot](#signing-in-as-the-bot).
+
 6. **The agent page** for a door agent: Overview, Rules, Receipts, Logs. No other tab is drawn.
    The Overview says which harness is in the cell and the one version of it that is pinned, when
    the cell's seal was last checked (or that it never was), whether the running door is on the
@@ -108,9 +111,9 @@ runs the file as it was last written.
 
 The services can hold, check, render and start a door agent in a Colibri channel (see
 [the Colibri connector](colibri.md)) behind a switch. The switch is `SWARM_MAP_COLIBRI` in Swarm
-Map's environment. Only `1` is on, and off is the default. No page and no route asks for a
-Colibri agent: this is the services layer (`lib/services/door-colibri.ts`, `door-record.ts`,
-`door-agents.ts`).
+Map's environment. Only `1` is on, and off is the default. This is the services layer
+(`lib/services/door-colibri.ts`, `door-record.ts`, `door-agents.ts`) and the routes under
+[Signing in as the bot](#signing-in-as-the-bot). No page draws a Colibri agent yet.
 
 **With the switch off:**
 
@@ -122,8 +125,8 @@ Colibri agent: this is the services layer (`lib/services/door-colibri.ts`, `door
   as its note; its status is read, and it can be stopped and removed. What it left is read as
   any door agent's is: usage, logs, receipts, and its notes, on the page and as a download.
 - Everything else about it is refused with status 409: a start, a save of rules, `view` and
-  `colibriView` (so no sign-in command is given), and a save or a wipe of notes or of the
-  scratch folder.
+  `colibriView` (so no sign-in command is given), a sign-in or a sign-out of the bot, and a save
+  or a wipe of notes or of the scratch folder.
 
 **With the switch on:**
 
@@ -134,7 +137,9 @@ Colibri agent: this is the services layer (`lib/services/door-colibri.ts`, `door
 - **The sign-in files.** An agent on Colibri has no bot token. Its grant and the key the grant
   is bound to are in `<data dir>/door-agents/<id>/secrets/`, a folder Swarm Map makes for this
   user only (mode 700). The place is never taken from a request and is not in the record. The
-  launcher's `consent` writes the two files there (mode 600); `colibriView` gives the command.
+  launcher's `consent` writes the two files there (mode 600). Swarm Map runs it as a child
+  (see [Signing in as the bot](#signing-in-as-the-bot)); `colibriView` also gives the command,
+  for a terminal.
   Where the launcher would refuse the folder, as when the data folder is inside the repo, its
   own line is passed on as it is and the agent is not made.
 - **Rendering and starting.** `start.sh` exports `SMLAB_COLIBRI_GRANT_FILE` and
@@ -152,12 +157,113 @@ Colibri agent: this is the services layer (`lib/services/door-colibri.ts`, `door
   short sentence for each word, saying what to do next, and the view carries the word with its
   sentence. No sentence of the launcher's is matched.
 - **Removing.** While a grant is stored the agent is not removed, since deleting the file would
-  leave the grant good at the account's server with nothing left to end it. The refusal gives
-  the `revoke` command.
+  leave the grant good at the account's server with nothing left to end it. The refusal says to
+  sign the bot out first, and names no file. Nor is it removed while a sign-in is under way.
 
 `lib/services/__tests__/door-colibri.test.ts` covers each of these with a stub launcher and
 made-up secrets, and runs the rendered start script through the real command as far as its
 first refusal.
+
+### Signing in as the bot
+
+An agent on Colibri signs in with a grant that a person gives once, in a browser, signed in as
+the bot's own account (see [The sign-in grant](colibri.md#the-sign-in-grant)). A signed-in
+operator does that, and ends it, through these routes. All of them need the session cookie, and
+all answer 409 while the switch is off.
+
+| Route | Does |
+|---|---|
+| `POST /api/harnesses/door` with `surface: "colibri"` | Make a draft agent on Colibri. With the switch off: 400, in one sentence |
+| `GET /api/harnesses/:id/door/colibri` | The record, status and usage as for any door agent, whether a sign-in is stored, how a sign-in stands, and what the door last wrote about the room |
+| `POST /api/harnesses/:id/door/consent` | Start a sign-in. Answers 202 with the address of the consent page |
+| `GET /api/harnesses/:id/door/consent` | How the sign-in stands |
+| `DELETE /api/harnesses/:id/door/consent` | Cancel a sign-in that is under way |
+| `POST /api/harnesses/:id/door/revoke` | Sign the bot out. With `{ "local": true }`: remove the two files from this machine instead |
+| `start`, `stop` and `DELETE` under `:id` | As for any door agent |
+
+**The dashboard never holds the grant.** Swarm Map runs the launcher's `consent --json-lines` and
+`revoke --json-lines` as a child, as it runs a start (`lib/services/door-launcher.ts`). The child
+makes the key, opens the listener on 127.0.0.1, takes the browser's answer, trades the code,
+checks the grant, and writes the two files. Swarm Map reads one thing from it: the events it
+prints, each a word, and for the first the address of the consent page. From a line of the
+child's output only the word and that address are taken (`grantEventOf`); what the child writes
+to standard error is not read. So the grant, its key, the authorization code, the request's
+state and the callback never pass through the dashboard's process, and none is in a response,
+an audit line or a log of Swarm Map's.
+
+**The address.** It is the consent page of the bot account's own server, with two things in its
+query: `client_id`, the name of the loopback client, which spells out the room and what is asked
+for in it, and `request_uri`, the server's reference to the request the child pushed. It holds
+no code, no state and no key. Swarm Map hands it on only when it is an `https:` address with no
+user name or password in it, and only while the sign-in waits. Any other address stops the
+sign-in (`bad-address`).
+
+**How a sign-in stands** (`consentState`): `none`, `waiting` (with the address), `stored`,
+`failed`, `cancelled` or `timed-out`. A failed one carries the launcher's word and one sentence
+that says what to do next (`CONSENT_GUIDANCE` has a sentence for every word in
+[`CONSENT_FAILURES`](colibri.md#a-word-for-each-failed-sign-in), and does not compile without
+one). The state is kept in memory, by agent: a restart of Swarm Map forgets it, and whether a
+sign-in is stored is read from the two files.
+
+- **One at a time.** One sign-in per agent. A second is refused while one is under way, and so
+  are a start, a sign-out and a removal. A sign-in is refused while the door runs, and while a
+  sign-in is already stored: sign the bot out first.
+- **Cancel** tells the child to stop and waits until it has ended. The child closes its
+  listener and lets go of the lock beside the grant before it ends. One that does not stop
+  within 45 seconds is killed, and the lock it leaves is cleared by the launcher's own rule for
+  a lock whose process is gone.
+- **Time.** The child gives up by itself after the launcher's five minutes. Swarm Map kills one
+  that is still there a minute later.
+- **No orphan.** The child is not detached. Its input is a pipe that Swarm Map holds open and
+  never writes to: when Swarm Map goes away the pipe closes, and the child stops as on a signal.
+
+**Signing out** (`revoke`) runs the launcher's `revoke`: the grant is ended at the account's
+server, then its file is removed. It is refused while the door runs. A sign-out that fails
+answers 409 with the launcher's word and a sentence (`REVOKE_GUIDANCE`). Where the stored grant
+or its key is damaged it cannot be ended from here: the answer says so with
+`localClearing: true`, and the operator removes this app's access in the bot account's own
+settings. `POST .../door/revoke` with `{ "local": true }` then removes the two files
+(`revokeLocal`, the launcher's `revoke --local`). That is a call of its own, made only when the
+body says exactly that, and its answer says the grant was not ended at the server.
+
+**Only from a Swarm Map page.** The session cookie is `SameSite=Lax`, which stops other sites and
+not other ports of this host. So the routes that change something (`POST` and `DELETE` on
+`consent`, `POST` on `revoke`) also need the header `X-SM-Door: sign-in`, which a page on
+another origin cannot send without a preflight this server does not answer, and an `Origin`
+that names this server's own host and port when a browser sends one
+(`lib/auth/own-page.ts`). Anything else answers 403 and runs nothing.
+
+**What an answer holds.** Words, counts, the sentences above, and the address while the sign-in
+waits. No path to the grant file or the key file, and no command that names them:
+`GET .../door/colibri` leaves out what `colibriView` holds for a terminal. An audit line of a
+sign-in (`door:sign-in`) or a sign-out (`door:sign-out`) holds who, the agent, and the outcome
+word, with the launcher's word where it failed.
+
+**One machine.** The browser that opens the consent page and Swarm Map run on the same machine:
+the account's server sends the browser back to `http://127.0.0.1:<port>/callback`, where the
+child listens. From a browser on another machine that address does not load, and the sign-in
+runs out its time. For that case the launcher's `consent --paste` is run in a terminal; the
+routes have no pasted answer.
+
+**What is not verified.**
+
+- No page calls these routes yet, and no test drives them from a browser.
+- No test runs a sign-in through the routes or the service against a real AT Protocol server or
+  a real account. The service is tested with a stub child, and with the launcher's own code as
+  a real child against a fake sign-in server on 127.0.0.1
+  (`lib/door/testing/fake-consent-server.ts`).
+- The launcher's command line takes no sign-in server on this machine, so that real child is
+  started by `lib/door/testing/grant-child.ts`, which is the same code with that one allowance
+  made. The command line itself (`cli.ts consent --json-lines`) is run only as far as its
+  refusals that need no server.
+- That a child stops when Swarm Map itself dies is tested by closing the child's input, not by
+  killing a running dashboard.
+- The `Origin` rule is tested on requests built by hand, not against a browser, and not behind
+  a reverse proxy that rewrites `Host`: there a browser's request is refused.
+
+`lib/services/__tests__/door-consent.test.ts` covers the service, `app/api/harnesses/door-colibri-routes.test.ts`
+the routes, and `app/api/harnesses/door-discord-unchanged.test.ts` holds a Discord agent's
+answers, with the switch off and on, to a stored snapshot.
 
 ## The harness
 
