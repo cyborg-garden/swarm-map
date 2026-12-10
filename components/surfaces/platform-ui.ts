@@ -14,34 +14,14 @@
 // the bot ANSWERS, not who administers it. NEVER label these fields "Admins" —
 // that conflation caused the silent-bot incident (see registry.ts header).
 
-import { Hash, MessageSquare, Radio, Send } from 'lucide-react'
+import { Hash, MessageSquare } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { SURFACES, SURFACE_SLUGS, type SurfaceSlug } from '@/lib/surfaces/registry'
 import { CONNECT_CONFIG_KEYS } from '@/lib/surfaces/derive'
 
-// ── Labels ────────────────────────────────────────────────────────────────────
-
-/** { platform: display label } — derived from the registry's spec.label. */
-export const SURFACE_LABELS: Record<SurfaceSlug, string> = Object.fromEntries(
-  SURFACE_SLUGS.map((p) => [p, SURFACES[p].label]),
-) as Record<SurfaceSlug, string>
-
 // ── Icons ─────────────────────────────────────────────────────────────────────
 //
-// Icons are UI vocabulary, not registry facts. Two sites historically use two
-// different vocabularies and both are preserved exactly (unifying them would be
-// a visual change, out of scope for this refactor):
-//  - the Surfaces catalog page differentiates platforms (Radio/Send/…)
-//  - the harness surface list uses a coarser chat-vs-channel split
-
-/** Catalog icons (Surfaces page). Paired with SURFACE_LABELS in SURFACE_META. */
-export const SURFACE_CATALOG_ICONS: Record<SurfaceSlug, LucideIcon> = {
-  signal: Radio,
-  telegram: Send,
-  mattermost: MessageSquare,
-  discord: Hash,
-  slack: MessageSquare,
-}
+// Icons are UI vocabulary, not registry facts.
 
 /** Row icons for the harness surfaces tab (rendered at h-4 w-4). */
 export const SURFACE_LIST_ICONS: Record<SurfaceSlug, LucideIcon> = {
@@ -51,12 +31,6 @@ export const SURFACE_LIST_ICONS: Record<SurfaceSlug, LucideIcon> = {
   discord: MessageSquare,
   slack: Hash,
 }
-
-/** { platform: { icon, label } } — the Surfaces page card metadata. */
-export const SURFACE_META: Record<SurfaceSlug, { icon: LucideIcon; label: string }> =
-  Object.fromEntries(
-    SURFACE_SLUGS.map((p) => [p, { icon: SURFACE_CATALOG_ICONS[p], label: SURFACE_LABELS[p] }]),
-  ) as Record<SurfaceSlug, { icon: LucideIcon; label: string }>
 
 // ── Admission field labels (settings UI) ──────────────────────────────────────
 

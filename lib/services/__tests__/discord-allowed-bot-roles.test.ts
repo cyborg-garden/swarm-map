@@ -7,7 +7,6 @@ import {
   DISCORD_ALLOWED_BOT_ROLES_VAR,
   GUILD_IDS_VAR,
   guildIds,
-  discordAllowedBotRolesPosture,
   isAllowedBotRoleList,
   setAllowedBotRolesEnv,
   syncDiscordAllowedBotRoles,
@@ -79,7 +78,7 @@ describe('validateSettingsPatch — discordAllowedBotRoles', () => {
   })
 })
 
-describe('fleet sync + posture', () => {
+describe('fleet sync', () => {
   let home: string
   const dir = (n: string) => path.join(home, `.hermes-${n}`)
   const envOf = (n: string) => fs.readFileSync(path.join(dir(n), '.env'), 'utf-8')
@@ -116,13 +115,6 @@ describe('fleet sync + posture', () => {
     expect(envOf('heron')).toBe(BASE)
   })
 
-  it('posture reports drift and allow_bots without writing', () => {
-    const p = discordAllowedBotRolesPosture(targets(), [ROLE])
-    expect(p.drift).toEqual(['heron', 'wren'])
-    expect(p.agents[0]).toEqual({ name: 'heron', status: 'drift', roles: [], allowBots: 'mentions' })
-    expect(envOf('heron')).toBe(BASE)
-    expect(discordAllowedBotRolesPosture(targets(), null).agents.every((a) => a.status === 'unmanaged')).toBe(true)
-  })
 })
 
 describe('applyAllowedBotRolesSetting', () => {

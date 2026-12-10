@@ -1,6 +1,6 @@
 // @vitest-environment node
 // Fleet wiring for the Discord thread gate: target enumeration, the opt-out
-// setting, the once-per-start heal, and the report-only posture route.
+// setting, and the once-per-start heal.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'fs'
 import os from 'os'
@@ -19,7 +19,6 @@ import {
   fleetThreadGateTargets,
   healFleetDiscordThreadGatesAtStartup,
 } from '../discord-thread-gate-fleet'
-import { GET } from '@/app/api/fleet/discord-thread-posture/route'
 
 let home: string
 const agentDir = (name: string) => path.join(home, `.hermes-${name}`)
@@ -79,36 +78,5 @@ describe('healFleetDiscordThreadGatesAtStartup', () => {
     getSettingsMock.mockReturnValue({})
     mkAgent('kestrel', 'DISCORD_BOT_TOKEN=t\n')
     expect(healFleetDiscordThreadGatesAtStartup()?.healed).toEqual(['kestrel'])
-  })
-})
-
-describe('GET /api/fleet/discord-thread-posture', () => {
-  it('reports open agents and writes nothing', async () => {
-    mkAgent('harbor', 'DISCORD_BOT_TOKEN=t\n', 'discord:\n  thread_require_mention: false\n')
-    mkAgent('kestrel', 'DISCORD_BOT_TOKEN=t\n')
-    mkAgent('public-bot', 'DISCORD_BOT_TOKEN=t\nDISCORD_THREAD_REQUIRE_MENTION=true\n')
-    const before = ['harbor', 'kestrel', 'public-bot'].map(env)
-
-    const res = await GET(new Request('http://localhost/api/fleet/discord-thread-posture'))
-    const body = await res.json()
-
-    expect(res.status).toBe(200)
-    expect(body.ok).toBe(false)
-    expect(body.open).toEqual(['harbor'])
-    expect(body.adapterDefault).toBe(false)
-    const byName = Object.fromEntries(body.agents.map((a: { name: string }) => [a.name, a]))
-    expect(byName.kestrel.status).toBe('opted-out')
-    expect(byName['public-bot'].status).toBe('ok')
-    expect(['harbor', 'kestrel', 'public-bot'].map(env)).toEqual(before)
-  })
-
-  it('?adapterDefault=true treats an agent relying on the default as gated', async () => {
-    mkAgent('harbor', 'DISCORD_BOT_TOKEN=t\n')
-    mkAgent('kestrel', 'SIGNAL_ACCOUNT=+1\n')
-    mkAgent('public-bot', 'SIGNAL_ACCOUNT=+1\n')
-    const res = await GET(new Request('http://localhost/api/fleet/discord-thread-posture?adapterDefault=true'))
-    const body = await res.json()
-    expect(body.ok).toBe(true)
-    expect(body.agents[0]).toMatchObject({ name: 'harbor', status: 'ok', source: 'adapter-default' })
   })
 })

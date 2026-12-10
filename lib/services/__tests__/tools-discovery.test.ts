@@ -54,11 +54,4 @@ describe('ToolsService', () => {
     expect(Array.isArray(result)).toBe(true)
     expect(result).toHaveLength(0)
   })
-
-  it('returns undefined for unknown tool update (not in any agent dir)', () => {
-    storage.write('tools.json', [])
-    // update writes an override but list() won't find it since no agent dir has this tool
-    const result = tools.update('t_nonexistent', { risk: 5 })
-    expect(result).toBeUndefined()
-  })
 })

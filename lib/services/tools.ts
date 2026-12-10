@@ -235,26 +235,6 @@ export class ToolsService {
     return this.discover(names)
   }
 
-  update(id: string, partial: Partial<Tool>): Tool | undefined {
-    const overrides = this.storage.read<ToolOverride[]>(TOOLS_FILE, [])
-    const index = overrides.findIndex((t) => t.id === id)
-    const safePartial: ToolOverride = {
-      id,
-      risk: (partial.risk as Tool['risk']) ?? 1,
-      reviewed: partial.reviewed ?? false,
-    }
-    if (index !== -1) {
-      overrides[index] = { ...overrides[index], ...safePartial }
-    } else {
-      overrides.push(safePartial)
-    }
-    this.storage.write(TOOLS_FILE, overrides)
-
-    // Return merged tool
-    const allTools = this.list()
-    return allTools.find((t) => t.id === id)
-  }
-
   private defaultHarnessNames(): string[] {
     return defaultHarnessNames()
   }

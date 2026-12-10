@@ -159,8 +159,6 @@ const OTHER_FIELDS: Record<string, string> = {
   './cascades/[name]/route.ts': 'chain entries name',
   './cascades/route.ts': 'chain entries name overwrite sourceHarness',
   './fleet/analytics/route.ts': '?days',
-  './fleet/chat-updates/route.ts': 'level',
-  './fleet/discord-thread-posture/route.ts': '?adapterDefault',
   './fleet/model-updates/apply/route.ts': 'from provider to',
   './fleet/model-updates/check/route.ts': 'apply',
   './harnesses/[id]/analytics/route.ts': '?days',
@@ -191,7 +189,6 @@ const OTHER_FIELDS: Record<string, string> = {
   './harnesses/[id]/tuning/route.ts': 'expected values',
   './harnesses/[id]/usecase/reapply/route.ts': 'templateId',
   './harnesses/door/route.ts': 'name runtime description surface',
-  './harnesses/create/route.ts': 'action channel keyId models name packs platform provider surface',
   './harnesses/import/route.ts': 'action dataDir keyId name packs provider surface',
   './harnesses/restart-running/route.ts': 'force',
   './health/docker/route.ts': 'data ts',
@@ -222,13 +219,11 @@ const WHOLE_BODY: Record<string, string> = {
   './keys/route.ts': 'KeysService.add, which checks every assignedTo entry; the route resolves them first',
   './settings/model-auto-update/route.ts': 'ConfigService.updateModelAutoUpdate: fleet settings, no per-agent target',
   './settings/route.ts': 'ConfigService.updateSettings: fleet settings, no per-agent target',
-  './tools/[id]/route.ts': 'ToolsService.update: a tool record, no per-agent target',
 }
 
 // Routes that make a new agent from a name. The name is checked against the
 // existing agents before anything is written; each has its own test for that.
 const NEW_NAME: Record<string, string> = {
-  './harnesses/create/route.ts': 'lib/services/__tests__/harness-name-taken.test.ts',
   './harnesses/door/route.ts': 'app/api/harnesses/door-routes.test.ts',
   './harnesses/import/route.ts': 'lib/services/__tests__/harness-name-taken.test.ts',
   './setup/deploy/route.ts': 'lib/services/__tests__/deploy-route.integration.test.ts',
@@ -246,11 +241,8 @@ const NO_AGENT_ID = new Set([
   './cascades/[name]/route.ts',
   './cascades/route.ts',
   './fleet/analytics/route.ts',
-  './fleet/chat-updates/route.ts',
   './fleet/daily-limits/route.ts',
-  './fleet/discord-allowed-bot-roles/route.ts',
   './fleet/discord-approver-roles/route.ts',
-  './fleet/discord-thread-posture/route.ts',
   './fleet/drift/route.ts',
   './fleet/model-updates/check/route.ts',
   './fleet/model-updates/route.ts',
@@ -276,7 +268,6 @@ const NO_AGENT_ID = new Set([
   './surfaces/signal/register/route.ts',
   './surfaces/signal/route.ts',
   './surfaces/slack/verify/route.ts',
-  './tools/[id]/route.ts',
   './tools/route.ts',
   './usecase-templates/route.ts',
 ])
@@ -569,7 +560,7 @@ describe('the body fields each route reads are all declared', () => {
     ]
     for (const [src, want] of cases) expect(bodyFields(src), src).toEqual(want)
     expect(passesWholeBody('services.keys.add(body)')).toBe(true)
-    expect(passesWholeBody('services.tools.update(id, body)')).toBe(true)
+    expect(passesWholeBody('services.config.updateSettings(body)')).toBe(true)
     expect(passesWholeBody('save({ ...body, id })')).toBe(true)
     expect(passesWholeBody('for (const [k, v] of Object.entries(body as object)) {}')).toBe(true)
     expect(passesWholeBody('const { a } = body\nuse(body.b)')).toBe(false)

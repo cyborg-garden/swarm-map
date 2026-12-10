@@ -1,6 +1,6 @@
 // @vitest-environment node
-// Fleet wiring for the bot-role setting: startup sync, and the
-// GET (report) / POST (apply now) route.
+// Fleet wiring for the bot-role setting: the startup sync, and the sync that
+// PUT /api/settings runs when the list changes.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'fs'
 import os from 'os'
@@ -16,7 +16,6 @@ vi.mock('@/lib/services', () => ({
 }))
 
 import { syncFleetDiscordAllowedBotRolesAtStartup } from '../discord-allowed-bot-roles-fleet'
-import { GET, POST } from '@/app/api/fleet/discord-allowed-bot-roles/route'
 
 const ROLE = '1600000000000000001'
 const ENV = 'DISCORD_BOT_TOKEN=t\nDISCORD_ALLOW_BOTS=mentions\n'
@@ -73,29 +72,6 @@ describe('syncFleetDiscordAllowedBotRolesAtStartup', () => {
   it('never throws', () => {
     listMock.mockImplementation(() => { throw new Error('boom') })
     expect(syncFleetDiscordAllowedBotRolesAtStartup()).toBeNull()
-  })
-})
-
-describe('/api/fleet/discord-allowed-bot-roles', () => {
-  it('GET reports drift without writing', async () => {
-    const body = await (await GET()).json()
-    expect(body.desired).toEqual([ROLE])
-    expect(body.drift).toEqual(['heron', 'wren'])
-    expect(envOf('heron')).toBe(ENV)
-  })
-
-  it('POST applies the setting and says a restart is needed', async () => {
-    const res = await POST()
-    const body = await res.json()
-    expect(res.status).toBe(200)
-    expect(body.restartNeeded).toEqual(['heron', 'wren'])
-    expect(envOf('wren')).toContain(`DISCORD_ALLOWED_BOT_ROLES=${ROLE}`)
-  })
-
-  it('POST refuses when the setting is unmanaged', async () => {
-    getSettingsMock.mockReturnValue({})
-    expect((await POST()).status).toBe(409)
-    expect(envOf('heron')).toBe(ENV)
   })
 })
 
