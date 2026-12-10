@@ -20,7 +20,7 @@ import { parseConfig, policyFor } from '@/lib/lab/pi-discord/config'
 import { AuditService } from '../audit'
 import { DoorAgentService, DoorError } from '../door-agents'
 import {
-  CLEARED_NOT_ENDED, COLIBRI_GUIDANCE, COLIBRI_PAGE_GUIDANCE, colibriPageGuidance, colibriPageLines, CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, LAUNCHER_REFUSED, REVOKE_GUIDANCE, SIGN_IN_FIRST_HERE, SIGN_IN_PLACE_PROBLEM, COLIBRI_NOT_OFFERED, COLIBRI_OFF, COLIBRI_SWITCH, colibriCodesIn, colibriEnabled, colibriRoomView, colibriSecretFiles,
+  CLEARED_NOT_ENDED, COLIBRI_GUIDANCE, COLIBRI_PAGE_GUIDANCE, COLIBRI_STOP_SAYS_MORE, colibriPageGuidance, colibriPageLines, CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, LAUNCHER_REFUSED, REVOKE_GUIDANCE, SIGN_IN_FIRST_HERE, SIGN_IN_PLACE_PROBLEM, COLIBRI_NOT_OFFERED, COLIBRI_OFF, COLIBRI_SWITCH, colibriCodesIn, colibriEnabled, colibriRoomView, colibriSecretFiles,
   prepareColibriSecrets, SIGN_IN_FIRST,
 } from '../door-colibri'
 import type { DoorLauncher } from '../door-launcher'
@@ -59,6 +59,8 @@ let calls: string[]
 let dryRunEnvs: Record<string, string>[]
 let dryRunResult: { code: number | null; output: string }
 let livePids: Set<number>
+/** Whether the stub's stop says it went cleanly. */
+let stopOk = true
 
 function stubLauncher(): DoorLauncher {
   return {
@@ -82,7 +84,7 @@ function stubLauncher(): DoorLauncher {
       calls.push('stop')
       livePids.clear()
       fs.rmSync(path.join(o.stateDir, 'run.json'), { force: true })
-      return { ok: true, output: 'stopped' }
+      return { ok: stopOk, output: 'stopped' }
     },
     alive: (pid) => livePids.has(pid),
   }
@@ -679,6 +681,30 @@ describe('what the door wrote about the room, in the view of a Colibri agent', (
     expect(w.svc.colibriView('h_pi_one').record.rules.colibri.adminDids).toEqual(COLIBRI.adminDids)
   })
 
+  it('a stop that did not go cleanly points an agent on Colibri at its log under More, and an agent on Discord where it always points', async () => {
+    const w = world()
+    await filledColibri(w)
+    w.signIn()
+    await w.svc.start('h_pi_one')
+    stopOk = false
+    try {
+      const colibri = await refusal(() => w.svc.stop('h_pi_one'))
+      expect([colibri.status, colibri.message]).toEqual([500, 'The door could not be stopped cleanly. The log, under More, says more'])
+    } finally { stopOk = true }
+
+    const d = world('discord')
+    const token = path.join(tmp, 'keys', 'token')
+    fs.writeFileSync(token, 'FAKE-TOKEN-VALUE-1\n', { mode: 0o600 })
+    d.svc.create('pi-one', 'pi', '')
+    await d.svc.saveRules('h_pi_one', { rules: DISCORD_RULES, secrets: { discordTokenFile: token, modelKeyFile: modelKeyFile() }, version: 1 })
+    await d.svc.start('h_pi_one')
+    stopOk = false
+    try {
+      const discord = await refusal(() => d.svc.stop('h_pi_one'))
+      expect([discord.status, discord.message]).toEqual([500, "The door could not be stopped cleanly. The Logs tab and the launcher's `stop` command say more"])
+    } finally { stopOk = true }
+  })
+
   it('every word a route can return has a sentence of the page\'s own: each start refusal and warning, each failed sign-in, each failed sign-out', () => {
     expect(Object.keys(COLIBRI_PAGE_GUIDANCE).sort()).toEqual([...START_REFUSALS, ...START_WARNINGS].sort())
     expect(Object.keys(CONSENT_GUIDANCE).sort()).toEqual([...CONSENT_FAILURES].sort())
@@ -692,10 +718,11 @@ describe('what the door wrote about the room, in the view of a Colibri agent', (
   it('no sentence a page is given uses another word for the bot account, the channel, who can approve or the one line at the first start', () => {
     const sentences = [
       ...Object.values(COLIBRI_PAGE_GUIDANCE), ...Object.values(CONSENT_GUIDANCE), ...Object.values(REVOKE_GUIDANCE),
-      CONSENT_BAD_ADDRESS, LAUNCHER_REFUSED, SIGN_IN_FIRST_HERE, SIGN_IN_PLACE_PROBLEM, CLEARED_NOT_ENDED,
+      CONSENT_BAD_ADDRESS, LAUNCHER_REFUSED, SIGN_IN_FIRST_HERE, SIGN_IN_PLACE_PROBLEM, CLEARED_NOT_ENDED, COLIBRI_STOP_SAYS_MORE,
     ]
     for (const sentence of sentences) {
-      expect(sentence, sentence).not.toMatch(/\b(admins?|rooms?|writers?|spaces?|grants?|consent|oauth|launcher|announce[sd]?)\b/i)
+      // "space" is banned as the name of the channel only; as an ordinary word (a space in a name) it is let through.
+      expect(sentence, sentence).not.toMatch(/\b(admins?|rooms?|writers?|grants?|consent|oauth|launcher|announce[sd]?)\b|at:space|\b(the|its|this|that) space\b/i)
       // "did" is a plain word; the name of an account id, and an account id itself, are not.
       expect(sentence, sentence).not.toMatch(/\bDIDs?\b|did:/)
       expect(sentence, sentence).not.toMatch(/consent command|--replace|--local|Logs tab|SMLAB_|\/Users\/|code=/)
@@ -703,7 +730,13 @@ describe('what the door wrote about the room, in the view of a Colibri agent', (
     // What a terminal is told keeps the launcher's own words.
     expect(COLIBRI_GUIDANCE['no-approver-heard']).toBe('No admin can be heard. Ask an admin to post once in the channel, then start again.')
     expect(COLIBRI_PAGE_GUIDANCE['no-approver-heard']).toBe('None of the people who can approve can be heard yet. Ask one of them to post once in the channel, then start again.')
-    expect(COLIBRI_PAGE_GUIDANCE['not-listed']).toContain('"Say one line at the first start", under More')
+    // The one line is on unless it was switched off. Only where it is off is the operator told to switch it on.
+    for (const word of ['no-first-line', 'warn-no-first-line'] as const) expect(COLIBRI_PAGE_GUIDANCE[word]).toContain('"Say one line at the first start" is off')
+    expect(COLIBRI_PAGE_GUIDANCE['no-first-line']).toContain('Turn it on under More')
+    for (const word of ['not-listed', 'warn-not-listed'] as const) {
+      expect(COLIBRI_PAGE_GUIDANCE[word]).not.toMatch(/Say one line|has not posted/)
+      expect(COLIBRI_PAGE_GUIDANCE[word]).toContain('Check that the bot account is allowed to post there')
+    }
     expect(CONSENT_GUIDANCE['wrong-account']).toBe('You approved as a different account. Sign in again and approve as the bot account, not as yourself.')
   })
 

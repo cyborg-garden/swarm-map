@@ -129,6 +129,9 @@ export function colibriGrantCommand(command: 'consent' | 'revoke', files: Colibr
 /** The same, for a page that can start the sign-in itself: it is given no command. */
 export const SIGN_IN_FIRST_HERE = 'Sign in as the bot first: no sign-in is stored for this agent. Start a sign-in here, signed in as the bot account, then start again'
 
+/** Where more is said about a stop that did not go cleanly, as the page of an agent on Colibri says it: its log is under More, and it has no terminal. */
+export const COLIBRI_STOP_SAYS_MORE = 'The log, under More, says more'
+
 /** What a page is given for any line of the launcher's that ends with none of its words. */
 export const LAUNCHER_REFUSED = 'The start was refused. The log, under More, says why'
 
@@ -177,10 +180,12 @@ export const COLIBRI_GUIDANCE: Record<ColibriStartCode, string> = {
   'scope': 'The stored sign-in allows more or less than the agent needs. Run the consent command with --replace to sign in as the bot again.',
   'sign-in-failed': 'The bot account\'s server could not be reached. Check the network, then start again.',
   'stopped-early': 'The start was cut short before the room was read. The Logs tab says why; then start again.',
+  'no-first-line': 'The room does not list the bot as a writer yet, and the one line a start posts for that is switched off. Set "announce" to true for one start, then start again.',
   'not-listed': 'The room does not list the bot as a writer yet. Check that the bot account may post in the channel, leave "announce" on, and start again.',
   'no-approver-heard': 'No admin can be heard. Ask an admin to post once in the channel, then start again.',
   'members-unread': 'The member list could not be read in time. Start again; if it says the same, run the consent command with --replace.',
   'failed': 'The start failed for a reason Swarm Map has no advice for. The Logs tab has the line that says why.',
+  'warn-no-first-line': 'The room does not list the bot as a writer, and the one line a start posts for that is switched off. It runs, but nothing it asks there can be answered until it has posted once.',
   'warn-not-listed': 'The room does not list the bot as a writer. It runs, but nothing it asks there can be answered until it has posted once.',
   'warn-no-approver-heard': 'No admin can be heard right now. Ask an admin to post once in the channel before switching on a tool that asks.',
   'warn-members-unread': 'The member list could not be read in time, so who can be heard is not known. Look again in a minute.',
@@ -205,11 +210,13 @@ export const COLIBRI_PAGE_GUIDANCE: Record<ColibriStartCode, string> = {
   'scope': 'The stored sign-in allows more or less than the agent needs. Sign the bot out under More, then sign in as the bot again.',
   'sign-in-failed': 'The bot account\'s server could not be reached. Check the network, then start again.',
   'stopped-early': 'The start was cut short before the channel was read. The log, under More, says why; then start again.',
-  'not-listed': 'The bot has not posted in the channel yet, so nothing it asks there can be answered. Turn on "Say one line at the first start", under More, then start again.',
+  'no-first-line': 'The channel has no post from the bot yet, and "Say one line at the first start" is off. Turn it on under More, then start again.',
+  'not-listed': 'The bot could not post in the channel, or the channel does not show its post yet. Check that the bot account is allowed to post there, then start again.',
   'no-approver-heard': 'None of the people who can approve can be heard yet. Ask one of them to post once in the channel, then start again.',
   'members-unread': 'The list of people in the channel could not be read in time. Start again; if it says the same, sign the bot out under More and sign in as the bot again.',
   'failed': 'The start failed for a reason Swarm Map has no advice for. The log, under More, has the line that says why.',
-  'warn-not-listed': 'The bot has not posted in the channel yet. It runs, but nothing it asks there can be answered until it has posted once.',
+  'warn-no-first-line': 'The channel has no post from the bot yet, and "Say one line at the first start" is off. It runs, but nothing it asks there can be answered until it has posted once.',
+  'warn-not-listed': 'The bot could not post in the channel, or the channel does not show its post yet. It runs, but nothing it asks there can be answered. Check that the bot account is allowed to post there.',
   'warn-no-approver-heard': 'None of the people who can approve can be heard right now. Ask one of them to post once in the channel before switching on a tool that asks.',
   'warn-members-unread': 'The list of people in the channel could not be read in time, so who can be heard is not known. Look again in a minute.',
   'warn-approvers-unheard': 'Some of the people who can approve cannot be heard. Ask each of them to post once in the channel.',

@@ -59,8 +59,8 @@ export const SIGN_IN_POLL_MS = 2000
  */
 const START_WORDS: Record<ColibriStartCode, true> = {
   'no-grant': true, 'secret-files': true, 'key-unreadable': true, 'old-client': true, 'locked': true, 'sign-in-refused': true, 'scope': true,
-  'sign-in-failed': true, 'stopped-early': true, 'not-listed': true, 'no-approver-heard': true, 'members-unread': true, 'failed': true,
-  'warn-not-listed': true, 'warn-no-approver-heard': true, 'warn-members-unread': true, 'warn-approvers-unheard': true, 'warn-roles-withheld': true, 'warn-members-stale': true,
+  'sign-in-failed': true, 'stopped-early': true, 'no-first-line': true, 'not-listed': true, 'no-approver-heard': true, 'members-unread': true, 'failed': true,
+  'warn-no-first-line': true, 'warn-not-listed': true, 'warn-no-approver-heard': true, 'warn-members-unread': true, 'warn-approvers-unheard': true, 'warn-roles-withheld': true, 'warn-members-stale': true,
 }
 
 /** A line the page route gives for a dry run: a known word and its sentence, or the line as it is. */
@@ -79,7 +79,7 @@ export const EXAMPLE_CHANNEL = `at:space/${EXAMPLE_ACCOUNT}/social.colibri.beta.
  * unblocks the rest. The sign-in comes first, then whether the channel lists the bot, then whether
  * anyone who can approve is heard, then everything else in the order it was given.
  */
-const FIRST: readonly ColibriStartCode[] = ['no-grant', 'secret-files', 'key-unreadable', 'old-client', 'locked', 'sign-in-refused', 'scope', 'sign-in-failed', 'not-listed', 'no-approver-heard', 'members-unread']
+const FIRST: readonly ColibriStartCode[] = ['no-grant', 'secret-files', 'key-unreadable', 'old-client', 'locked', 'sign-in-refused', 'scope', 'sign-in-failed', 'no-first-line', 'not-listed', 'no-approver-heard', 'members-unread']
 export function inOrder<L extends { code?: ColibriStartCode }>(lines: L[]): L[] {
   const rank = (line: L): number => { const at = line.code === undefined ? -1 : FIRST.indexOf(line.code); return at < 0 ? FIRST.length + (line.code === undefined ? 1 : 0) : at }
   return lines.map((line, i) => ({ line, i })).sort((a, b) => rank(a.line) - rank(b.line) || a.i - b.i).map(({ line }) => line)

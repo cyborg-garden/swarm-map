@@ -45,7 +45,7 @@ import type { DoorLauncher, GrantChild, LauncherGrantEvent, SupervisedApp } from
 import { tailLogFile } from './harness'
 import {
   COLIBRI_GUIDANCE, COLIBRI_NOT_OFFERED, colibriCodesIn, colibriEnabled, colibriGrantCommand, colibriRoomView, colibriSecretEnv, colibriSecretFiles, colibriSignedIn,
-  colibriPageLines, colibriPageRoom, colibriPageSecretProblems, colibriSecretPlaceProblems, CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, consentUrlProblem, prepareColibriSecrets, REVOKE_GUIDANCE, SIGN_IN_FIRST,
+  COLIBRI_STOP_SAYS_MORE, colibriPageLines, colibriPageRoom, colibriPageSecretProblems, colibriSecretPlaceProblems, CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, consentUrlProblem, prepareColibriSecrets, REVOKE_GUIDANCE, SIGN_IN_FIRST,
   type ColibriConsentView, type ColibriRoomView, type ColibriSecretFiles, type ColibriSignOutView,
 } from './door-colibri'
 import {
@@ -937,7 +937,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
             () => 'It was started again on the rules it had',
             (err) => `It stopped, and could not be started again: ${err instanceof Error ? err.message : 'unknown error'}`,
           )
-          throw new DoorError(500, `Not saved. The door could not be stopped cleanly, so the rules on record are unchanged. ${back}. The Logs tab and the launcher's \`stop\` command say more`)
+          throw new DoorError(500, `Not saved. The door could not be stopped cleanly, so the rules on record are unchanged. ${back}. ${isColibriRecord(current) ? COLIBRI_STOP_SAYS_MORE : "The Logs tab and the launcher's `stop` command say more"}`)
         }
       }
       this.writeRecord(next)
@@ -1076,7 +1076,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     const p = doorAgentPaths(this.dataDir, record.id)
     if (!fs.existsSync(p.config)) this.render(record)
     const { ok } = await this.launcher.stop({ configPath: p.config, stateDir: p.stateDir })
-    if (!ok) throw new DoorError(500, 'The door could not be stopped cleanly. The Logs tab and the launcher\'s `stop` command say more')
+    if (!ok) throw new DoorError(500, `The door could not be stopped cleanly. ${isColibriRecord(record) ? COLIBRI_STOP_SAYS_MORE : "The Logs tab and the launcher's `stop` command say more"}`)
     // Nothing this page started is running any more.
     fs.rmSync(p.startedByPage, { force: true })
   }

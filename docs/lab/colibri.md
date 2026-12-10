@@ -382,13 +382,15 @@ never the sentence.
 | `scope` | The session is not one the agent can run on: more, less, or unbound |
 | `sign-in-failed` | The sign-in or the first read failed some other way, as a server that does not answer |
 | `stopped-early` | The connector stopped, or the start was stopped, before the room was judged |
-| `not-listed` | A tool waits for an admin, and the room does not list the agent |
+| `no-first-line` | A tool waits for an admin, the room does not list the agent, and the start posted nothing for that: `colibri.announce` is false |
+| `not-listed` | A tool waits for an admin, and the room does not list the agent though the start tried: its one line was refused, or was posted and the room still does not list it |
 | `no-approver-heard` | A tool waits for an admin, and no admin can be heard |
 | `members-unread` | A tool waits for an admin, and the member records were not read to their end |
 | `failed` | Anything else that ended the start once the surface was being made |
 
-- **Warnings** (`START_WARNINGS`): `warn-not-listed`, `warn-no-approver-heard` and
-  `warn-members-unread` are the last three refusals where no tool waits for an admin;
+- **Warnings** (`START_WARNINGS`): `warn-no-first-line`, `warn-not-listed`,
+  `warn-no-approver-heard` and `warn-members-unread` are the last four refusals where no tool
+  waits for an admin;
   `warn-approvers-unheard` (some admins), `warn-roles-withheld` (`partial`) and
   `warn-members-stale` (`stale`) never refuse.
 - **A word the reader does not know** is not handed on: `readSurfaceStatus` gives `failed` for

@@ -154,9 +154,10 @@ export function roomGuard(s: Pick<ColibriStatus, 'listed' | 'unheard'>, o: { ask
         : `The start posted one line as the agent and read the room ${tried.reads} more time(s), and the room still does not list it`
     const fix = tried === 'off' ? 'Nothing but a start can post as the agent: set colibri.announce to true for one start'
       : 'Check that the agent\'s account may write in the room, and start again'
-    if (o.asks) return { refuse: `${why}, and a tool that waits for an admin would never run. ${did}. ${fix}`, code: 'not-listed', warn, warned }
+    // Two words for the two things to do about it: switch the one line on, or see that the account may write.
+    if (o.asks) return { refuse: `${why}, and a tool that waits for an admin would never run. ${did}. ${fix}`, code: tried === 'off' ? 'no-first-line' : 'not-listed', warn, warned }
     warn.push(`${why}. ${did}. No tool waits for an admin, so the agent is started all the same`)
-    warned.push('warn-not-listed')
+    warned.push(tried === 'off' ? 'warn-no-first-line' : 'warn-not-listed')
   }
   const u = s.unheard
   // An admin whose account could not be looked up is not heard now, and may be on a later try.

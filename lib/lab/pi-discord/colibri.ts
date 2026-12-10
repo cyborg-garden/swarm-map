@@ -309,7 +309,9 @@ export const START_REFUSALS = [
   'sign-in-failed',
   /** The connector stopped, or the start was stopped, before the room was judged. */
   'stopped-early',
-  /** A tool waits for an admin, and the room does not list the agent as a writer. */
+  /** A tool waits for an admin, the room does not list the agent as a writer, and the start posted nothing for that: `colibri.announce` is false. */
+  'no-first-line',
+  /** A tool waits for an admin, and the room does not list the agent as a writer though the start tried: its one line was refused, or was posted and the room still does not list it. */
   'not-listed',
   /** A tool waits for an admin, and no admin can be heard. */
   'no-approver-heard',
@@ -320,8 +322,8 @@ export const START_REFUSALS = [
 ] as const
 export type StartRefusal = (typeof START_REFUSALS)[number]
 
-/** What a start on Colibri warned of and went on, each as one word. The same findings as the refusals, where no tool waits for an admin, and three that never refuse. */
-export const START_WARNINGS = ['warn-not-listed', 'warn-no-approver-heard', 'warn-members-unread', 'warn-approvers-unheard', 'warn-roles-withheld', 'warn-members-stale'] as const
+/** What a start on Colibri warned of and went on, each as one word. The same findings as the refusals, where no tool waits for an admin, and three that never refuse. `warn-no-first-line` and `warn-not-listed` are told apart as the two refusals are. */
+export const START_WARNINGS = ['warn-no-first-line', 'warn-not-listed', 'warn-no-approver-heard', 'warn-members-unread', 'warn-approvers-unheard', 'warn-roles-withheld', 'warn-members-stale'] as const
 export type StartWarning = (typeof START_WARNINGS)[number]
 
 /** A start on Colibri that was refused, with its word. The message is the sentence, as before. */
