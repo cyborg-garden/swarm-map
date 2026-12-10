@@ -5,8 +5,13 @@ import type { FleetDrift } from './drift'
  * for its build commit and its changed files, one after the other, and each
  * open tab asks for it every 60 seconds. The window is just under that poll
  * interval and is counted from when the sweep starts, so a tab's own next poll
- * always starts a new sweep and no tab is shown an answer older than one poll
- * interval; the polls of other tabs in between share it.
+ * always starts a new sweep; the polls of other tabs in between share it.
+ *
+ * A shared answer is up to this old when a tab receives it, and the tab shows
+ * it until its next poll. So a change nothing here is told about, such as a
+ * commit in the build source, reaches a badge at most the window plus one poll
+ * interval after it happens (about 115 seconds), against one poll interval
+ * with no sharing. Changes made through Swarm Map call invalidateFleetDrift.
  */
 export const FLEET_DRIFT_TTL_MS = 55_000
 

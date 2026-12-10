@@ -32,8 +32,9 @@ function inputsKey(): string {
 // that arrive while it runs wait for the same one. The shared sweep is dropped
 // when Swarm Map changes container state (start, stop, recreate, rebuild and
 // its build-source sync) and when harnesses.json or settings.json is saved. A
-// change made outside Swarm Map, such as a commit in the build source, shows
-// within the TTL. A sweep that throws is not kept.
+// change made outside Swarm Map, such as a commit in the build source, is in
+// the response within the TTL, and on a badge within the TTL plus that tab's
+// poll interval. A sweep that throws is not kept.
 export async function GET() {
   try {
     return NextResponse.json(await cachedFleetDrift(inputsKey(), sweep))

@@ -119,5 +119,7 @@ source (`lib/services/drift.ts`). It is read-only and never rebuilds.
 One sweep of the fleet is shared by every request for 55 seconds
 (`lib/services/fleet-drift-cache.ts`). A start, stop, recreate or rebuild done
 through Swarm Map, and a save of `harnesses.json` or `settings.json`, drops the
-shared sweep. A change made outside Swarm Map shows within that window.
+shared sweep. A change made outside Swarm Map, such as a commit in the build
+source, reaches the badge at most that window plus one 60 second poll after it
+happens (about 115 seconds).
 Pinned images and an approval-gated, canary-then-fleet rollout are future work.
