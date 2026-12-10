@@ -21,7 +21,7 @@ import { colibriBench, STAFF_ROLE, type ColibriBench } from '../../../door/testi
 import { startEchoShim, type EchoShim } from '../../../door/testing/echo-shim.ts'
 import { assertFakeColibri } from '../../../door/testing/fake-colibri.ts'
 import { browse, FAKE_AGENT, FAKE_ROOM, startConsentServer, type ConsentServer } from '../../../door/testing/fake-consent-server.ts'
-import { consentCommand, DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, refusalOf, START_REFUSALS, START_WARNINGS, startStatusWriter, surfaceStatusFile, surfaceStatusLines, surfaceStatusOf, type SurfaceStatus } from '../colibri.ts'
+import { consentCommand, cursorFile, DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, refusalOf, START_REFUSALS, START_WARNINGS, startStatusWriter, surfaceStatusFile, surfaceStatusLines, surfaceStatusOf, type SurfaceStatus } from '../colibri.ts'
 import { colibriAnswerersOf, parseConfig, policyFor, type ColibriLabConfig } from '../config.ts'
 import { onSignal, openDoor, prepareStateDir, REPO_ROOT, start, startSecrets, startStatusFor, STOPPED_EARLY } from '../launch.ts'
 import { announceLine, roomGuard, startRefusal, surfaceFor, type StartSurface } from '../surfaces.ts'
@@ -719,14 +719,68 @@ describe('the grant of a running Colibri agent', () => {
       transport: counted,
       beforeCell: async (receipts) => {
         const from = looks
+        const place = readFileSync(cursorFile(w.stateDir), 'utf8')
         await expect.poll(() => looks - from, { timeout: 4000 }).toBeGreaterThanOrEqual(3)
         expect(receipts.all().filter((r) => r.event.kind === 'inbound').map((r) => `${r.verdict}/${r.rule}`)).toEqual([])
+        // The place in the room has not moved, so nothing was used up before the agent could get it.
+        expect(readFileSync(cursorFile(w.stateDir), 'utf8')).toBe(place)
+        // And the wait is said: one word in the status file, a line of `status`, and a line in the log.
+        expect(readSurfaceStatus(w.stateDir)).toMatchObject({ state: 'live', waiting: 'waiting-for-agent' })
+        expect(surfaceStatusLines(readSurfaceStatus(w.stateDir))).toContain("agent: waiting-for-agent: the agent's cell has not joined the door yet, and nothing the room says is read until it has")
+        expect(w.lines.at(-1)).toBe("colibri: the room is not read until the agent's cell has joined the door (waiting-for-agent)")
       },
     })
+    expect(w.lines.at(-1)).toBe("colibri: the agent's cell has joined the door, and the room is read from here on")
+    await expect.poll(() => readSurfaceStatus(w.stateDir)?.waiting, { timeout: 4000 }).toBeUndefined()
     expect([again.surface.creds, connects()]).toEqual([{ colibri: { token: kept } }, 2])
     await expect.poll(() => again.shim.heard.map((h) => h.text), { timeout: 4000 }).toEqual(['@agent while you were out'])
     // Once, and to a harness: beside it only the agent's own line from the first start, which is never answered.
-    expect(again.receipts.all().filter((r) => r.event.kind === 'inbound').map((r) => `${r.verdict}/${r.rule}`).sort()).toEqual(['deliver/addr.mention', 'drop/bots.no-self'])
+    const inbound = (): string[] => again.receipts.all().filter((r) => r.event.kind === 'inbound').map((r) => `${r.verdict}/${r.rule}`).sort()
+    expect(inbound()).toEqual(['deliver/addr.mention', 'drop/bots.no-self'])
+    // And not a second time, however often the room is read after that.
+    const from = looks
+    await expect.poll(() => looks - from, { timeout: 4000 }).toBeGreaterThanOrEqual(5)
+    expect([again.shim.heard.map((h) => h.text), inbound()]).toEqual([['@agent while you were out'], ['deliver/addr.mention', 'drop/bots.no-self']])
+  })
+
+  it('[U:colibri-start] the room is judged before anyone may listen, with the door\'s listener held: each refusal still refuses, nothing is handed on, and a refused start is not said to be waiting', async () => {
+    const never = (w: World): ColibriTransport => transportWith(w, (nsid, res, req) => (req.params?.space !== undefined && req.params.space !== w.bench.room && /listRepoOps|getLatestCommit/.test(nsid) ? { ok: false, status: 503, body: {} } : res))
+    const cases: Array<{ code: string; make: () => { w: World; transport?: ColibriTransport } }> = [
+      { code: 'not-listed', make: () => ({ w: world(ASKS, { announce: false }) }) },
+      { code: 'no-approver-heard', make: () => { const w = world(ASKS, { admins: () => ['did:plc:strangerstrangerstrangerst'] }); agentHasPosted(w); return { w } } },
+      { code: 'members-unread', make: () => { const w = world(ASKS); agentHasPosted(w); return { w, transport: never(w) } } },
+    ]
+    for (const { code, make } of cases) {
+      const { w, transport } = make()
+      // Someone the rules let in has spoken, and the door has offered its listener, as it does once the connect returns.
+      w.bench.fake.say(w.bench.alice, w.bench.room, { text: '@agent are you there', mention: [w.bench.agent] })
+      const s = w.surface(transport ? { transport } : {})
+      const handed: unknown[] = []
+      s.connector.onEvent((event) => { handed.push(event) })
+      const err = await thrown(s.connector.connect(s.creds.colibri!))
+      expect([code, refusalOf(err)]).toEqual([code, code])
+      expect(handed, code).toEqual([])
+      const status = readSurfaceStatus(w.stateDir)
+      expect([status?.refused, status?.waiting, existsSync(lockFile(w))], code).toEqual([code, undefined, false])
+      expect(w.lines.filter((l) => l.includes('waiting-for-agent')), code).toEqual([])
+    }
+  })
+
+  it('[U:colibri-start] a cell that never joins: the surface says it waits, hands nothing on, and a close lets go of the lock and takes the word back', async () => {
+    const w = world()
+    agentHasPosted(w)
+    w.bench.fake.say(w.bench.alice, w.bench.room, { text: '@agent hello', mention: [w.bench.agent] })
+    const s = w.surface()
+    const handed: unknown[] = []
+    await s.connector.connect(s.creds.colibri!)
+    s.connector.onEvent((event) => { handed.push(event) })
+    w.bench.fake.say(w.bench.alice, w.bench.room, { text: '@agent still there', mention: [w.bench.agent] })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(readSurfaceStatus(w.stateDir)).toMatchObject({ state: 'live', waiting: 'waiting-for-agent' })
+    expect(handed).toEqual([])
+    // What the launcher does when the cell did not reach the door in time: it closes the surface.
+    await s.close?.()
+    expect([readSurfaceStatus(w.stateDir)?.waiting, existsSync(lockFile(w)), handed]).toEqual([undefined, false, []])
   })
 
   it('[U:colibri-start] a grant that cannot be written is said in plain words and shown by status, and the run goes on', async () => {

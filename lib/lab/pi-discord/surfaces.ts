@@ -18,6 +18,10 @@
 //   - The door's listener is kept back until the cell has joined the door
 //     (agentJoined). With nobody listening the connector hands nothing on and
 //     moves no place, so what is said meanwhile waits in the room for the agent.
+//     The wait is said in the log and in the status file (waiting-for-agent).
+//     It ends when the launcher says the cell has joined, or when the launcher
+//     gives up on the cell and closes the surface, as for any cell that never
+//     comes up.
 //   - What the connector knows is written to the state folder for `status`.
 //   - Closing it, however the run ends, lets go of the lock and keeps the grant.
 import { lstatSync } from 'node:fs'
@@ -29,7 +33,7 @@ import { createColibriHttpTransport, type Resolver } from '../../door/connectors
 import { ColibriConnectRefused, createColibriConnector, type ColibriOptions, type ColibriStatus, type ColibriTransport } from '../../door/connectors/colibri.ts'
 import { createDiscordConnector } from '../../door/connectors/discord.ts'
 import type { ReceiptLog } from '../../door/receipts.ts'
-import { clearSurfaceStatus, createCursorStore, DPOP_FILE_ENV, GRANT_FILE_ENV, grantFileProblem, openGrantStore, readDpopKey, refusalOf, refusedStatus, StartRefused, startStatusWriter, storedGrantProblem, surfaceStatusOf, withCode, writeSurfaceStatus, type GrantStore, type StartRefusal, type StartWarning, type SurfaceStatus } from './colibri.ts'
+import { clearSurfaceStatus, createCursorStore, DPOP_FILE_ENV, GRANT_FILE_ENV, grantFileProblem, openGrantStore, readDpopKey, refusalOf, refusedStatus, StartRefused, startStatusWriter, storedGrantProblem, surfaceStatusOf, WAITING_FOR_AGENT, withCode, writeSurfaceStatus, type GrantStore, type StartRefusal, type StartWarning, type SurfaceStatus } from './colibri.ts'
 import { approvalSecondsOf, channelIdsOf, colibriAnswerersOf, policyFor, type ColibriLabConfig, type LabConfig } from './config.ts'
 import type { StartOptions } from './launch.ts'
 import { secretFilePlaceProblem, secretFolderProblem } from './secrets.ts'
@@ -303,6 +307,8 @@ function colibriSurfaceIn(o: SurfaceOptions & { config: ColibriLabConfig }, stat
   const known = (): Omit<SurfaceStatus, 'at'> => ({
     ...surfaceStatusOf(inner.status()), ...(announced ? { announced: true as const } : {}), ...(failedPosts > 0 ? { failedPosts } : {}), ...(grantStored ? {} : { grantStored: false as const }),
     ...(refused ? { refused } : {}), ...(warned.length > 0 ? { warned } : {}),
+    // Between a room judged fit and the cell joining the door, and only then: a start that failed is not waiting.
+    ...(started && !joined && !closing ? { waiting: WAITING_FOR_AGENT } : {}),
   })
   // One close, however often it is asked for. Whoever asks again waits for the same one, so nobody goes on
   // (or ends the process) while a sign-in is still being waited for.
@@ -370,6 +376,7 @@ function colibriSurfaceIn(o: SurfaceOptions & { config: ColibriLabConfig }, stat
         warned = judged.warned
         if (judged.refuse) throw new StartRefused(judged.code ?? 'failed', `Colibri: ${judged.refuse}`)
         started = true
+        if (!joined) log(`colibri: the room is not read until the agent's cell has joined the door (${WAITING_FOR_AGENT})`)
         // What the room was judged on is what `status` shows from the first moment.
         writer.flush()
       } catch (err) {
@@ -388,8 +395,11 @@ function colibriSurfaceIn(o: SurfaceOptions & { config: ColibriLabConfig }, stat
     close,
   }
   const agentJoined = (): void => {
+    if (joined) return
     joined = true
     for (const cb of waiting.splice(0)) inner.onEvent(cb)
+    if (started && !closing) log("colibri: the agent's cell has joined the door, and the room is read from here on")
+    writer?.flush()
   }
   return { connector, creds: { colibri: { token: grant } }, live: ['colibri'], close, agentJoined }
 }
