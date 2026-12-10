@@ -45,7 +45,7 @@ import type { DoorLauncher, GrantChild, LauncherGrantEvent, SupervisedApp } from
 import { tailLogFile } from './harness'
 import {
   COLIBRI_GUIDANCE, COLIBRI_NOT_OFFERED, colibriCodesIn, colibriEnabled, colibriGrantCommand, colibriRoomView, colibriSecretEnv, colibriSecretFiles, colibriSignedIn,
-  CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, consentUrlProblem, prepareColibriSecrets, REVOKE_GUIDANCE, SIGN_IN_FIRST,
+  colibriPageLines, CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, consentUrlProblem, prepareColibriSecrets, REVOKE_GUIDANCE, SIGN_IN_FIRST,
   type ColibriConsentView, type ColibriRoomView, type ColibriSecretFiles, type ColibriSignOutView,
 } from './door-colibri'
 import {
@@ -509,6 +509,26 @@ export class DoorAgentService implements DoorRuntimeAdapter {
         signIn: { stored: colibriSignedIn(files), grantFile: files.grantFile, dpopFile: files.dpopFile, command: this.grantCommand('consent', id) },
         room: colibriRoomView(doorAgentPaths(this.dataDir, id).stateDir),
       },
+    }
+  }
+
+  /**
+   * `colibriView` as a page is given it, with how a sign-in stands. A page signs the bot in and out
+   * through the service, so it is given no command and no path: not the two files', not in a line
+   * of the launcher's (its word and what to do next stand in), and not the start script's own.
+   */
+  colibriPage(id: string): Omit<ColibriAgentView, 'colibri' | 'supervisor'> & {
+    supervisor: { command: string }
+    colibri: { signIn: { stored: boolean }; consent: ColibriConsentView; room: ColibriRoomView | null }
+  } {
+    const view = this.colibriView(id)
+    const dir = this.signInFiles(id).dir
+    return {
+      ...view,
+      dryRun: view.dryRun ? { ...view.dryRun, lines: colibriPageLines(view.dryRun.lines, dir) } : null,
+      problems: { rules: view.problems.rules, secrets: colibriPageLines(view.problems.secrets, dir) },
+      supervisor: { command: view.supervisor.command },
+      colibri: { signIn: { stored: view.colibri.signIn.stored }, consent: this.consentViewOf(id), room: view.colibri.room },
     }
   }
 

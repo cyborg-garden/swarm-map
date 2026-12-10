@@ -20,7 +20,7 @@ import { browse, FAKE_AGENT, FAKE_ROOM, startConsentServer, type ConsentServer }
 import { REVOKE_FAILURES } from '@/lib/lab/pi-discord/colibri'
 import { AuditService } from '../audit'
 import { DoorAgentService, DoorError } from '../door-agents'
-import { COLIBRI_OFF, COLIBRI_SWITCH, CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, colibriSecretFiles, consentUrlProblem, REVOKE_GUIDANCE } from '../door-colibri'
+import { COLIBRI_GUIDANCE, COLIBRI_OFF, COLIBRI_SWITCH, CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, colibriSecretFiles, consentUrlProblem, REVOKE_GUIDANCE } from '../door-colibri'
 import { grantEventOf, runGrantChild, spawnGrantChild, type DoorLauncher, type GrantChild, type LauncherGrantEvent } from '../door-launcher'
 import { doorAgentPaths } from '../door-record'
 import { Storage } from '../storage'
@@ -402,6 +402,42 @@ describe('saving rules, and removing, around a sign-in', () => {
     await w.svc.remove('h_pi_one')
     await filled(w)
     expect(w.svc.consentState('h_pi_one')).toEqual({ state: 'none', signedIn: false })
+  })
+})
+
+describe('what a page is given for an agent on Colibri', () => {
+  it('says to sign in from here, gives no command, no path to the two files and no start script path', async () => {
+    const w = world()
+    await filled(w)
+    const page = w.svc.colibriPage('h_pi_one')
+    expect(page.problems.secrets).toEqual(['Sign in as the bot first: no sign-in is stored for this agent. Start a sign-in here, signed in as the bot account, then start again'])
+    expect(page.colibri).toEqual({ signIn: { stored: false }, consent: { state: 'none', signedIn: false }, room: null })
+    expect(Object.keys(page.supervisor)).toEqual(['command'])
+    expect(JSON.stringify(page)).not.toContain(w.files.dir)
+    // The service's own view keeps what a terminal needs.
+    expect(w.svc.colibriView('h_pi_one').colibri.signIn.grantFile).toBe(w.files.grantFile)
+  })
+
+  it('a line of the launcher that carries a path is given as its word and what to do next, or with the path taken out', async () => {
+    const w = world()
+    await filled(w)
+    w.signIn()
+    const lock = `${w.files.grantFile}.lock`
+    fs.writeFileSync(w.paths.dryRun, JSON.stringify({ at: NOW.toISOString(), result: 'secrets-missing', lines: [
+      `FAIL  the Colibri grant is in use by another process (pid 77). Stop that one first; if it is not an agent, remove ${lock} code=locked`,
+      `FAIL  something about ${w.files.dpopFile} with no word`,
+      'FAIL  S1   only the door answers',
+      'RESULT: the cell is sealed, but the secret files are not in place yet.',
+    ] }))
+    const page = w.svc.colibriPage('h_pi_one')
+    expect(page.dryRun?.lines).toEqual([
+      `locked: ${COLIBRI_GUIDANCE.locked}`,
+      'FAIL  something about [a sign-in file] with no word',
+      'FAIL  S1   only the door answers',
+      'RESULT: the cell is sealed, but the secret files are not in place yet.',
+    ])
+    expect(JSON.stringify(page)).not.toContain(w.files.dir)
+    expect(w.svc.colibriView('h_pi_one').dryRun?.lines[0]).toContain(lock)
   })
 })
 

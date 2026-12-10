@@ -173,7 +173,7 @@ all answer 409 while the switch is off.
 
 | Route | Does |
 |---|---|
-| `POST /api/harnesses/door` with `surface: "colibri"` | Make a draft agent on Colibri. With the switch off: 400, in one sentence |
+| `POST /api/harnesses/door` with `surface: "colibri"` | Make a draft agent on Colibri, for a Swarm Map page only (see below). With the switch off: 400, in one sentence |
 | `GET /api/harnesses/:id/door/colibri` | The record, status and usage as for any door agent, whether a sign-in is stored, how a sign-in stands, and what the door last wrote about the room |
 | `POST /api/harnesses/:id/door/consent` | Start a sign-in. Answers 202 with the address of the consent page |
 | `GET /api/harnesses/:id/door/consent` | How the sign-in stands |
@@ -228,16 +228,23 @@ body says exactly that, and its answer says the grant was not ended at the serve
 
 **Only from a Swarm Map page.** The session cookie is `SameSite=Lax`, which stops other sites and
 not other ports of this host. So the routes that change something (`POST` and `DELETE` on
-`consent`, `POST` on `revoke`) also need the header `X-SM-Door: sign-in`, which a page on
+`consent`, `POST` on `revoke`, and a create that asks for `surface: "colibri"`) also need the header `X-SM-Door: sign-in`, which a page on
 another origin cannot send without a preflight this server does not answer, and an `Origin`
 that names this server's own host and port when a browser sends one
 (`lib/auth/own-page.ts`). Anything else answers 403 and runs nothing.
 
 **What an answer holds.** Words, counts, the sentences above, and the address while the sign-in
 waits. No path to the grant file or the key file, and no command that names them:
-`GET .../door/colibri` leaves out what `colibriView` holds for a terminal. An audit line of a
+`GET .../door/colibri` leaves out what `colibriView` holds for a terminal, the start script's
+path among it, says to start a sign-in here where a terminal is told to run the consent command,
+and gives a launcher line that names one of the two files as its word and what to do next. An audit line of a
 sign-in (`door:sign-in`) or a sign-out (`door:sign-out`) holds who, the agent, and the outcome
 word, with the launcher's word where it failed.
+
+**Rules and a stored sign-in.** A rules save is refused (409) while a sign-in is under way.
+With a sign-in stored, a save that changes the bot account or the room is refused (409) and says
+to sign the bot out first: the grant belongs to the account and room on record. Any other change
+saves. Removing an agent also forgets how its last sign-in ended.
 
 **One machine.** The browser that opens the consent page and Swarm Map run on the same machine:
 the account's server sends the browser back to `http://127.0.0.1:<port>/callback`, where the

@@ -126,6 +126,24 @@ export function colibriGrantCommand(command: 'consent' | 'revoke', files: Colibr
   ].join(' ')
 }
 
+/** The same, for a page that can start the sign-in itself: it is given no command. */
+export const SIGN_IN_FIRST_HERE = 'Sign in as the bot first: no sign-in is stored for this agent. Start a sign-in here, signed in as the bot account, then start again'
+
+/**
+ * Lines for a page, from lines that may name where the sign-in files are. A line that names a
+ * path under `dir` is given as the launcher's word and what to do next where it ends with a word,
+ * and otherwise with the path taken out. No path under `dir` is left in any of them.
+ */
+export function colibriPageLines(lines: string[], dir: string): string[] {
+  return lines.map((line) => {
+    if (line === SIGN_IN_FIRST) return SIGN_IN_FIRST_HERE
+    if (!line.includes(dir)) return line
+    const [code] = colibriCodesIn([line])
+    if (code !== undefined) return `${code}: ${COLIBRI_GUIDANCE[code]}`
+    return line.split(dir).map((part, i) => (i === 0 ? part : part.replace(/^[^\s'"`)]*/, ''))).join('[a sign-in file]')
+  })
+}
+
 /** What a start says when no grant is stored. */
 export const SIGN_IN_FIRST = 'Sign in as the bot first: no sign-in is stored for this agent. Run the consent command on this page, signed in as the bot account, then start again'
 
