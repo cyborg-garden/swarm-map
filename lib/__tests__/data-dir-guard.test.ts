@@ -27,9 +27,9 @@ const TEST = /(^|\/)__tests__\/|\.test\.(ts|tsx|mjs|cjs|js)$|^vitest\.[^/]+$/
 
 /**
  * Standalone scripts that run outside the server and cannot import the
- * resolver. Each takes the folder from its own flag or variable and names the
- * default in exactly one line of code, as that flag's fallback. Comment lines
- * (usage text) are free to mention it.
+ * resolver. Each names the default folder in exactly one line of code (a
+ * flag's fallback, or the installer's seed check). Comment lines (usage text)
+ * are free to mention it.
  */
 const STANDALONE = new Set([
   'scripts/backfill-extra-mounts.mjs',

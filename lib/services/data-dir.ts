@@ -29,9 +29,9 @@ type Env = Record<string, string | undefined>
  * that wants the folder the running server opened uses `DATA_DIR`.
  *
  * Always absolute: a relative `DATA_DIR` is taken from the working directory,
- * which is where the state files open, so the compose root and the stored
- * `settings.dataDir` that follow it are absolute too (compose mounts and the
- * shared VPN need absolute paths).
+ * which is where the state files open, so a compose root that falls back to it
+ * is absolute too (compose mounts and the shared VPN need absolute paths). A
+ * relative value already stored in `settings.dataDir` is used as stored.
  */
 export function resolveDataDir(env: Env = process.env): string {
   return env.DATA_DIR
