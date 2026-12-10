@@ -341,7 +341,7 @@ function classify(m) {
 // Harness overlay
 // ---------------------------------------------------------------------------
 
-/** Mirrors harness.ts: id = 'h_' + containerName.replace(/^hermes-/,'').replace(/-/g,'_') */
+/** The same id as idFromName in lib/agent-identity.ts, written out because this script runs without a build. */
 function harnessIdForAgent(agentName) {
   return 'h_' + agentName.replace(/-/g, '_')
 }

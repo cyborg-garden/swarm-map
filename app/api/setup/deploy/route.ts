@@ -28,6 +28,7 @@ import path from 'path'
 import { actorName } from '@/lib/auth/identity'
 import os from 'os'
 import { execSync, execFileSync } from 'child_process'
+import { idFromName, newAgentDataDir } from '@/lib/agent-identity'
 
 function expandPath(p: string): string {
   return p.replace(/^~/, os.homedir())
@@ -274,7 +275,7 @@ export async function POST(request: Request) {
         .filter((p): p is number => typeof p === 'number'),
     })
 
-    const agentDataDir = path.join(os.homedir(), `.hermes-${slug}`)
+    const agentDataDir = newAgentDataDir(slug)
 
     // Guard against clobbering an existing agent. Deploy is a CREATE-new flow and
     // every write below (.env with API keys, config.yaml, SOUL.md, BOOT.md) is
@@ -510,7 +511,7 @@ If this is your very first startup ever, introduce yourself briefly in your home
     // container starts (env_file is read at creation). setAssignment with the
     // full list keeps keys.json and .env in step. A pasted Brave key wins.
     // The harness id is deterministic (createOverlay: h_<slug, - → _>).
-    const predictedHarnessId = 'h_' + slug.replace(/-/g, '_')
+    const predictedHarnessId = idFromName(slug)
     try {
       assignedKeys = assignBasePackageKeys(services.keys, predictedHarnessId, basePackage, {
         skipProviders: braveKey ? ['brave'] : [],

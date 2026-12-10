@@ -6,14 +6,10 @@ import { readModelConfig, readModelProvider, readFallbackProviders, readCascade,
 import { applyCascadeToHarness, type CascadeWriteInput } from '@/lib/services/cascade-writer'
 import { requireHarness } from '@/lib/harness-ref'
 import { actorName } from '@/lib/auth/identity'
+import { dataDirKeyForRow } from '@/lib/agent-identity'
 
 function dataDirFor(harness: { name: string; serviceName?: string }): string {
-  const containerName = harness.serviceName
-    ? harness.name === 'personal'
-      ? 'hermes-personal'
-      : `hermes-${harness.name}`
-    : harness.name
-  return guessDataDir(harness.serviceName ?? harness.name, containerName)
+  return guessDataDir(...dataDirKeyForRow(harness))
 }
 
 /**

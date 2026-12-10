@@ -4,6 +4,7 @@ import { CascadeLibraryError } from '@/lib/services/cascades'
 import { guessDataDir, readCascade, cascadeChain } from '@/lib/services/harness'
 import { requireHarness } from '@/lib/harness-ref'
 import { actorName } from '@/lib/auth/identity'
+import { dataDirKeyForRow } from '@/lib/agent-identity'
 
 // POST /api/harnesses/:id/cascade/save-as { name, overwrite? }
 //
@@ -29,12 +30,7 @@ export async function POST(
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
   }
 
-  const containerName = harness.serviceName
-    ? harness.name === 'personal'
-      ? 'hermes-personal'
-      : `hermes-${harness.name}`
-    : harness.name
-  const dataDir = guessDataDir(harness.serviceName ?? harness.name, containerName)
+  const dataDir = guessDataDir(...dataDirKeyForRow(harness))
 
   const chain = cascadeChain(readCascade(dataDir))
   if (chain.length === 0) {

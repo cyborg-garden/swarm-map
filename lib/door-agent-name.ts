@@ -21,6 +21,7 @@ export function doorAgentName(raw: unknown): { name: string; id: string } | { er
   const typed = typeof raw === 'string' ? raw.trim() : ''
   const name = TYPED.test(typed) ? typed.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') : ''
   if (!AGENT_ID.test(name)) return { error: `Name: ${DOOR_NAME_RULE[0].toLowerCase()}${DOOR_NAME_RULE.slice(1)}` }
+  // The same id as idFromName in lib/agent-identity.ts, written out so this file imports nothing.
   return { name, id: 'h_' + name.replace(/-/g, '_') }
 }
 

@@ -19,9 +19,11 @@ const restartMock = vi.hoisted(() => vi.fn())
 const syncFromAllowlistMock = vi.hoisted(() => vi.fn())
 const listAdminsMock = vi.hoisted(() => vi.fn((): { source: string; admins: string[] } => ({ source: 'allowlist', admins: [] })))
 const getSettingsMock = vi.hoisted(() => vi.fn(() => ({})))
+// The names the listed rows store, by id. A row with none stored has only its id.
+const storedNames = vi.hoisted((): Record<string, string> => ({}))
 vi.mock('@/lib/services', () => ({
   services: {
-    harness: { get: (id: string) => ({ id }), restart: restartMock },
+    harness: { get: (id: string) => (storedNames[id] ? { id, name: storedNames[id] } : { id }), restart: restartMock },
     surfaceAdmins: { syncFromAllowlist: syncFromAllowlistMock, listAdmins: listAdminsMock },
     config: { getSettings: getSettingsMock },
   },
@@ -109,6 +111,44 @@ describe('surface connect — applies env by recreating the container', () => {
       'SIGNAL_ALLOWED_USERS=+15550001234,aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
     )
     vi.unstubAllGlobals()
+  })
+
+  describe('the Signal profile name', () => {
+    async function profileNameFor(id: string): Promise<unknown> {
+      readSpy.mockReturnValue('SIGNAL_ACCOUNT=+15550000000\n')
+      const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ result: [] }) }))
+      vi.stubGlobal('fetch', fetchMock)
+      try {
+        const req = new Request(`http://localhost/api/harnesses/${id}/surfaces/connect`, {
+          method: 'POST',
+          body: JSON.stringify({ platform: 'signal', config: { phone: '+15550000000' } }),
+        })
+        expect((await POST(req, makeParams(id))).status).toBe(200)
+        const calls = fetchMock.mock.calls as unknown as Array<[string, { body?: string }?]>
+        const call = calls.find((c) => String(c[1]?.body).includes('updateProfile'))
+        return JSON.parse(String(call?.[1]?.body)).params.givenName
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    }
+
+    afterEach(() => {
+      for (const id of Object.keys(storedNames)) delete storedNames[id]
+    })
+
+    it('is the name the row stores', async () => {
+      storedNames.h_scout_alpha = 'scout-alpha'
+      expect(await profileNameFor('h_scout_alpha')).toBe('scout-alpha')
+    })
+
+    it('keeps an underscore the id cannot spell back', async () => {
+      storedNames.h_my_agent = 'my_agent'
+      expect(await profileNameFor('h_my_agent')).toBe('my_agent')
+    })
+
+    it('is the name the id spells when the row stores none', async () => {
+      expect(await profileNameFor('h_scout_alpha')).toBe('scout-alpha')
+    })
   })
 
   it('resolves telegram @handles to numeric IDs and normalizes multiple admins', async () => {
