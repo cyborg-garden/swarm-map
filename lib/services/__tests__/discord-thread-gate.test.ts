@@ -7,7 +7,7 @@
 //   - the .env heal (adds `true` when absent/empty, never overrides a value),
 //   - the effective-gate resolver, which mirrors the adapter's precedence
 //     (platforms.discord.extra > .env > top-level yaml `discord:` > default),
-//   - the fleet heal.
+//   - the fleet heal + the read-only posture report.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'fs'
 import os from 'os'
@@ -18,6 +18,7 @@ import {
   effectiveDiscordThreadGate,
   readYamlScalar,
   healDiscordThreadGates,
+  discordThreadPosture,
 } from '../discord-thread-gate'
 
 const DISCORD_ENV = 'DISCORD_BOT_TOKEN=tok\nDISCORD_REQUIRE_MENTION=true\n'
@@ -189,7 +190,7 @@ describe('effectiveDiscordThreadGate — mirrors the adapter precedence', () => 
   })
 })
 
-describe('fleet heal', () => {
+describe('fleet heal + posture report', () => {
   let root: string
   const mk = (name: string, env: string, yaml?: string) => {
     const dir = path.join(root, name)
@@ -242,5 +243,39 @@ describe('fleet heal', () => {
     expect(res.failed).toEqual(['osprey'])
     expect(fs.readFileSync(real, 'utf-8')).toBe(DISCORD_ENV)
     err.mockRestore()
+  })
+
+  it('posture flags an open thread gate unless the agent is opted out, and never writes', () => {
+    const open = mk('harbor', DISCORD_ENV, 'discord:\n  thread_require_mention: false\n')
+    const closed = mk('ember', DISCORD_ENV + 'DISCORD_THREAD_REQUIRE_MENTION=true\n')
+    const optedOut = mk('kestrel', DISCORD_ENV + 'DISCORD_FREE_RESPONSE_CHANNELS=1500000000000000420\n',
+      'discord:\n  thread_require_mention: false\n')
+    const noDiscord = mk('signal-only', 'SIGNAL_ACCOUNT=+1\n')
+    const extraOverride = mk('heron', DISCORD_ENV + 'DISCORD_THREAD_REQUIRE_MENTION=true\n',
+      'platforms:\n  discord:\n    extra:\n      thread_require_mention: false\n')
+
+    const snapshot = () => [open, closed, optedOut, noDiscord, extraOverride].map(readEnv)
+    const before = snapshot()
+    const report = discordThreadPosture([open, closed, optedOut, noDiscord, extraOverride], ['kestrel'])
+    expect(snapshot()).toEqual(before)
+
+    const byName = Object.fromEntries(report.agents.map((a) => [a.name, a]))
+    expect(byName.harbor).toMatchObject({ status: 'open', requireMention: false, source: 'yaml discord:' })
+    expect(byName.ember).toMatchObject({ status: 'ok', requireMention: true, source: 'env' })
+    expect(byName.kestrel).toMatchObject({
+      status: 'opted-out', requireMention: false, freeResponseChannels: ['1500000000000000420'],
+    })
+    expect(byName['signal-only']).toMatchObject({ status: 'no-discord' })
+    // The one layer that outranks .env — a heal can't fix this, so it must be visible.
+    expect(byName.heron).toMatchObject({ status: 'open', source: 'platforms.discord.extra' })
+    expect(report.open.sort()).toEqual(['harbor', 'heron'])
+    expect(report.ok).toBe(false)
+  })
+
+  it('posture is ok when every Discord agent is gated or opted out', () => {
+    const a = mk('ember', DISCORD_ENV + 'DISCORD_THREAD_REQUIRE_MENTION=true\n')
+    const report = discordThreadPosture([a], [])
+    expect(report.ok).toBe(true)
+    expect(report.open).toEqual([])
   })
 })

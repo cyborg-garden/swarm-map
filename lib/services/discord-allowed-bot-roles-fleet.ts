@@ -29,7 +29,7 @@ export const fleetAllowedBotRoleTargets = fleetThreadGateTargets
 
 /**
  * Write the setting into every Discord agent's .env. Called once per server
- * start from instrumentation.ts, and by PUT /api/settings when the list changes.
+ * start from instrumentation.ts and by POST /api/fleet/discord-allowed-bot-roles.
  * Never throws. Returns null when the setting is unmanaged. Agents pick the
  * value up on their next recreate.
  */

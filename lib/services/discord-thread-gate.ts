@@ -17,10 +17,10 @@
  *     agent's .env when the key is absent or empty. Never overrides a value.
  *   - `healDiscordThreadGates` — runs that over the fleet (once per server
  *     start, from instrumentation.ts). Skips opted-out agents.
- *   - `effectiveDiscordThreadGate` — READ ONLY. Computes an agent's effective
- *     gate the way the adapter does. It never writes: a second .env writer is
- *     how the retired disabled-hermes-discord-policy-assert.py fought the
- *     console.
+ *   - `discordThreadPosture` — REPORT ONLY. Computes each agent's effective
+ *     gate the way the adapter does and lists the open ones. It never writes:
+ *     a second .env writer is how the retired
+ *     disabled-hermes-discord-policy-assert.py fought the console.
  *
  * Adapter precedence (plugins/platforms/discord/adapter.py,
  * `_discord_thread_require_mention` + the yaml→env bridge):
@@ -252,4 +252,81 @@ export function healDiscordThreadGates(
     }
   }
   return result
+}
+
+export type ThreadPostureStatus = 'ok' | 'open' | 'opted-out' | 'no-discord' | 'unreadable'
+
+export type ThreadPostureRow = {
+  name: string
+  status: ThreadPostureStatus
+  requireMention?: boolean
+  source?: ThreadGateSource
+  /** Channels where the agent answers without any mention (incl. threads in them). */
+  freeResponseChannels?: string[]
+  error?: string
+}
+
+export type ThreadPostureReport = {
+  ok: boolean
+  adapterDefault: boolean
+  optOuts: string[]
+  open: string[]
+  agents: ThreadPostureRow[]
+}
+
+/**
+ * REPORT ONLY — reads each agent's .env and config.yaml and lists the Discord
+ * agents whose effective thread gate is off and that are not opted out.
+ * Writes nothing.
+ */
+export function discordThreadPosture(
+  targets: ThreadGateTarget[],
+  optOuts: readonly string[],
+  adapterDefault = false,
+): ThreadPostureReport {
+  const opted = new Set(optOuts)
+  const agents: ThreadPostureRow[] = []
+  for (const t of targets) {
+    let env: string
+    try {
+      env = fs.readFileSync(path.join(t.dataDir, '.env'), 'utf-8')
+    } catch (err) {
+      agents.push({ name: t.name, status: 'unreadable', error: err instanceof Error ? err.message : String(err) })
+      continue
+    }
+    if (!hasDiscordSurface(env)) {
+      agents.push({ name: t.name, status: 'no-discord' })
+      continue
+    }
+    let configYaml: string | null = null
+    try {
+      configYaml = fs.readFileSync(path.join(t.dataDir, 'config.yaml'), 'utf-8')
+    } catch {}
+    const gate = effectiveDiscordThreadGate({ env, configYaml, adapterDefault })
+    const row: ThreadPostureRow = {
+      name: t.name,
+      status: gate.requireMention ? 'ok' : opted.has(t.name) ? 'opted-out' : 'open',
+      requireMention: gate.requireMention,
+      source: gate.source,
+    }
+    const free = freeResponseChannels(env, configYaml)
+    if (free.length) row.freeResponseChannels = free
+    agents.push(row)
+  }
+  const open = agents.filter((a) => a.status === 'open').map((a) => a.name)
+  return { ok: open.length === 0, adapterDefault, optOuts: [...optOuts], open, agents }
+}
+
+function freeResponseChannels(env: string, configYaml: string | null): string[] {
+  // Same precedence as the adapter: extra > env > yaml discord: block.
+  const yaml = configYaml ?? ''
+  const extra = readYamlScalar(yaml, ['platforms', 'discord', 'extra', 'free_response_channels'])
+  let raw: string | undefined
+  if (extra.found && extra.value !== null) raw = String(extra.value)
+  else raw = readEnvValue(env, 'DISCORD_FREE_RESPONSE_CHANNELS') || undefined
+  if (raw === undefined) {
+    const top = readYamlScalar(yaml, ['discord', 'free_response_channels'])
+    if (top.found && top.value !== null) raw = String(top.value)
+  }
+  return (raw ?? '').split(',').map((s) => s.trim()).filter(Boolean)
 }

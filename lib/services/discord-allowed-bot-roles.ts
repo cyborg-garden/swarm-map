@@ -11,7 +11,8 @@
  *
  * The `discordAllowedBotRoles` setting holds the role IDs;
  * `syncDiscordAllowedBotRoles` writes them into every Discord agent's .env
- * (the only place the adapter reads them).
+ * (the only place the adapter reads them). `discordAllowedBotRolesPosture`
+ * reports, never writes.
  *
  * null / unset setting = swarm-map leaves the var alone. There is no "empty"
  * value: an empty var turns the gate OFF in the adapter, so `[]` is refused
@@ -55,6 +56,11 @@ export function isAllowedBotRoleList(v: unknown): v is string[] {
   )
 }
 
+/** Role IDs in a .env value, in order. */
+export function parseRoleList(value: string | undefined): string[] {
+  return (value ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+}
+
 /**
  * Set DISCORD_ALLOWED_BOT_ROLES to exactly `roles` in a .env. Replaces every
  * existing line for the key (compose's last-wins would otherwise keep a stale
@@ -96,7 +102,7 @@ export function applyAllowedBotRolesSetting(env: string, setting: unknown): stri
   return setAllowedBotRolesEnv(env, [...new Set(setting)]).env
 }
 
-// ── fleet sync (the writer) ──────────────────────────────────────────────────
+// ── fleet sync (the writer) + posture (report only) ──────────────────────────
 
 export type BotRoleTarget = { name: string; dataDir: string }
 export type BotRoleSkipReason = 'no-env' | 'no-discord'
@@ -146,4 +152,38 @@ export function syncDiscordAllowedBotRoles(targets: BotRoleTarget[], roles: read
     }
   }
   return result
+}
+
+export type BotRolePostureRow = {
+  name: string
+  status: 'ok' | 'drift' | 'unmanaged'
+  roles: string[]
+  /** DISCORD_ALLOW_BOTS as the .env sets it (default none). */
+  allowBots: string
+}
+
+export type BotRolePosture = {
+  desired: string[] | null
+  drift: string[]
+  agents: BotRolePostureRow[]
+}
+
+/** REPORT ONLY — each Discord agent's bot-role gate against the setting. */
+export function discordAllowedBotRolesPosture(targets: BotRoleTarget[], desired: readonly string[] | null): BotRolePosture {
+  const agents: BotRolePostureRow[] = []
+  for (const t of targets) {
+    const cfg = discordEnv(t)
+    if (typeof cfg === 'string') continue
+    const roles = parseRoleList(readEnvValue(cfg.env, DISCORD_ALLOWED_BOT_ROLES_VAR))
+    const allowBots = (readEnvValue(cfg.env, 'DISCORD_ALLOW_BOTS') || 'none').toLowerCase()
+    let status: BotRolePostureRow['status']
+    if (desired === null) status = 'unmanaged'
+    else status = setAllowedBotRolesEnv(cfg.env, desired).status === 'unchanged' ? 'ok' : 'drift'
+    agents.push({ name: t.name, status, roles, allowBots })
+  }
+  return {
+    desired: desired === null ? null : [...desired],
+    drift: agents.filter((a) => a.status === 'drift').map((a) => a.name),
+    agents,
+  }
 }
