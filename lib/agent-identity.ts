@@ -146,13 +146,19 @@ export function dataDirForService(service: string, container: string, home: stri
 export function dataDirKeyForRow(row: { name: string; serviceName?: string }): [service: string, container: string] {
   const container = row.serviceName
     ? row.name === PERSONAL_NAME
-      ? 'hermes-personal'
-      : `hermes-${row.name}`
+      ? containerName(PERSONAL_NAME)
+      : containerName(row.name)
     : row.name
   return [row.serviceName ?? row.name, container]
 }
 
-/** The folder of a harness row: `dataDirForService` over `dataDirKeyForRow`. */
+/**
+ * The folder of a harness row: `dataDirForService` over `dataDirKeyForRow`.
+ * Services and routes reach the same folder as
+ * `guessDataDir(...dataDirKeyForRow(row))`, through the `guessDataDir` export
+ * of `lib/services/harness.ts` that their tests stub. The sites test holds
+ * that composition equal to this function.
+ */
 export function dataDirForRow(row: { name: string; serviceName?: string }, home: string = os.homedir()): string {
   return dataDirForService(...dataDirKeyForRow(row), home)
 }

@@ -107,7 +107,7 @@ Each agent gets `~/.hermes-{name}/` containing:
 
 ### Agent Identity
 
-An agent's fleet id, compose service, container and data folder are all derived from its name, in `lib/agent-identity.ts`: `scout-alpha` is `h_scout_alpha`, `hermes-scout-alpha` and `~/.hermes-scout-alpha`. Call its functions; never write `'h_' + name.replace(...)`, `id.replace(/^h_/, ...)` or a `.hermes-<name>` join inline. A guard in `lib/__tests__/agent-identity-sites.test.ts` fails on a new inline copy.
+An agent's fleet id, compose service, container and data folder are all derived from its name, in `lib/agent-identity.ts`: `scout-alpha` is `h_scout_alpha`, `hermes-scout-alpha` and `~/.hermes-scout-alpha`. Call its functions; never write `'h_' + name.replace(...)`, `id.replace(/^h_/, ...)` or a `.hermes-<name>` join inline. A guard in `lib/__tests__/agent-identity-sites.test.ts` reads every `.ts`, `.tsx` and `.mjs` file under `app/`, `lib/` and `scripts/` line by line and fails on the inline forms it lists. It is a pattern match, not a proof: when a new spelling turns up, add it to the guard's rules.
 
 A name survives the trip to an id and back only when it is lowercase letters, digits and single hyphens. Where a stored row is at hand, read its name with `nameForRow` instead of rebuilding it from the id. The module keeps two pairs of variants that differ on purpose, and each site uses the one it always has: `idFromNewName` also folds whitespace, and `newAgentDataDir` has no `personal` case.
 

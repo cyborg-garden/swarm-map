@@ -14,6 +14,7 @@ import { harnessDataDir } from '@/lib/services/model-update-scheduler'
 import { tuningDataDir } from '@/lib/services/tuning-writer'
 import { sweepTargetFor } from '@/lib/services/integrity'
 import { doorAgentName } from '@/lib/door-agent-name'
+import { dataDirForRow, dataDirKeyForRow } from '@/lib/agent-identity'
 import { harnessIdForAgent } from '@/scripts/backfill-extra-mounts.mjs'
 
 const HOME = '/home/agent-identity-sites'
@@ -98,23 +99,53 @@ describe('identity sites on names that do not survive the trip', () => {
   })
 })
 
+describe('the row-keyed folder is one rule', () => {
+  // Services and routes look a row's folder up as
+  // guessDataDir(...dataDirKeyForRow(row)); the module states it as dataDirForRow.
+  it.each([
+    ...TABLE.flatMap(({ name, service }) => [{ name }, { name, serviceName: service }]),
+    { name: 'my_agent', serviceName: 'hermes-my_agent' },
+    { name: 'my_agent' },
+    { name: 'a.b', serviceName: 'hermes-a.b' },
+    { name: 'Scout', serviceName: 'hermes-Scout' },
+    { name: 'scout', serviceName: 'agent' },
+    { name: 'scout', serviceName: 'scout' },
+    { name: 'scout', serviceName: '' },
+    { name: 'personal', serviceName: 'agent' },
+  ])('$name / $serviceName', (row) => {
+    expect(guessDataDir(...dataDirKeyForRow(row))).toBe(dataDirForRow(row, HOME))
+    expect(harnessDataDir(row)).toBe(dataDirForRow(row, HOME))
+    expect(tuningDataDir(row)).toBe(dataDirForRow(row, HOME))
+  })
+})
+
 describe('identity is derived in one module', () => {
-  // An inline copy of a conversion: building an id, rebuilding a name, or
-  // joining an agent folder by hand.
-  const INLINE = [
-    /['"`]h_['"`]\s*\+/,
-    /`h_\$\{/,
-    /replace\(\/\^h_\//,
-    /startsWith\(['"`]h_['"`]\)/,
-    /replace\(\/\^hermes-\//,
-    /['"`]\.hermes-['"`]\s*\+/,
-    /`\.hermes-\$\{/,
-    /homedir\(\),\s*['"`]\.hermes['"`]\)/,
+  // An inline copy of a conversion, as one line of source can show it. Each
+  // rule names the files that may hold its form, and why.
+  const TEMPLATES = [
+    // Compose YAML, generated notes and error messages that spell the service out.
+    'lib/services/agent-deploy-templates.ts',
+    'lib/services/harness-compose.ts',
+    'lib/services/shared-vpn.ts',
+    'app/api/setup/deploy/route.ts',
   ]
-  // Files that may hold one, and why.
+  const RULES: Array<{ what: string; re: RegExp; allowed?: string[] }> = [
+    { what: 'an id built from the h_ prefix', re: /['"`]h_(['"`]|\$\{)/ },
+    { what: 'a pattern that strips the h_ prefix', re: /\/\^h_/ },
+    { what: 'a name rebuilt by turning _ into -', re: /replace(All)?\(\/_\/g?,\s*['"`]-['"`]\)/ },
+    { what: 'a pattern that strips the hermes- prefix', re: /\/\^hermes-/ },
+    { what: 'a service or container built from the hermes- prefix', re: /(?<!\.)\bhermes-\$\{|['"`]hermes-['"`]\s*\+/, allowed: TEMPLATES },
+    // `~/.hermes-${name}/` is text shown to the operator, not a path.
+    { what: 'an agent folder joined by hand', re: /(?<!~\/)\.hermes-(\$\{|['"`]\s*\+)/ },
+    // Comparing a directory entry against the name is a listing, not a join.
+    { what: 'the personal folder joined by hand', re: /^(?!.*[!=]==).*['"`]\.hermes['"`]/ },
+  ]
+  // Files that may hold any of them, and why.
   const ALLOWED = new Set([
     'lib/agent-identity.ts', // the module
     'lib/door-agent-name.ts', // loaded by a page, so it imports nothing
+    'scripts/backfill-extra-mounts.mjs', // runs without a build
+    'scripts/token-broker/rollout.mjs', // runs without a build
   ])
   const root = path.resolve(__dirname, '../..')
 
@@ -122,19 +153,29 @@ describe('identity is derived in one module', () => {
     return fs.readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((entry) => {
       const rel = `${dir}/${entry.name}`
       if (entry.isDirectory()) return entry.name === '__tests__' || entry.name === 'node_modules' ? [] : sources(rel)
-      return /\.ts$/.test(entry.name) && !/\.test\.ts$/.test(entry.name) ? [rel] : []
+      return /\.(ts|tsx|mjs)$/.test(entry.name) && !/\.test\.[a-z]+$/.test(entry.name) ? [rel] : []
     })
   }
 
-  it('no server file under app/ or lib/ carries an inline copy', () => {
+  function hitsIn(file: string, text: string): string[] {
     const hits: string[] = []
-    for (const file of [...sources('app'), ...sources('lib'), 'instrumentation.ts']) {
-      if (ALLOWED.has(file)) continue
-      fs.readFileSync(path.join(root, file), 'utf8').split('\n').forEach((line, i) => {
-        if (/^\s*(\/\/|\*|\/\*)/.test(line)) return
-        if (INLINE.some((re) => re.test(line))) hits.push(`${file}:${i + 1}: ${line.trim()}`)
-      })
-    }
+    text.split('\n').forEach((line, i) => {
+      if (/^\s*(\/\/|\*|\/\*)/.test(line)) return
+      for (const rule of RULES) {
+        if (rule.allowed?.includes(file)) continue
+        if (rule.re.test(line)) hits.push(`${file}:${i + 1}: ${rule.what}: ${line.trim()}`)
+      }
+    })
+    return hits
+  }
+
+  it('no source file under app/, lib/ or scripts/ carries an inline copy', () => {
+    const files = [...sources('app'), ...sources('lib'), ...sources('scripts'), 'instrumentation.ts']
+    // The walk reaches every kind of file it is meant to.
+    for (const ext of ['.ts', '.tsx', '.mjs']) expect(files.some((f) => f.endsWith(ext)), ext).toBe(true)
+    const hits = files
+      .filter((file) => !ALLOWED.has(file))
+      .flatMap((file) => hitsIn(file, fs.readFileSync(path.join(root, file), 'utf8')))
     expect(hits).toEqual([])
   })
 
@@ -142,15 +183,42 @@ describe('identity is derived in one module', () => {
     for (const line of [
       "const id = 'h_' + name.replace(/-/g, '_')",
       'const id = `h_${name}`',
+      "const id = ['h_', name].join('')",
       "const name = id.replace(/^h_/, '').replace(/_/g, '-')",
+      "const name = id.slice(2).replace(/_/g, '-')",
+      "const name = id.slice('h_'.length)",
       "if (ref.startsWith('h_')) return ref",
       "const name = container.replace(/^hermes-/, '')",
+      'const service = `hermes-${name}`',
+      "const container = 'hermes-' + name",
+      'throw new Error(`no hermes-${name} service`)',
       "path.join(home, '.hermes-' + name)",
       'path.join(os.homedir(), `.hermes-${name}`)',
       "path.join(os.homedir(), '.hermes')",
+      "    '.hermes',",
+      "  const dir = path.join(home, '.hermes')",
     ]) {
-      expect(INLINE.some((re) => re.test(line)), line).toBe(true)
+      expect(hitsIn('lib/services/example.ts', line), line).not.toEqual([])
     }
-    expect(INLINE.some((re) => re.test("import { idFromName } from '@/lib/agent-identity'"))).toBe(false)
+  })
+
+  it('the guard passes what is not a conversion', () => {
+    for (const line of [
+      "import { idFromName } from '@/lib/agent-identity'",
+      "matches: (containerName) => containerName.startsWith('hermes-'),",
+      "if (entry.name !== '.hermes' && !entry.name.startsWith('.hermes-')) continue",
+      '<span className="font-mono">{`~/.hermes-${slug}/`}</span>',
+      "return `${provider.toUpperCase().replace(/-/g, '_')}_API_KEY`",
+      "const binary = atob(encoded.replace(/-/g, '+').replace(/_/g, '/'))",
+      '// const id = `h_${name}`',
+    ]) {
+      expect(hitsIn('lib/services/example.ts', line), line).toEqual([])
+    }
+  })
+
+  it('a template file may spell the service out, and nothing else', () => {
+    expect(hitsIn('lib/services/harness-compose.ts', '    container_name: hermes-${agentName}')).toEqual([])
+    expect(hitsIn('lib/services/harness-compose.ts', 'const id = `h_${agentName}`')).not.toEqual([])
+    expect(hitsIn('lib/services/harness-compose.ts', 'path.join(home, `.hermes-${agentName}`)')).not.toEqual([])
   })
 })
