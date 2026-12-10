@@ -407,6 +407,21 @@ describe('what a Colibri start refuses, and what it only warns of', () => {
     expect(readSurfaceStatus(w.stateDir)?.state).not.toBe('live')
   })
 
+  it('[U:colibri-start] a stop for good that comes while the start is still under way fails the start with the reason, and is not told a second time', async () => {
+    const w = world(ASKS)
+    agentHasPosted(w)
+    // The member records cannot be read, so the start waits; and after the first look at the room the agent is taken out of it.
+    let looks = 0
+    const cutOff = transportWith(w, (nsid, res, req) => {
+      if (nsid === 'com.atproto.space.listWriters' && looks++ === 0) { w.bench.fake.removeMember(w.bench.room, w.bench.agent); w.bench.fake.revokeCredentials(w.bench.agent) }
+      return req.params?.space !== undefined && req.params.space !== w.bench.room && /listRepoOps|getLatestCommit/.test(nsid) ? { ok: false, status: 503, body: {} } : res
+    })
+    const err = await thrown(w.up({ transport: cutOff, guardWaitMs: 4000 }))
+    expect(err.message).toBe('Colibri: the room refused this account a credential')
+    expect(w.fatal).toEqual([])
+    expect(existsSync(lockFile(w))).toBe(false)
+  })
+
   it('[U:colibri-start] a post the room does not take while the agent runs is said in the log and counted for status', async () => {
     const w = world()
     const { shim, receipts } = await w.up({ statusEveryMs: 20 })
