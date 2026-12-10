@@ -21,9 +21,9 @@ import { colibriBench, STAFF_ROLE, type ColibriBench } from '../../../door/testi
 import { startEchoShim, type EchoShim } from '../../../door/testing/echo-shim.ts'
 import { assertFakeColibri } from '../../../door/testing/fake-colibri.ts'
 import { browse, FAKE_AGENT, FAKE_ROOM, startConsentServer, type ConsentServer } from '../../../door/testing/fake-consent-server.ts'
-import { consentCommand, DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, refusalOf, START_REFUSALS, START_WARNINGS, startStatusWriter, surfaceStatusFile, surfaceStatusLines, surfaceStatusOf, type SurfaceStatus } from '../colibri.ts'
+import { consentCommand, cursorFile, DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, refusalOf, START_REFUSALS, START_WARNINGS, startStatusWriter, surfaceStatusFile, surfaceStatusLines, surfaceStatusOf, type SurfaceStatus } from '../colibri.ts'
 import { colibriAnswerersOf, parseConfig, policyFor, type ColibriLabConfig } from '../config.ts'
-import { onSignal, openDoor, prepareStateDir, REPO_ROOT, start, startSecrets, startStatusFor, STOPPED_EARLY } from '../launch.ts'
+import { joinThenRead, onSignal, openDoor, prepareStateDir, REPO_ROOT, start, startSecrets, startStatusFor, STOPPED_EARLY } from '../launch.ts'
 import { announceLine, roomGuard, startRefusal, surfaceFor, type StartSurface } from '../surfaces.ts'
 
 // A made-up key of the right shape. The fake asks for no key proof.
@@ -43,8 +43,8 @@ interface World {
   slow?: ColibriTransport
   /** The surface a start makes for this config. `over` replaces the fake's transport. */
   surface(over?: { transport?: ColibriTransport; statusEveryMs?: number; guardWaitMs?: number; receipts?: ReceiptLog; closeWaitMs?: number; connector?: Record<string, unknown> }): StartSurface
-  /** A door on that surface, with an echo shim where the cell would be. Throws what a start would throw. */
-  up(over?: Parameters<World['surface']>[0]): Promise<{ surface: StartSurface; door: Door; shim: EchoShim; receipts: ReceiptLog }>
+  /** A door on that surface, with an echo shim where the cell would be. Throws what a start would throw. `beforeCell` runs with the door up and the cell not there yet. */
+  up(over?: Parameters<World['surface']>[0] & { beforeCell?: (receipts: ReceiptLog) => Promise<void> }): Promise<{ surface: StartSurface; door: Door; shim: EchoShim; receipts: ReceiptLog }>
 }
 
 const doors: { door: Door; shim: EchoShim }[] = []
@@ -99,20 +99,18 @@ function world(extra: Record<string, unknown> = {}, o: { admins?: (b: ColibriBen
       const surface = w.surface({ ...over, receipts })
       const brainToken = `cell-${randomBytes(8).toString('hex')}`
       const door = await createDoor({ policy: policyFor(config), connectors: [surface.connector], creds: surface.creds, live: surface.live, receipts, brainToken, sanitizer })
+      try { await over?.beforeCell?.(receipts) } catch (err) { await door.close(); throw err }
       const shim = await startEchoShim({ port: door.brainPort, token: brainToken })
       doors.push({ door, shim })
       await door.shimConnected()
+      // As the launcher does once the cell has joined the door.
+      surface.agentJoined?.()
       return { surface, door, shim, receipts }
     },
   }
   return w
 }
 
-/** What the agent has heard, as soon as it hears one thing more: the event itself, not a look at the clock. */
-const nextHeard = (shim: EchoShim): Promise<string[]> => new Promise((resolve) => {
-  const push = shim.heard.push.bind(shim.heard)
-  shim.heard.push = (...envs) => { const n = push(...envs); resolve(shim.heard.map((h) => h.text)); return n }
-})
 const lockFile = (w: World): string => `${w.env[GRANT_FILE_ENV]}.lock`
 const grantNow = (w: World): string => readFileSync(w.env[GRANT_FILE_ENV], 'utf8').trim()
 const texts = (w: World): string[] => w.bench.fake.records(w.bench.agent, w.bench.room).map((r) => String((r.value as { text?: string }).text))
@@ -193,7 +191,14 @@ describe('what a Colibri start refuses, and what it only warns of', () => {
     const why = "the room does not list the agent's account as a writer, so no request the agent posts there can be answered"
     const off = 'A room lists an account once it has posted there. A start posts one line as the agent for that, and colibri.announce is false, so nothing was posted'
     expect(guard(s, true).refuse).toBe(`${why}, and a tool that waits for an admin would never run. ${off}. Nothing but a start can post as the agent: set colibri.announce to true for one start`)
-    expect(guard(s, false)).toEqual({ warn: [`${why}. ${off}. No tool waits for an admin, so the agent is started all the same`], warned: ['warn-not-listed'] })
+    expect(guard(s, false)).toEqual({ warn: [`${why}. ${off}. No tool waits for an admin, so the agent is started all the same`], warned: ['warn-no-first-line'] })
+    // One word where the start posted nothing because that is switched off, another where it tried: what to do about each differs.
+    const tried: Array<Parameters<typeof roomGuard>[1]['announced']> = [{ reads: 5 }, { error: 'status 403' }]
+    expect([guard(s, true).code, roomGuard(s, { asks: true, admins: 2, waitedMs: 30_000, announced: 'off' }).code]).toEqual(['no-first-line', 'no-first-line'])
+    for (const announced of tried) {
+      expect(roomGuard(s, { asks: true, admins: 2, waitedMs: 30_000, announced }).code).toBe('not-listed')
+      expect(roomGuard(s, { asks: false, admins: 2, waitedMs: 30_000, announced }).warned).toEqual(['warn-not-listed'])
+    }
     expect(roomGuard(s, { asks: true, admins: 2, waitedMs: 30_000, announced: { reads: 5 } }).refuse).toBe(`${why}, and a tool that waits for an admin would never run. The start posted one line as the agent and read the room 5 more time(s), and the room still does not list it. Check that the agent's account may write in the room, and start again`)
     expect(roomGuard(s, { asks: true, admins: 2, waitedMs: 30_000, announced: { error: 'status 403' } }).refuse).toBe(`${why}, and a tool that waits for an admin would never run. The start tried to post one line as the agent, which lists an account that may write, and the post failed (status 403). Check that the agent's account may write in the room, and start again`)
   })
@@ -218,7 +223,7 @@ describe('what a Colibri start refuses, and what it only warns of', () => {
     expect(guard({ listed: true }, true).refuse).toBe("who can be heard in the room is not known: the community's member records were not read to their end in 30 seconds, so it cannot be told whether any admin's yes would be heard. Start again; if it says the same, the member records cannot be read with this grant")
     expect(guard({ listed: true }, false).warn).toEqual(["who can be heard in the room is not known: the community's member records were not read to their end in 30 seconds. No tool waits for an admin, so the agent is started all the same"])
     // Each refusal has its word, and each warning one in step with its line.
-    expect([guard({ listed: false, unheard: { count: 0, mayAnswer: 0, members: [] } }, true).code, guard({ listed: true, unheard: { count: 2, mayAnswer: 2, members: [] } }, true).code, guard({ listed: true }, true).code]).toEqual(['not-listed', 'no-approver-heard', 'members-unread'])
+    expect([guard({ listed: false, unheard: { count: 0, mayAnswer: 0, members: [] } }, true).code, guard({ listed: true, unheard: { count: 2, mayAnswer: 2, members: [] } }, true).code, guard({ listed: true }, true).code]).toEqual(['no-first-line', 'no-approver-heard', 'members-unread'])
     expect(guard({ listed: true }, false).warned).toEqual(['warn-members-unread'])
   })
 
@@ -711,19 +716,125 @@ describe('the grant of a running Colibri agent', () => {
     expect(readSurfaceStatus(w.stateDir)).toMatchObject({ state: 'closed' })
     // The cursor is kept too, so what was said meanwhile is delivered once.
     w.bench.fake.say(w.bench.alice, w.bench.room, { text: '@agent while you were out', mention: [w.bench.agent] })
-    // The room is not read again until the agent is there to be handed the message: a read that came
-    // before the agent connected would find nobody to hand it to, and the message would be dropped.
+    // The cell joins late: the door is up and the room is looked at a few times first. Nothing is handed
+    // on while nobody is in the cell, and no place moves, so the message is still there for the agent.
     const t = w.bench.fake.transport()
-    let agentIsThere!: () => void
-    const waited = new Promise<void>((resolve) => { agentIsThere = resolve })
+    let looks = 0
+    const counted: ColibriTransport = { refresh: (g, o) => t.refresh(g, o), credentialKey: () => t.credentialKey(), forget: () => t.forget(), xrpc: (req) => { if (req.nsid === 'com.atproto.space.listWriters') looks++; return t.xrpc(req) } }
     const connects = (): number => w.lines.filter((l) => l === 'colibri: connected').length
-    const held: ColibriTransport = { refresh: (g, o) => t.refresh(g, o), credentialKey: () => t.credentialKey(), forget: () => t.forget(), xrpc: async (req) => { if (connects() > 1) await waited; return t.xrpc(req) } }
-    const again = await w.up({ transport: held })
+    const again = await w.up({
+      transport: counted,
+      beforeCell: async (receipts) => {
+        const from = looks
+        const place = readFileSync(cursorFile(w.stateDir), 'utf8')
+        await expect.poll(() => looks - from, { timeout: 4000 }).toBeGreaterThanOrEqual(3)
+        expect(receipts.all().filter((r) => r.event.kind === 'inbound').map((r) => `${r.verdict}/${r.rule}`)).toEqual([])
+        // The place in the room has not moved, so nothing was used up before the agent could get it.
+        expect(readFileSync(cursorFile(w.stateDir), 'utf8')).toBe(place)
+        // And the wait is said: one word in the status file, a line of `status`, and a line in the log.
+        expect(readSurfaceStatus(w.stateDir)).toMatchObject({ state: 'live', waiting: 'waiting-for-agent' })
+        expect(surfaceStatusLines(readSurfaceStatus(w.stateDir))).toContain("agent: waiting-for-agent: the agent's cell has not joined the door yet, and nothing the room says is read until it has")
+        expect(w.lines.at(-1)).toBe("colibri: the room is not read until the agent's cell has joined the door (waiting-for-agent)")
+      },
+    })
+    expect(w.lines.at(-1)).toBe("colibri: the agent's cell has joined the door, and the room is read from here on")
+    await expect.poll(() => readSurfaceStatus(w.stateDir)?.waiting, { timeout: 4000 }).toBeUndefined()
     expect([again.surface.creds, connects()]).toEqual([{ colibri: { token: kept } }, 2])
-    expect(again.shim.heard).toEqual([])
-    const heard = nextHeard(again.shim)
-    agentIsThere()
-    expect(await heard).toEqual(['@agent while you were out'])
+    await expect.poll(() => again.shim.heard.map((h) => h.text), { timeout: 4000 }).toEqual(['@agent while you were out'])
+    // Once, and to a harness: beside it only the agent's own line from the first start, which is never answered.
+    const inbound = (): string[] => again.receipts.all().filter((r) => r.event.kind === 'inbound').map((r) => `${r.verdict}/${r.rule}`).sort()
+    expect(inbound()).toEqual(['deliver/addr.mention', 'drop/bots.no-self'])
+    // And not a second time, however often the room is read after that.
+    const from = looks
+    await expect.poll(() => looks - from, { timeout: 4000 }).toBeGreaterThanOrEqual(5)
+    expect([again.shim.heard.map((h) => h.text), inbound()]).toEqual([['@agent while you were out'], ['deliver/addr.mention', 'drop/bots.no-self']])
+  })
+
+  it('[U:colibri-start] the room is judged before anyone may listen, with the door\'s listener held: each refusal still refuses, nothing is handed on, and a refused start is not said to be waiting', async () => {
+    const never = (w: World): ColibriTransport => transportWith(w, (nsid, res, req) => (req.params?.space !== undefined && req.params.space !== w.bench.room && /listRepoOps|getLatestCommit/.test(nsid) ? { ok: false, status: 503, body: {} } : res))
+    const cases: Array<{ code: string; make: () => { w: World; transport?: ColibriTransport } }> = [
+      { code: 'no-first-line', make: () => ({ w: world(ASKS, { announce: false }) }) },
+      { code: 'not-listed', make: () => { const w = world(ASKS); return { w, transport: transportWith(w, (nsid, res) => (nsid === 'com.atproto.space.createRecord' ? { ...res, ok: false, status: 403, body: {} } : res)) } } },
+      { code: 'no-approver-heard', make: () => { const w = world(ASKS, { admins: () => ['did:plc:strangerstrangerstrangerst'] }); agentHasPosted(w); return { w } } },
+      { code: 'members-unread', make: () => { const w = world(ASKS); agentHasPosted(w); return { w, transport: never(w) } } },
+    ]
+    for (const { code, make } of cases) {
+      const { w, transport } = make()
+      // Someone the rules let in has spoken, and the door has offered its listener, as it does once the connect returns.
+      w.bench.fake.say(w.bench.alice, w.bench.room, { text: '@agent are you there', mention: [w.bench.agent] })
+      const s = w.surface(transport ? { transport } : {})
+      const handed: unknown[] = []
+      s.connector.onEvent((event) => { handed.push(event) })
+      const err = await thrown(s.connector.connect(s.creds.colibri!))
+      expect([code, refusalOf(err)]).toEqual([code, code])
+      expect(handed, code).toEqual([])
+      const status = readSurfaceStatus(w.stateDir)
+      expect([status?.refused, status?.waiting, existsSync(lockFile(w))], code).toEqual([code, undefined, false])
+      expect(w.lines.filter((l) => l.includes('waiting-for-agent')), code).toEqual([])
+    }
+  })
+
+  it('[U:colibri-start] a cell that never joins: the surface says it waits, hands nothing on, and a close lets go of the lock and takes the word back', async () => {
+    const w = world()
+    agentHasPosted(w)
+    w.bench.fake.say(w.bench.alice, w.bench.room, { text: '@agent hello', mention: [w.bench.agent] })
+    const s = w.surface()
+    const handed: unknown[] = []
+    await s.connector.connect(s.creds.colibri!)
+    s.connector.onEvent((event) => { handed.push(event) })
+    w.bench.fake.say(w.bench.alice, w.bench.room, { text: '@agent still there', mention: [w.bench.agent] })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(readSurfaceStatus(w.stateDir)).toMatchObject({ state: 'live', waiting: 'waiting-for-agent' })
+    expect(handed).toEqual([])
+    // What the launcher does when the cell did not reach the door in time: it closes the surface.
+    await s.close?.()
+    expect([readSurfaceStatus(w.stateDir)?.waiting, existsSync(lockFile(w)), handed]).toEqual([undefined, false, []])
+  })
+
+  it('[U:colibri-start] the door is told the cell has joined only after every cell has, and is not told when one does not', async () => {
+    const order: string[] = []
+    const told = { agentJoined: () => { order.push('told') } }
+    await joinThenRead(told, [async () => { order.push('first') }, async () => { await new Promise((r) => setTimeout(r, 5)); order.push('second') }])
+    expect(order).toEqual(['first', 'second', 'told'])
+    order.length = 0
+    await expect(joinThenRead(told, [async () => { order.push('first') }, async () => { throw new Error('the cell did not reach the door in time') }])).rejects.toThrow('did not reach the door')
+    expect(order).toEqual(['first'])
+    // A surface that hands on from its connect has nothing to be told.
+    await joinThenRead({}, [async () => {}])
+    await joinThenRead(undefined, [async () => {}])
+
+    // With the surface of a Colibri start: what was said while the agent was down is handed on once the cells have joined, and not before.
+    const w = world()
+    agentHasPosted(w)
+    const s = w.surface()
+    const handed: unknown[] = []
+    await s.connector.connect(s.creds.colibri!)
+    s.connector.onEvent((event) => { handed.push(event) })
+    w.bench.fake.say(w.bench.alice, w.bench.room, { text: '@agent hello', mention: [w.bench.agent] })
+    try {
+      await joinThenRead(s, [async () => { await new Promise((r) => setTimeout(r, 150)); expect(handed).toEqual([]) }])
+      for (let i = 0; i < 100 && handed.length === 0; i++) await new Promise((r) => setTimeout(r, 20))
+      expect(handed).toHaveLength(1)
+      expect(readSurfaceStatus(w.stateDir)?.waiting).toBeUndefined()
+    } finally { await s.close?.() }
+  })
+
+  it('[U:colibri-start] told twice that the cell has joined, the door listens once: a message is handed on once', async () => {
+    const w = world()
+    agentHasPosted(w)
+    const s = w.surface()
+    const handed: unknown[] = []
+    await s.connector.connect(s.creds.colibri!)
+    s.connector.onEvent((event) => { handed.push(event) })
+    try {
+      s.agentJoined?.()
+      s.agentJoined?.()
+      w.bench.fake.say(w.bench.alice, w.bench.room, { text: '@agent hello', mention: [w.bench.agent] })
+      for (let i = 0; i < 100 && handed.length === 0; i++) await new Promise((r) => setTimeout(r, 20))
+      await new Promise((r) => setTimeout(r, 150))
+      expect(handed).toHaveLength(1)
+      expect(w.lines.filter((l) => l.includes('has joined the door, and the room is read from here on'))).toHaveLength(1)
+    } finally { await s.close?.() }
   })
 
   it('[U:colibri-start] a grant that cannot be written is said in plain words and shown by status, and the run goes on', async () => {
@@ -768,7 +879,8 @@ describe('why a Colibri start was refused or what it warned of, as one word', ()
       })
       return wordOf(w, { transport: cutOff, guardWaitMs: 4000 })
     }],
-    ['not-listed', () => wordOf(world(ASKS, { announce: false }))],
+    ['no-first-line', () => wordOf(world(ASKS, { announce: false }))],
+    ['not-listed', () => { const w = world(ASKS); return wordOf(w, { transport: transportWith(w, (nsid, res) => (nsid === 'com.atproto.space.createRecord' ? { ...res, ok: false, status: 403, body: {} } : res)) }) }],
     ['no-approver-heard', () => { const w = world(ASKS); agentHasPosted(w); w.bench.fake.downHosts.add(w.bench.root); return wordOf(w) }],
     ['members-unread', () => { const w = world(ASKS); agentHasPosted(w); return wordOf(w, { transport: membersUnread(w) }) }],
     // A start that ends for a reason the launcher has no word for still says so in the file.
@@ -805,7 +917,11 @@ describe('why a Colibri start was refused or what it warned of, as one word', ()
 
     const unlisted = world({}, { announce: false })
     await unlisted.up()
-    expect(readSurfaceStatus(unlisted.stateDir)?.warned).toEqual(['warn-not-listed'])
+    expect(readSurfaceStatus(unlisted.stateDir)?.warned).toEqual(['warn-no-first-line'])
+
+    const turnedAway = world()
+    await turnedAway.up({ transport: transportWith(turnedAway, (nsid, res) => (nsid === 'com.atproto.space.createRecord' ? { ...res, ok: false, status: 403, body: {} } : res)) })
+    expect(readSurfaceStatus(turnedAway.stateDir)?.warned).toEqual(['warn-not-listed'])
 
     const unread = world()
     agentHasPosted(unread)
@@ -822,6 +938,7 @@ describe('why a Colibri start was refused or what it warned of, as one word', ()
     const guard = (s: Parameters<typeof roomGuard>[0]): string[] => roomGuard(s, { asks: false, admins: 2, waitedMs: 30_000 }).warned
     const given = [
       ...guard({ listed: false, unheard: { count: 0, mayAnswer: 0, members: [] } }),
+      ...roomGuard({ listed: false, unheard: { count: 0, mayAnswer: 0, members: [] } }, { asks: false, admins: 2, waitedMs: 30_000, announced: { reads: 5 } }).warned,
       ...guard({ listed: true }),
       ...guard({ listed: true, unheard: { count: 2, mayAnswer: 2, members: [] } }),
       ...guard({ listed: true, unheard: { count: 3, mayAnswer: 1, members: [], partial: true, stale: true } }),

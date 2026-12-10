@@ -13,6 +13,18 @@ export const CHANNEL_DEFAULTS: ChannelRules = { anyoneInChannel: false, tools: '
 /** How many channels one agent may be in. */
 export const MAX_CHANNELS = 10
 
+// An account on Colibri: a did:plc of 24 lower-case base32 characters, or a did:web of a lower-case host (with %3A before a port).
+const HOST_LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+export const COLIBRI_ACCOUNT = new RegExp(`^did:(?:plc:[a-z2-7]{24}|web:${HOST_LABEL}(?:\\.${HOST_LABEL})*(?:%3A\\d{1,5})?)$`)
+// A channel's space: its type is a kind of channel (`social.colibri.beta.channel.text`). The community's
+// member records sit in a space too (`...community.members/self`), and that is not a room.
+export const COLIBRI_SPACE = /^at:space\/(did:[^/\s]+)\/social\.colibri\.beta\.channel\.[a-z][a-z0-9]*\/[^/\s]+$/
+/** Whether `space` is a channel's space whose community is an account: what the parser takes as `colibri.space`. */
+export function isColibriChannel(space: string): boolean {
+  const community = COLIBRI_SPACE.exec(space)?.[1]
+  return community !== undefined && COLIBRI_ACCOUNT.test(community)
+}
+
 /**
  * What every chat surface has a setting for, under one set of names: the agent's own room, who is
  * an admin, who is heard, and how other bots are heard. The policy, the text the agent is told and

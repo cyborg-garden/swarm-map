@@ -164,6 +164,14 @@ describe('making an agent on Colibri', () => {
     expect([named.status, named.json]).toEqual([201, { id: 'h_pi_two', name: 'pi-two', runtime: 'pi', surface: 'discord' }])
   })
 
+  it('says which surfaces it makes agents on, for the form that makes one: both with the switch on, Discord alone with it off or set to anything but 1', async () => {
+    expect((await call('./door/route.ts', 'GET', undefined, undefined, {})).json).toEqual({ surfaces: ['discord', 'colibri'] })
+    for (const value of ['', '0', 'true', 'on']) {
+      vi.stubEnv(COLIBRI_SWITCH, value)
+      expect((await call('./door/route.ts', 'GET', undefined, undefined, {})).json, value).toEqual({ surfaces: ['discord'] })
+    }
+  })
+
   it('refuses a surface it has no door for', async () => {
     const r = await create('matrix', 'pi-one', SIGN_IN)
     expect([r.status, r.json.error]).toEqual([400, 'Swarm Map has no door for "matrix". Only: discord, colibri'])

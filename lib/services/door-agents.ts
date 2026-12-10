@@ -45,7 +45,7 @@ import type { DoorLauncher, GrantChild, LauncherGrantEvent, SupervisedApp } from
 import { tailLogFile } from './harness'
 import {
   COLIBRI_GUIDANCE, COLIBRI_NOT_OFFERED, colibriCodesIn, colibriEnabled, colibriGrantCommand, colibriRoomView, colibriSecretEnv, colibriSecretFiles, colibriSignedIn,
-  colibriPageLines, colibriPageSecretProblems, colibriSecretPlaceProblems, CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, consentUrlProblem, prepareColibriSecrets, REVOKE_GUIDANCE, SIGN_IN_FIRST,
+  COLIBRI_STOP_SAYS_MORE, colibriPageLines, colibriPageRoom, colibriPageSecretProblems, colibriSecretPlaceProblems, CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, consentUrlProblem, prepareColibriSecrets, REVOKE_GUIDANCE, SIGN_IN_FIRST,
   type ColibriConsentView, type ColibriRoomView, type ColibriSecretFiles, type ColibriSignOutView,
 } from './door-colibri'
 import {
@@ -529,7 +529,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
       dryRun: view.dryRun ? { ...view.dryRun, lines: colibriPageLines(view.dryRun.lines, { ready: view.dryRun.result === 'ready' }) } : null,
       problems: { rules: view.problems.rules, secrets: colibriPageSecretProblems(view.problems.secrets, place) },
       supervisor: { command: view.supervisor.command },
-      colibri: { signIn: { stored: view.colibri.signIn.stored }, consent: this.consentViewOf(id), room: view.colibri.room },
+      colibri: { signIn: { stored: view.colibri.signIn.stored }, consent: this.consentViewOf(id), room: colibriPageRoom(view.colibri.room) },
     }
   }
 
@@ -599,9 +599,9 @@ export class DoorAgentService implements DoorRuntimeAdapter {
       const misplaced = prepareColibriSecrets(files, this.repoRoot)
       if (misplaced.length > 0) throw new DoorError(422, 'Not started. The sign-in files cannot be kept where Swarm Map keeps its data', misplaced)
       const consent = this.launcher.consent?.bind(this.launcher)
-      if (!consent) throw new DoorError(500, 'Not started. This launcher cannot sign in as the bot')
+      if (!consent) throw new DoorError(500, 'Not started. This version of Swarm Map cannot sign in as the bot')
       const noNode = this.launcher.nodeProblem()
-      if (noNode) throw new DoorError(422, 'Not started. Node cannot be used to run the launcher', [noNode])
+      if (noNode) throw new DoorError(422, 'Not started. Node cannot be used to run the sign-in', [noNode])
       const p = this.render(record)
 
       const who = opts.who ?? SYSTEM_ACTOR
@@ -634,7 +634,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
       try { child = consent({ configPath: p.config, env: colibriSecretEnv(files), onEvent }) } catch {
         // No child was started, so there is no sign-in to wait for or to cancel.
         this.consents.delete(id)
-        throw new DoorError(500, 'Not started. The launcher could not be run')
+        throw new DoorError(500, 'Not started. The sign-in could not be run')
       }
       job.child = child
       // An address that was refused before the child was in hand.
@@ -720,9 +720,9 @@ export class DoorAgentService implements DoorRuntimeAdapter {
       const problems = rulesProblems(record)
       if (problems.length > 0) throw new DoorError(422, 'Not signed out. Fill in the rules first', problems)
       const revoke = this.launcher.revoke?.bind(this.launcher)
-      if (!revoke) throw new DoorError(500, 'Not signed out. This launcher cannot sign the bot out')
+      if (!revoke) throw new DoorError(500, 'Not signed out. This version of Swarm Map cannot sign the bot out')
       const noNode = this.launcher.nodeProblem()
-      if (noNode) throw new DoorError(422, 'Not signed out. Node cannot be used to run the launcher', [noNode])
+      if (noNode) throw new DoorError(422, 'Not signed out. Node cannot be used to run the sign-out', [noNode])
       const p = this.render(record)
       const files = this.signInFiles(id)
       const { events } = await revoke({ configPath: p.config, env: colibriSecretEnv(files), local })
@@ -913,7 +913,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
       if (isColibriRecord(current) && fs.existsSync(this.signInFiles(id).grantFile)) {
         const [was, next] = [current.rules.colibri, (checked.rules as ColibriDoorRecord['rules']).colibri]
         if (was.did !== next.did || was.space !== next.space || was.plcUrl !== next.plcUrl) {
-          throw new DoorError(409, 'Not saved. The stored sign-in was given by the bot account for the room on record, and would not fit the new one. Sign the bot out first, then save again')
+          throw new DoorError(409, 'Not saved. The stored sign-in was given by the bot account for the channel on record, and would not fit the new one. Sign the bot out first, then save again')
         }
       }
       // The check held the rules to the record's own surface, so what is stored is a record of the same kind.
@@ -937,7 +937,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
             () => 'It was started again on the rules it had',
             (err) => `It stopped, and could not be started again: ${err instanceof Error ? err.message : 'unknown error'}`,
           )
-          throw new DoorError(500, `Not saved. The door could not be stopped cleanly, so the rules on record are unchanged. ${back}. The Logs tab and the launcher's \`stop\` command say more`)
+          throw new DoorError(500, `Not saved. The door could not be stopped cleanly, so the rules on record are unchanged. ${back}. ${isColibriRecord(current) ? COLIBRI_STOP_SAYS_MORE : "The Logs tab and the launcher's `stop` command say more"}`)
         }
       }
       this.writeRecord(next)
@@ -1076,7 +1076,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     const p = doorAgentPaths(this.dataDir, record.id)
     if (!fs.existsSync(p.config)) this.render(record)
     const { ok } = await this.launcher.stop({ configPath: p.config, stateDir: p.stateDir })
-    if (!ok) throw new DoorError(500, 'The door could not be stopped cleanly. The Logs tab and the launcher\'s `stop` command say more')
+    if (!ok) throw new DoorError(500, `The door could not be stopped cleanly. ${isColibriRecord(record) ? COLIBRI_STOP_SAYS_MORE : "The Logs tab and the launcher's `stop` command say more"}`)
     // Nothing this page started is running any more.
     fs.rmSync(p.startedByPage, { force: true })
   }

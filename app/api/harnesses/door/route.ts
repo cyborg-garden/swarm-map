@@ -3,6 +3,17 @@ import { services } from '@/lib/services'
 import { actorName } from '@/lib/auth/identity'
 import { doorErrorResponse } from '@/lib/harness-ref'
 import { refuseForeignRequest } from '@/lib/auth/own-page'
+import { colibriEnabled } from '@/lib/services/door-colibri'
+
+/**
+ * The chat surfaces a door agent can be made on here: Discord, and Colibri
+ * where SWARM_MAP_COLIBRI is 1. The form that makes an agent asks this, so
+ * that what it offers is what the server will take. It changes nothing: a
+ * create is checked against the switch again when it is made.
+ */
+export async function GET() {
+  return NextResponse.json({ surfaces: colibriEnabled() ? ['discord', 'colibri'] : ['discord'] })
+}
 
 /**
  * Make a draft door agent from a name, a harness and one line about what it

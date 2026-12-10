@@ -309,7 +309,9 @@ export const START_REFUSALS = [
   'sign-in-failed',
   /** The connector stopped, or the start was stopped, before the room was judged. */
   'stopped-early',
-  /** A tool waits for an admin, and the room does not list the agent as a writer. */
+  /** A tool waits for an admin, the room does not list the agent as a writer, and the start posted nothing for that: `colibri.announce` is false. */
+  'no-first-line',
+  /** A tool waits for an admin, and the room does not list the agent as a writer though the start tried: its one line was refused, or was posted and the room still does not list it. */
   'not-listed',
   /** A tool waits for an admin, and no admin can be heard. */
   'no-approver-heard',
@@ -320,8 +322,8 @@ export const START_REFUSALS = [
 ] as const
 export type StartRefusal = (typeof START_REFUSALS)[number]
 
-/** What a start on Colibri warned of and went on, each as one word. The same findings as the refusals, where no tool waits for an admin, and three that never refuse. */
-export const START_WARNINGS = ['warn-not-listed', 'warn-no-approver-heard', 'warn-members-unread', 'warn-approvers-unheard', 'warn-roles-withheld', 'warn-members-stale'] as const
+/** What a start on Colibri warned of and went on, each as one word. The same findings as the refusals, where no tool waits for an admin, and three that never refuse. `warn-no-first-line` and `warn-not-listed` are told apart as the two refusals are. */
+export const START_WARNINGS = ['warn-no-first-line', 'warn-not-listed', 'warn-no-approver-heard', 'warn-members-unread', 'warn-approvers-unheard', 'warn-roles-withheld', 'warn-members-stale'] as const
 export type StartWarning = (typeof START_WARNINGS)[number]
 
 /** A start on Colibri that was refused, with its word. The message is the sentence, as before. */
@@ -368,7 +370,15 @@ export interface SurfaceStatus {
   refused?: StartRefusal
   /** What the start warned of and went on, each as one word (START_WARNINGS). Absent when it warned of nothing. */
   warned?: StartWarning[]
+  /**
+   * Present while the room was judged fit and the agent's cell has not joined the door yet: nothing the
+   * room says is read until it has. Gone once the cell has joined, and in a start that failed.
+   */
+  waiting?: typeof WAITING_FOR_AGENT
 }
+
+/** The word the status file holds while a start waits for the agent's cell to join the door. */
+export const WAITING_FOR_AGENT = 'waiting-for-agent'
 
 const ACCOUNT = /did:[a-z]+:[A-Za-z0-9._:%-]+/g
 
@@ -452,7 +462,7 @@ export function startStatusWriter(o: { stateDir: string; read: () => Omit<Surfac
     const known = o.read()
     const text = JSON.stringify(known)
     if (text === written) return
-    const headNow = JSON.stringify([known.state, known.why, known.listed, known.announced, known.refused, known.warned])
+    const headNow = JSON.stringify([known.state, known.why, known.listed, known.announced, known.refused, known.warned, known.waiting])
     if (!force && headNow === head && now() - writtenAt < everyMs) return
     if (!writeSurfaceStatus(o.stateDir, known, now())) {
       if (!failed) o.log?.('colibri: what the connector knows could not be written for `status`; the agent runs on')
@@ -476,10 +486,11 @@ export function readSurfaceStatus(stateDir: string): SurfaceStatus | undefined {
     const v = JSON.parse(readFileSync(surfaceStatusFile(stateDir), 'utf8')) as SurfaceStatus | null
     if (v === null || typeof v !== 'object' || v.surface !== 'colibri' || typeof v.state !== 'string' || typeof v.at !== 'string' || v.dropped === null || typeof v.dropped !== 'object') return undefined
     // A word this code does not know is not handed on as one: a refusal it cannot name is `failed`, and such a warning is left out.
-    const { refused, warned, ...rest } = v as SurfaceStatus & { refused?: unknown; warned?: unknown }
+    const { refused, warned, waiting, ...rest } = v as SurfaceStatus & { refused?: unknown; warned?: unknown; waiting?: unknown }
     const warnings = Array.isArray(warned) ? START_WARNINGS.filter((w) => warned.includes(w)) : []
     return {
       ...rest,
+      ...(waiting === WAITING_FOR_AGENT ? { waiting: WAITING_FOR_AGENT } : {}),
       ...(refused === undefined ? {} : { refused: START_REFUSALS.find((r) => r === refused) ?? 'failed' }),
       ...(warnings.length > 0 ? { warned: warnings } : {}),
     }
@@ -509,6 +520,7 @@ export function surfaceStatusLines(s: SurfaceStatus | undefined): string[] {
   if (s.announced) lines.push('announced: this start posted one line as the agent, because the room did not list it')
   if (s.failedPosts) lines.push(`posts: ${many(s.failedPosts, 'post or reaction', 'posts or reactions')} of the agent's could not be made; the log says why`)
   if (s.grantStored === false) lines.push('grant: the newest grant could NOT be written to its file. Once this run stops, a new consent is needed')
+  if (s.waiting) lines.push(`agent: ${s.waiting}: the agent's cell has not joined the door yet, and nothing the room says is read until it has`)
   if (s.refused) lines.push(`start: refused (code=${s.refused}); the log has the line that says why`)
   if (s.warned) lines.push(`start: warned of ${many(s.warned.length, 'thing', 'things')} and went on (${s.warned.map((w) => `code=${w}`).join(', ')}); the log has a line for each`)
   return lines

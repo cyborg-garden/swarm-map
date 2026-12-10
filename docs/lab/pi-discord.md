@@ -113,7 +113,7 @@ server, the channel or a person and choose **Copy ID**.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `harness` | `"pi"` | Which harness sits in the cell: `"pi"`, `"letta-code"` or `"opencode"`. A config without it is a Pi config, as it always was |
+| `harness` | `"pi"` | Which harness sits in the cell: `"pi"`, `"letta-code"` or `"opencode"`. A config without it is a Pi config |
 | `persona.name` | the `agentId` | What the agent calls itself. One line, up to 40 characters |
 | `persona.description` | empty | One line about what it is for, up to 600 characters. It cannot give the agent an ability |
 | `persona.document` | none | Who the agent is and how it talks, in Markdown, up to 8 KB. See [`persona-memory.md`](persona-memory.md) |
@@ -284,7 +284,7 @@ the policy, so neither changes the policy's hash.
 When `discord.perChannel` gives a channel fewer tools than the agent's own (`"web-only"` or
 `"none"`) and the agent's own channel has a shell or file tool, `start` starts two cells:
 
-- **The agent's own cell**, as it always was, for its own channel and every channel that inherits its tools.
+- **The agent's own cell**, for its own channel and every channel that inherits its tools.
 - **A second cell**, for the channels with fewer tools, and their threads. Pi there is started with
   the web, search and the notes tool only, all three carried out by the door. Its shim declares only
   those at hello, and the door takes no other: a second cell that declares a shell or file tool is

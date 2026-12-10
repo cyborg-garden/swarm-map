@@ -32,6 +32,7 @@ import { BUDGET_HINT, BUDGET_LABEL } from '@/lib/budget-copy'
 import { busyRefusal, failedRestarts, requestRestart, restartAnyway, restartFailureMessage } from '@/lib/restart-outcome'
 import { isDoorRuntime } from '@/lib/services/runtime-adapter'
 import { DoorAgentPage } from '@/components/harness/door-agent-page'
+import { ColibriAgentPage } from '@/components/harness/colibri-agent-page'
 
 type PairingUser = {
   userId: string
@@ -153,6 +154,8 @@ export default function HarnessDetailPage({ params }: { params: Promise<{ id: st
   const { data: harness, loading } = useApi<Harness>(`/api/harnesses/${id}`)
   if (loading) return <p className="text-muted-foreground">Loading...</p>
   // An agent behind a door has a page of its own, with only the tabs that apply to it.
+  // One on Colibri has its own: the server says where an agent is, and answers for that page only where Colibri is switched on.
+  if (harness && isDoorRuntime(harness.runtime) && harness.platform === 'colibri') return <ColibriAgentPage harness={harness} />
   if (harness && isDoorRuntime(harness.runtime)) return <DoorAgentPage harness={harness} />
   return <HermesHarnessDetailPage id={id} />
 }

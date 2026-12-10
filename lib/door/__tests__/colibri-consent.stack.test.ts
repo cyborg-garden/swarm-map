@@ -184,6 +184,8 @@ describe.skipIf(!netPath)('Colibri consent on a real local stack', () => {
     const shim = await startEchoShim({ port: door.brainPort, token: brainToken })
     try {
       await door.shimConnected()
+      // As the launcher does once the cell has joined the door.
+      surface.agentJoined?.()
       // The room lists the agent since its first start, so nothing is posted and there is nothing to warn of.
       expect(lines.filter((l) => l.includes('WARNING'))).toEqual([])
       expect(readSurfaceStatus(stateDir)).toMatchObject({ surface: 'colibri', state: 'live', listed: true })

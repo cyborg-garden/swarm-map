@@ -113,7 +113,8 @@ The services can hold, check, render and start a door agent in a Colibri channel
 [the Colibri connector](colibri.md)) behind a switch. The switch is `SWARM_MAP_COLIBRI` in Swarm
 Map's environment. Only `1` is on, and off is the default. This is the services layer
 (`lib/services/door-colibri.ts`, `door-record.ts`, `door-agents.ts`) and the routes under
-[Signing in as the bot](#signing-in-as-the-bot). No page draws a Colibri agent yet.
+[Signing in as the bot](#signing-in-as-the-bot). The screens are under
+[From the dashboard](#from-the-dashboard).
 
 **With the switch off:**
 
@@ -164,6 +165,88 @@ Map's environment. Only `1` is on, and off is the default. This is the services 
 made-up secrets, and runs the rendered start script through the real command as far as its
 first refusal.
 
+### From the dashboard
+
+With the switch on, an agent on Colibri is made, signed in, started, stopped, signed out and
+removed from the Harnesses page.
+
+- **The form.** **Add door agent** asks the server which chat surfaces it makes agents on
+  (`GET /api/harnesses/door`, `{ surfaces }`). Where the answer names Colibri the form first asks
+  where the agent will be: Discord or Colibri. Where it does not, the form is the Discord one,
+  element for element. The switch is read on the server only, and the create checks it again:
+  nothing in the browser turns Colibri on. With Colibri chosen the form asks for the name, and
+  keeps the harness and the description under **More**.
+- **Which page.** The fleet row of an agent says where it is (`platform`). An agent on Colibri
+  gets the Colibri page; every other door agent gets the door agent page.
+
+#### The page of an agent on Colibri
+
+`components/harness/colibri-agent-page.tsx`. It shows, and no more:
+
+- **One line of status**: not set up, changes not saved, one thing still needed, ready to sign
+  in, waiting for the approval, signed in, starting and waiting for the agent to join, or
+  running since when.
+- **Three fields**: the bot account, the channel, and who can approve. Each is checked as it is
+  typed by the pattern the launcher's parser holds it to (`lib/lab/pi-discord/channels.ts`). A
+  handle typed for the bot account is said to be a handle, and a web link pasted for the channel
+  is said not to be taken yet: only the account id and the space reference are saved. Nothing is
+  looked up over the network.
+- **One button**, for the next step, chosen by the page: **Save** while there are changes or
+  something is still to fill in, **Sign in as the bot**, **Start**, **Stop**.
+- **One card**, when something needs doing: why a save, a sign-in, a start or a sign-out was
+  refused, or that the model is still to choose. Where a start is refused for several reasons
+  the card shows the one to act on first: the sign-in, then the channel listing the bot, then
+  who can approve, then the rest. Every word a route can
+  return has a sentence in the page's own words (`COLIBRI_PAGE_GUIDANCE` for a start, and the
+  sign-in and sign-out tables): it says bot account, channel and who can approve, names the
+  page's own button and toggle, and uses no other name for those things. What a terminal is
+  told keeps the launcher's words. The hints show what an account id and a channel reference look like, with made-up
+  values, and say nothing of where another app shows them. While the agent runs and nothing needs doing,
+  the card says who it hears and how many of the people listed it cannot hear yet, as counts.
+
+Everything else is under **More**, closed, each part closed in turn: the model and budget, who
+else is heard, the persona, the tools, details of the cell and the room, the log, the receipts,
+the supervisor command, and signing out and removing.
+
+- **Signing in.** The page posts to `.../door/consent` and opens nothing itself. The address
+  comes with the page's view, and the page makes one link of it, **Open the sign-in tab**
+  (`noopener noreferrer`), which the operator clicks: a tab opened by an answer and not by a
+  click is one a browser may block. The page looks at the address again before it is a link, and
+  one that is not `https:` is a plain card and no link. While it waits the page asks
+  `GET .../door/consent`: one request at a time, two seconds after the last answer, twice as
+  long after each answer that fails up to thirty seconds, and not while the tab is hidden. A
+  settled answer makes the page read its view again; what the page shows of the sign-in is
+  what that view says, and nothing it remembers. **Cancel** is offered while it waits. The
+  address is a link's target only and is not written on the page.
+- **A refused save.** The reasons come under the names of settings. The page shows no name and
+  none of those sentences: `components/harness/colibri-save-problems.ts` has, for each setting
+  the check can name, the field it is filled in at, where that field is, and one sentence for
+  what it needs. The card names the first field, where it is, and what is wrong; the others
+  are said under their fields, or at the top of a part that draws its fields with a card of
+  its own. A setting the page does not know is one general sentence that names nothing. The
+  test gets its lines from the check itself, by setting each part of a whole record wrong in
+  turn. What cannot be added to who can approve (the bot account itself, or what is no
+  account id) stays in the box with the reason under it.
+- **While a sign-in waits** the link and **Cancel** stay whatever else is changed, the three
+  fields are locked with one line that says why, and **Save** comes back once the sign-in is
+  settled.
+- **Refusals.** A card shows the sentence the route gives for the word, as it is. The page reads
+  the word and never the sentence. The lines a refused start answers with are not drawn: the
+  refusal is read from `GET .../door/colibri`, where each line is a word and its sentence, or the
+  one fixed sentence.
+- **Signing out and removing** are asked about first. Sign out is switched off while the agent
+  runs. Remove is switched off while the bot is signed in, and says to sign it out first. Where
+  the route says the stored sign-in cannot be ended from here, the card offers to clear it on
+  this machine, which is asked about too.
+- **The header.** Every request that makes an agent on Colibri, or signs its bot in or out,
+  carries `X-SM-Door: sign-in`.
+- **With the switch off**, the page of a Colibri agent already on disk shows the route's one
+  sentence and a Remove button.
+
+`components/harness/colibri-agent-page.test.tsx` covers each of these, and
+`components/harness/door-discord-screens-unchanged.test.tsx` holds the Discord form and page to
+a stored snapshot of their markup, with the switch off and on.
+
 ### Signing in as the bot
 
 An agent on Colibri signs in with a grant that a person gives once, in a browser, signed in as
@@ -173,6 +256,7 @@ all answer 409 while the switch is off.
 
 | Route | Does |
 |---|---|
+| `GET /api/harnesses/door` | Which surfaces an agent can be made on here: `discord`, and `colibri` with the switch on. This one answers with the switch off too |
 | `POST /api/harnesses/door` with `surface: "colibri"` | Make a draft agent on Colibri, for a Swarm Map page only (see below). With the switch off: 400, in one sentence |
 | `GET /api/harnesses/:id/door/colibri` | The record, status and usage as for any door agent, whether a sign-in is stored, how a sign-in stands, and what the door last wrote about the room |
 | `POST /api/harnesses/:id/door/consent` | Start a sign-in. Answers 202 with the address of the consent page |
@@ -258,7 +342,11 @@ routes have no pasted answer.
 
 **What is not verified.**
 
-- No page calls these routes yet, and no test drives them from a browser.
+- No test in the repo drives the pages from a browser: the repo carries no headless browser.
+  The pages are tested as components, with the routes stubbed. How they look is checked by eye
+  on screenshots taken with a headless browser kept outside the repo, at 1280 and 390 wide,
+  light and dark, with the page route answered by made-up views for the states that need a
+  sign-in or a running cell.
 - No test runs a sign-in through the routes or the service against a real AT Protocol server or
   a real account. The service is tested with a stub child, and with the launcher's own code as
   a real child against a fake sign-in server on 127.0.0.1

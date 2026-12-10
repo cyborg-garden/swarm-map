@@ -15,6 +15,13 @@
 //     request of an unlisted agent can be answered. Nothing but this process
 //     posts as the agent, so where the room does not list it the start posts
 //     one fixed line (announceLine) and reads again.
+//   - The door's listener is kept back until the cell has joined the door
+//     (agentJoined). With nobody listening the connector hands nothing on and
+//     moves no place, so what is said meanwhile waits in the room for the agent.
+//     The wait is said in the log and in the status file (waiting-for-agent).
+//     It ends when the launcher says the cell has joined, or when the launcher
+//     gives up on the cell and closes the surface, as for any cell that never
+//     comes up.
 //   - What the connector knows is written to the state folder for `status`.
 //   - Closing it, however the run ends, lets go of the lock and keeps the grant.
 import { lstatSync } from 'node:fs'
@@ -26,7 +33,7 @@ import { createColibriHttpTransport, type Resolver } from '../../door/connectors
 import { ColibriConnectRefused, createColibriConnector, type ColibriOptions, type ColibriStatus, type ColibriTransport } from '../../door/connectors/colibri.ts'
 import { createDiscordConnector } from '../../door/connectors/discord.ts'
 import type { ReceiptLog } from '../../door/receipts.ts'
-import { clearSurfaceStatus, createCursorStore, DPOP_FILE_ENV, GRANT_FILE_ENV, grantFileProblem, openGrantStore, readDpopKey, refusalOf, refusedStatus, StartRefused, startStatusWriter, storedGrantProblem, surfaceStatusOf, withCode, writeSurfaceStatus, type GrantStore, type StartRefusal, type StartWarning, type SurfaceStatus } from './colibri.ts'
+import { clearSurfaceStatus, createCursorStore, DPOP_FILE_ENV, GRANT_FILE_ENV, grantFileProblem, openGrantStore, readDpopKey, refusalOf, refusedStatus, StartRefused, startStatusWriter, storedGrantProblem, surfaceStatusOf, WAITING_FOR_AGENT, withCode, writeSurfaceStatus, type GrantStore, type StartRefusal, type StartWarning, type SurfaceStatus } from './colibri.ts'
 import { approvalSecondsOf, channelIdsOf, colibriAnswerersOf, policyFor, type ColibriLabConfig, type LabConfig } from './config.ts'
 import type { StartOptions } from './launch.ts'
 import { secretFilePlaceProblem, secretFolderProblem } from './secrets.ts'
@@ -44,6 +51,11 @@ export interface StartSurface {
    * for a start that ends before there is a door. Safe to call more than once.
    */
   close?(): Promise<void>
+  /**
+   * The agent's cell has joined the door: from here on what the room says is read and handed on.
+   * Left out by a surface that hands on from its connect.
+   */
+  agentJoined?(): void
 }
 
 /**
@@ -142,9 +154,10 @@ export function roomGuard(s: Pick<ColibriStatus, 'listed' | 'unheard'>, o: { ask
         : `The start posted one line as the agent and read the room ${tried.reads} more time(s), and the room still does not list it`
     const fix = tried === 'off' ? 'Nothing but a start can post as the agent: set colibri.announce to true for one start'
       : 'Check that the agent\'s account may write in the room, and start again'
-    if (o.asks) return { refuse: `${why}, and a tool that waits for an admin would never run. ${did}. ${fix}`, code: 'not-listed', warn, warned }
+    // Two words for the two things to do about it: switch the one line on, or see that the account may write.
+    if (o.asks) return { refuse: `${why}, and a tool that waits for an admin would never run. ${did}. ${fix}`, code: tried === 'off' ? 'no-first-line' : 'not-listed', warn, warned }
     warn.push(`${why}. ${did}. No tool waits for an admin, so the agent is started all the same`)
-    warned.push('warn-not-listed')
+    warned.push(tried === 'off' ? 'warn-no-first-line' : 'warn-not-listed')
   }
   const u = s.unheard
   // An admin whose account could not be looked up is not heard now, and may be on a later try.
@@ -287,11 +300,16 @@ function colibriSurfaceIn(o: SurfaceOptions & { config: ColibriLabConfig }, stat
     throw err
   }
 
+  // The door's listeners, kept until the cell has joined the door: a message handed on before then finds no harness, and is dropped.
+  let joined = false
+  const waiting: Parameters<SurfaceConnector['onEvent']>[0][] = []
   let writer: ReturnType<typeof startStatusWriter> | undefined
   /** What the status file holds: what the connector knows, and what this start did and found. */
   const known = (): Omit<SurfaceStatus, 'at'> => ({
     ...surfaceStatusOf(inner.status()), ...(announced ? { announced: true as const } : {}), ...(failedPosts > 0 ? { failedPosts } : {}), ...(grantStored ? {} : { grantStored: false as const }),
     ...(refused ? { refused } : {}), ...(warned.length > 0 ? { warned } : {}),
+    // Between a room judged fit and the cell joining the door, and only then: a start that failed is not waiting.
+    ...(started && !joined && !closing ? { waiting: WAITING_FOR_AGENT } : {}),
   })
   // One close, however often it is asked for. Whoever asks again waits for the same one, so nobody goes on
   // (or ends the process) while a sign-in is still being waited for.
@@ -359,6 +377,7 @@ function colibriSurfaceIn(o: SurfaceOptions & { config: ColibriLabConfig }, stat
         warned = judged.warned
         if (judged.refuse) throw new StartRefused(judged.code ?? 'failed', `Colibri: ${judged.refuse}`)
         started = true
+        if (!joined) log(`colibri: the room is not read until the agent's cell has joined the door (${WAITING_FOR_AGENT})`)
         // What the room was judged on is what `status` shows from the first moment.
         writer.flush()
       } catch (err) {
@@ -369,14 +388,21 @@ function colibriSurfaceIn(o: SurfaceOptions & { config: ColibriLabConfig }, stat
         throw new StartRefused(refused, clean((err as Error).message))
       }
     },
-    onEvent: (cb) => inner.onEvent(cb),
+    onEvent: (cb) => { if (joined) inner.onEvent(cb); else waiting.push(cb) },
     // A post or a reaction that fails is the door's to deal with. It is also said here, for whoever runs the agent.
     send: (room, msg) => inner.send(room, msg).catch((err: Error) => { failedPosts++; log(`colibri: a post could not be made (${err.message.replace(/^colibri: /, '')})`); throw err }),
     facts: (q) => inner.facts(q),
     react: (room, messageId, emoji, on) => inner.react!(room, messageId, emoji, on).catch((err: Error) => { failedPosts++; log(`colibri: a reaction could not be ${on ? 'made' : 'taken back'} (${err.message.replace(/^colibri: /, '')})`); throw err }),
     close,
   }
-  return { connector, creds: { colibri: { token: grant } }, live: ['colibri'], close }
+  const agentJoined = (): void => {
+    if (joined) return
+    joined = true
+    for (const cb of waiting.splice(0)) inner.onEvent(cb)
+    if (started && !closing) log("colibri: the agent's cell has joined the door, and the room is read from here on")
+    writer?.flush()
+  }
+  return { connector, creds: { colibri: { token: grant } }, live: ['colibri'], close, agentJoined }
 }
 
 /** The connector for the surface the config names, with its secret, not yet connected. */
