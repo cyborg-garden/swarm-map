@@ -16,7 +16,7 @@ import { connectShim } from '../../../door/shim-client.ts'
 import { IDS, startDiscordRig, type DiscordRig } from '../../../door/testing/discord-rig.ts'
 import { ECHO_CAPS } from '../../../door/testing/echo-shim.ts'
 import { decide } from '../../../core/decide.ts'
-import { channelIdsOf, parseConfig, policyFor, systemPromptFor, withChannels, type LabConfig } from '../config.ts'
+import { channelIdsOf, parseConfig, policyFor, systemPromptFor, withChannels, type DiscordLabConfig as LabConfig } from '../config.ts'
 
 armTripwire()
 

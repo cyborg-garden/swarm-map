@@ -1,0 +1,286 @@
+// @vitest-environment node
+//
+// A config for an agent in one Colibri channel: what the launcher reads, what it refuses, and the
+// policy record it becomes. The launcher reads such a config and writes its policy, and refuses to
+// start it. Nothing here opens a socket: the tripwire is armed and must record nothing.
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterAll, afterEach, describe, expect, it } from 'vitest'
+import { armTripwire, tripwireAttempts } from '../../../../conformance/guards/tripwire.ts'
+import { decide } from '../../../core/decide.ts'
+import { validatePolicy } from '../../../core/policy/validate.ts'
+import { botsLine, channelIdsOf, chatOf, colibriAnswerersOf, parseConfig, policyFor, statusOf, systemPromptFor, type ColibriLabConfig, type LabConfig } from '../config.ts'
+import { start } from '../launch.ts'
+import { startProblem, surfaceFor } from '../surfaces.ts'
+
+armTripwire()
+afterEach(() => { expect(tripwireAttempts()).toEqual([]) })
+
+const ORG = 'did:plc:orgoorgoorgoorgoorgoorgo'
+const AGENT = 'did:plc:agentagentagentagentagen'
+const ADMIN = 'did:plc:adminadminadminadminadmi'
+const MEMBER = 'did:plc:membermembermembermember'
+const OTHER_BOT = 'did:web:bots.example.com'
+const SPACE = `at:space/${ORG}/social.colibri.beta.channel.text/general`
+
+const good = (colibri: Record<string, unknown> = {}, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+  agentId: 'pi-lab',
+  colibri: { space: SPACE, did: AGENT, adminDids: [ADMIN], ...colibri },
+  budget: { monthlyUsd: 5 },
+  model: { baseUrl: 'https://model.example/v1', id: 'lab/model', usdPerMTokIn: 1, usdPerMTokOut: 2 },
+  ...extra,
+})
+const parse = (colibri: Record<string, unknown> = {}, extra: Record<string, unknown> = {}): ColibriLabConfig => {
+  const { config, errors } = parseConfig(good(colibri, extra), { colibri: true })
+  if (!config) throw new Error(errors.join('; '))
+  if (!('colibri' in config)) throw new Error('read as a config for another surface')
+  return config
+}
+/** The same agent on Discord, for what must not change there. */
+const onDiscord = (): LabConfig => {
+  const { colibri: _none, ...rest } = good()
+  void _none
+  return parseConfig({ ...rest, discord: { guildId: '700000000000000001', channelId: '710000000000000001', adminUserIds: ['800000000000000001'] } }).config!
+}
+const errorsOf = (colibri: Record<string, unknown> = {}, extra: Record<string, unknown> = {}): string[] => parseConfig(good(colibri, extra), { colibri: true }).errors
+
+describe('reading a Colibri config', () => {
+  it('[U:colibri-config] a filled-in block is accepted, with the closed settings as defaults', () => {
+    const config = parse()
+    expect(config.colibri).toEqual({
+      space: SPACE, did: AGENT, adminDids: [ADMIN], allowedDids: [], allowedRoleKeys: [], botRoster: [], mentionNames: [],
+      anyoneInChannel: false, mentionRequired: true, bots: 'none', botLoopLimit: 4,
+    })
+    expect('discord' in config).toBe(false)
+  })
+
+  it('[U:colibri-config] every setting is kept as written', () => {
+    const block = {
+      space: SPACE, did: AGENT, adminDids: [ADMIN], allowedDids: [MEMBER], allowedRoleKeys: ['moderator'], botRoster: [OTHER_BOT], mentionNames: ['pi', 'Pi the helper'],
+      plcUrl: 'https://plc.example.com', anyoneInChannel: false, mentionRequired: false, bots: 'mentions', botLoopLimit: 2,
+    }
+    expect(parse(block).colibri).toEqual(block)
+    expect(parse({ did: 'did:web:pi.example.com%3A8443' }).colibri.did).toBe('did:web:pi.example.com%3A8443')
+  })
+
+  it('[U:colibri-config] the example file is accepted as it stands, and holds no token or key', () => {
+    const text = readFileSync(path.join(import.meta.dirname, '..', 'config.colibri.example.json'), 'utf8')
+    const { config, errors } = parseConfig(JSON.parse(text), { colibri: true })
+    expect(errors).toEqual([])
+    expect(config && 'colibri' in config).toBe(true)
+    expect(text).not.toMatch(/"(token|key|secret|password|grant)"/i)
+    // Every account in it is a made-up one, and every host is example.com.
+    for (const did of text.match(/did:[a-z]+:[A-Za-z0-9.]+/g) ?? []) expect(did).toMatch(/^did:plc:(orgo|agent|admin)/)
+    for (const host of text.match(/https:\/\/[^/"]+/g) ?? []) expect(host).toMatch(/example\.com$/)
+  })
+
+  it.each([
+    ['space', 'general', /colibri\.space: must be the channel's space, at:space\/<community account>\/<type>\/<key>/],
+    ['space', `at:space/someone/social.colibri.channel/general`, /colibri\.space/],
+    ['space', `${SPACE}/more`, /colibri\.space/],
+    ['space', undefined, /colibri\.space/],
+    ['did', 'pi.example.com', /colibri\.did: must be an account id \(a DID, such as did:plc: and 24 letters and digits, or did:web: and a host\)/],
+    ['did', 'did:plc:short', /colibri\.did/],
+    ['did', 'did:plc:AGENTAGENTAGENTAGENTAGEN', /colibri\.did/],
+    ['did', 'did:key:z6Mkexample', /colibri\.did/],
+    ['did', 'did:plc:agentagentagentagentagent', /colibri\.did/],
+    ['did', 'did:plc:agentagentagentagent0189', /colibri\.did/],
+    ['did', 'did:web:..', /colibri\.did/],
+    ['did', 'did:web:.example.com', /colibri\.did/],
+    ['did', 'did:web:example..com', /colibri\.did/],
+    ['did', 'did:web:-bad.example.com', /colibri\.did/],
+    ['did', 'did:web:Bots.Example.com', /colibri\.did/],
+    ['did', 'did:web:bots.example.com:8443', /colibri\.did/],
+    // A space that is not a channel: the community's member records, or a type of some other kind.
+    ['space', `at:space/${ORG}/social.colibri.beta.community.members/self`, /colibri\.space: must be the channel's space/],
+    ['space', `at:space/${ORG}/social.colibri.beta.channel/general`, /colibri\.space/],
+    ['space', `at:space/${ORG}/com.example.room/general`, /colibri\.space/],
+    ['adminDids', [ADMIN, ADMIN], /colibri\.adminDids: each account at most once/],
+    ['allowedDids', [MEMBER, MEMBER], /colibri\.allowedDids: each account at most once/],
+    ['botRoster', [OTHER_BOT, OTHER_BOT], /colibri\.botRoster: each account at most once/],
+    ['botRoster', [ADMIN], /colibri\.adminDids\[0\]: an account on botRoster is a bot, and a bot cannot answer a request\. Take it off one of the two lists/],
+    ['bots', 'mentions', /colibri\.bots: 'mentions' hears the bots on botRoster and no other, and botRoster is empty\. Name the bots, or set bots to 'none'/],
+    ['adminDids', [], /colibri\.adminDids: name at least one admin/],
+    ['adminDids', ADMIN, /colibri\.adminDids: must be a list/],
+    ['adminDids', ['@admin'], /colibri\.adminDids\[0\]: must be an account id/],
+    ['adminDids', [AGENT], /colibri\.adminDids\[0\]: the agent's own account cannot be its admin/],
+    ['allowedDids', ['alice.example.com'], /colibri\.allowedDids\[0\]: must be an account id/],
+    ['allowedRoleKeys', ['two words'], /colibri\.allowedRoleKeys\[0\]: must be a role's key/],
+    ['allowedRoleKeys', 'moderator', /colibri\.allowedRoleKeys: must be a list/],
+    ['botRoster', ['a-bot'], /colibri\.botRoster\[0\]: must be an account id/],
+    ['mentionNames', ['two\nlines'], /colibri\.mentionNames\[0\]: one line, 1 to 64 characters, with no @ in front/],
+    ['mentionNames', ['@pi'], /colibri\.mentionNames\[0\]/],
+    ['mentionNames', Array.from({ length: 11 }, (_x, i) => `pi${i}`), /colibri\.mentionNames: a list of up to 10 names/],
+    ['plcUrl', 'http://plc.example.com', /colibri\.plcUrl: must be an https URL, with no password, query or path in it/],
+    ['plcUrl', 'https://user:pw@plc.example.com', /colibri\.plcUrl/],
+    ['plcUrl', 'https://plc.example.com/?x=1', /colibri\.plcUrl/],
+    ['anyoneInChannel', 'yes', /colibri\.anyoneInChannel: must be true or false/],
+    ['mentionRequired', 1, /colibri\.mentionRequired: must be true or false/],
+    ['bots', 'all', /colibri\.bots: must be 'none' or 'mentions'/],
+    ['botLoopLimit', 21, /colibri\.botLoopLimit: a whole number from 0 to 20/],
+    // One room only, and no secret: neither is a setting of this block.
+    ['channelIds', [SPACE], /colibri\.channelIds: not a setting this file has/],
+    ['perChannel', {}, /colibri\.perChannel: not a setting this file has/],
+    ['spaces', [SPACE], /colibri\.spaces: not a setting this file has/],
+    ['grant', 'x', /colibri\.grant: not a setting this file has/],
+    ['readAllMessages', true, /colibri\.readAllMessages: not a setting this file has/],
+  ])('[U:colibri-config] colibri.%s = %j is refused, and the operator is told which setting', (key, value, why) => {
+    const { config, errors } = parseConfig(good({ [key]: value }), { colibri: true })
+    expect(config).toBeUndefined()
+    expect(errors.join('\n')).toMatch(why)
+  })
+
+  it('[U:colibri-config] a config names one surface: both blocks are refused, and neither is a config with no Discord block', () => {
+    const both = parseConfig({ ...good(), discord: { guildId: '700000000000000001', channelId: '710000000000000001', adminUserIds: ['800000000000000001'] } }, { colibri: true })
+    expect(both.config).toBeUndefined()
+    expect(both.errors).toEqual(['config: name one of discord and colibri, not both'])
+    const { colibri: _none, ...neither } = good()
+    void _none
+    expect(parseConfig(neither, { colibri: true }).errors).toContain('discord: must be an object')
+  })
+
+  it('[U:colibri-config] a colibri block is read only where it is asked for: without that, it is a setting the file does not have', () => {
+    const { config, errors } = parseConfig(good())
+    expect(config).toBeUndefined()
+    expect(errors).toEqual(expect.arrayContaining(['config.colibri: not a setting this file has', 'discord: must be an object']))
+  })
+
+  it('[U:colibri-config] the rules about tools hold as they do on Discord', () => {
+    expect(errorsOf({ anyoneInChannel: true }, { tools: { enabled: ['shell'], mode: {}, approvalSeconds: 120 } }))
+      .toEqual(['tools.enabled: an agent that hears anyone in the channel gets no tools. Switch the tools off, or name who it hears'])
+    expect(errorsOf({ anyoneInChannel: true }, { tools: { enabled: [], mode: {}, approvalSeconds: 120, web: { mode: 'public', allow: [] } } }).join('\n'))
+      .toMatch(/an agent that hears anyone reads the public web only with an admin's yes/)
+    expect(errorsOf({}, { tools: { enabled: ['shell', 'file_write'], mode: { shell: 'ask', file_write: 'allow' }, approvalSeconds: 120 } }).join('\n')).toMatch(/tools\.mode\.file_write/)
+    expect(errorsOf({}, { harness: 'letta-code', tools: { enabled: ['shell'], mode: {}, approvalSeconds: 120 } }).join('\n')).toMatch(/the launcher gives Letta Code no tools/)
+    expect(parse({}, { tools: { enabled: ['shell'], mode: {}, approvalSeconds: 120 } }).tools?.enabled).toEqual(['shell'])
+  })
+})
+
+describe('what a Colibri config becomes', () => {
+  const full = (): ColibriLabConfig => parse(
+    { allowedDids: [MEMBER], allowedRoleKeys: ['moderator'], botRoster: [OTHER_BOT], mentionNames: ['pi'], bots: 'mentions', botLoopLimit: 2 },
+    { tools: { enabled: ['shell'], mode: {}, approvalSeconds: 120 } },
+  )
+
+  it('[U:colibri-config] chatOf reads the block under the names every surface shares', () => {
+    expect(chatOf(full())).toEqual({
+      room: SPACE, admins: [ADMIN], allowedUsers: [MEMBER], allowedRoles: ['moderator'], anyone: false, mentionRequired: true,
+      bots: 'mentions', allowedBots: [OTHER_BOT], botLoopLimit: 2, statusReactions: false, typing: false,
+    })
+    expect(channelIdsOf(full())).toEqual([SPACE])
+    expect(statusOf(full())).toEqual({ reactions: false, typing: false })
+    // Only the bots the door knows are heard: an account that only calls itself a bot is not one of them.
+    expect(botsLine(full())).toBe(`other bots: only ${OTHER_BOT}, when they write the mention, up to 2 each in a row. Every other bot is ignored`)
+    // A roster with bots off marks who is a bot, and none of them is heard.
+    const off = parse({ botRoster: [OTHER_BOT] })
+    expect(chatOf(off).allowedBots).toEqual([])
+    expect(botsLine(off)).toBe('other bots: all ignored')
+    expect(policyFor(off).surfaces.colibri!.bots).toMatchObject({ mode: 'none', ids: [] })
+    for (const c of [full(), off, parse({ botRoster: [OTHER_BOT], bots: 'mentions', mentionRequired: false })]) expect(botsLine(c)).not.toMatch(/ANY|webhook/)
+  })
+
+  it('[U:colibri-config] the policy has a colibri surface, shaped as the Discord one is, and no other surface', () => {
+    const policy = policyFor(full())
+    expect(Object.keys(policy.surfaces)).toEqual(['colibri'])
+    expect(policy.surfaces.colibri).toEqual({
+      enabled: true, account: 'lab',
+      users: [{ kind: 'user', id: ADMIN }, { kind: 'user', id: MEMBER }, { kind: 'role', id: 'moderator' }],
+      anyoneInAllowedRoom: false,
+      rooms: [{ match: { room: SPACE }, mode: 'mention' }],
+      dm: { mode: 'closed', users: [] },
+      bots: { mode: 'mentions', inlineMentionOnly: true, roles: [], ids: [OTHER_BOT], maxAlternatingTurns: 2 },
+      invites: { mode: 'closed' },
+      threadsRequireMention: true, observeUnmentioned: false,
+      admins: [{ kind: 'user', id: ADMIN }], approverRoles: [],
+    })
+    expect(policy.posture).toBe('team')
+    expect(policy.tools).toMatchObject({ allow: [], ask: ['shell'] })
+    expect(validatePolicy(policy)).toEqual([])
+    expect(policyFor(parse({ anyoneInChannel: true, mentionRequired: false })).surfaces.colibri).toMatchObject({ anyoneInAllowedRoom: true, rooms: [{ match: { room: SPACE }, mode: 'free' }], threadsRequireMention: false })
+    expect(policyFor(parse({ anyoneInChannel: true })).posture).toBe('public')
+  })
+
+  it('[U:colibri-config] only a named admin may answer a request: not a member, not a role holder, not the agent', () => {
+    const policy = policyFor(full())
+    const answer = (id: string, extra: Record<string, unknown> = {}) => decide(policy, {
+      kind: 'approval', surface: 'colibri', room: { id: SPACE, kind: 'channel' }, approver: { id, isBot: false, isSelf: false, roles: ['moderator'], ...extra },
+    } as never, {}).verdict
+    expect(answer(ADMIN)).toBe('allow')
+    expect(answer(MEMBER)).toBe('deny')
+    expect(answer(ADMIN, { isSelf: true })).toBe('deny')
+    expect(answer(ADMIN, { isBot: true })).toBe('deny')
+  })
+
+  it('[U:colibri-config] the connector\'s answerers are the admin accounts of the colibri surface, and nobody else', () => {
+    expect(colibriAnswerersOf(policyFor(full()))).toEqual([{ kind: 'user', id: ADMIN }])
+    const two = parse({ adminDids: [ADMIN, MEMBER], allowedRoleKeys: ['moderator'] })
+    expect(colibriAnswerersOf(policyFor(two))).toEqual([{ kind: 'user', id: ADMIN }, { kind: 'user', id: MEMBER }])
+    // A role among the admins of a record made some other way answers nothing in decide(), so it is not handed on.
+    const policy = policyFor(full())
+    const withRole = { ...policy, surfaces: { colibri: { ...policy.surfaces.colibri!, admins: [...policy.surfaces.colibri!.admins, { kind: 'role' as const, id: 'moderator' }], approverRoles: ['moderator'] } } }
+    expect(colibriAnswerersOf(withRole)).toEqual([{ kind: 'user', id: ADMIN }])
+    // A policy with no colibri surface names nobody.
+    const discord = onDiscord()
+    expect(colibriAnswerersOf(policyFor(discord))).toEqual([])
+  })
+
+  it('[U:colibri-config] the agent is told it is in one Colibri channel, and nothing about Discord', () => {
+    const told = systemPromptFor(full())
+    expect(told).toMatch(/^You are pi-lab, a chat assistant in one Colibri channel\./)
+    expect(told).not.toMatch(/Discord/)
+    expect(told).toContain('You are only sent messages that mention you or reply to you.')
+  })
+})
+
+describe('starting an agent on Colibri', () => {
+  const NOT_YET = 'starting an agent on Colibri is not available yet'
+  const options = (stateDir: string) => ({ config: parse() as LabConfig, secrets: { discordToken: '', modelKey: 'unused-model-key' }, stateDir, log: () => {} })
+
+  it('[U:colibri-config] is refused in plain words, and a Discord config is not', () => {
+    expect(startProblem(parse())).toBe(NOT_YET)
+    const discord = onDiscord()
+    expect(startProblem(discord)).toBeUndefined()
+  })
+
+  it('[U:colibri-config] no connector is made for it', () => {
+    expect(() => surfaceFor(options('/unused'))).toThrow(NOT_YET)
+  })
+
+  it('[U:colibri-config] a start is refused before a folder is made or Docker is asked anything', async () => {
+    const parent = mkdtempSync(path.join(os.tmpdir(), 'smlab-colibri-'))
+    const stateDir = path.join(parent, 'state')
+    try {
+      const said: string[] = []
+      await expect(start({ ...options(stateDir), log: (l) => said.push(l) })).rejects.toThrow(NOT_YET)
+      expect(existsSync(stateDir)).toBe(false)
+      expect(said).toEqual([])
+    } finally { rmSync(parent, { recursive: true, force: true }) }
+  })
+})
+
+describe('the command, given a Colibri config', () => {
+  const cli = path.resolve(import.meta.dirname, '..', 'cli.ts')
+  const example = path.resolve(import.meta.dirname, '..', 'config.colibri.example.json')
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'smlab-colibri-cli-'))
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '', HOME: tmp, NODE_NO_WARNINGS: '1' } as unknown as NodeJS.ProcessEnv, timeout: 30_000 })
+  afterAll(() => rmSync(tmp, { recursive: true, force: true }))
+
+  it('[U:colibri-config] dry-run reads it, prints its policy, and says plainly that it cannot be started', () => {
+    const r = run('dry-run', '--config', example)
+    expect(r.status).toBe(1)
+    expect(r.stdout).toContain('agent pi-lab: one Colibri channel, answers only when mentioned')
+    expect(r.stdout).toContain('"colibri": {')
+    expect(r.stdout).not.toMatch(/Discord|docker|containment/)
+    expect(r.stderr.trim()).toBe('RESULT: not ready: starting an agent on Colibri is not available yet.')
+  })
+
+  it('[U:colibri-config] start refuses it before a state folder is made or a secret file is asked for', () => {
+    const r = run('start', '--config', example)
+    expect(r.status).toBe(1)
+    expect(r.stderr.trim()).toBe('start: starting an agent on Colibri is not available yet')
+    expect(r.stdout).toBe('')
+    expect(readdirSync(tmp)).toEqual([])
+  })
+})

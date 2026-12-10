@@ -55,6 +55,19 @@ describe('checking an edit', () => {
     expect(rules).toEqual(parseConfig(RULES).config)
   })
 
+  it('refuses rules for any surface but Discord: a colibri block is not a setting of a record, and nothing is returned to store', () => {
+    const { discord: _none, ...rest } = RULES
+    void _none
+    const colibri = { space: 'at:space/did:plc:orgoorgoorgoorgoorgoorgo/social.colibri.beta.channel.text/general', did: 'did:plc:agentagentagentagentagen', adminDids: ['did:plc:adminadminadminadminadmi'] }
+    // The launcher's own command reads this config. A record does not.
+    expect(parseConfig({ ...rest, colibri }, { colibri: true }).errors).toEqual([])
+    for (const rules of [{ ...rest, colibri }, { ...RULES, colibri }]) {
+      const checked = checkRecordInput(draft(), { rules, secrets: { discordTokenFile: '', modelKeyFile: '' } })
+      expect(checked.rules).toBeUndefined()
+      expect(checked.errors).toContain('config.colibri: not a setting this file has')
+    }
+  })
+
   it('lists every problem the launcher finds', () => {
     const bad = { ...RULES, discord: { ...RULES.discord, channelId: 'general', botLoopLimit: 99 }, budget: { monthlyUsd: 0 } }
     const { errors, rules } = checkRecordInput(draft(), { rules: bad, secrets: { discordTokenFile: '', modelKeyFile: '' } })

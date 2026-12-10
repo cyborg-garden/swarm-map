@@ -1,4 +1,5 @@
-// Start, check and stop one agent in one Discord channel. The harness in the
+// Start, check and stop one agent in one Discord channel. (A Colibri config is
+// read, and its start is refused: surfaces.ts.) The harness in the
 // cell is Pi unless the config names another.
 //
 // The door runs in this process, on this machine: it holds the bot token and
@@ -12,8 +13,6 @@ import net from 'node:net'
 import path from 'node:path'
 import { sinkProblems, startHostListener } from '../../../conformance/docker/runner.ts'
 import { PROJECT_NAME } from '../../../conformance/guards/preflight.ts'
-import type { SurfaceConnector } from '../../door/connector.ts'
-import { createDiscordConnector } from '../../door/connectors/discord.ts'
 import { createDoor, type Door } from '../../door/door.ts'
 import { startModelRoute, type ModelRoute } from '../../door/model-route.ts'
 import { OPENAI_CHAT } from '../../door/model-shapes.ts'
@@ -26,6 +25,7 @@ import { DEFAULT_TOOL_LIMITS } from '../../core/tools/call.ts'
 import { cellDown, cellStopStart, cellUp, type CellRole, type ExpectedGate, REAL_GATE, KEPT_SCRATCH_FILE, KEPT_SCRATCH_RULES_FILE, keptScratchPlan, readScratch, writeScratch, docker, dockerProblems, findTargets, launcherImages, networksWritten, probeCell, renderCell, runningCellProblems, scratchProblems, sealProblems, type CellOptions } from './cell.ts'
 import { approvalSecondsOf, channelIdsOf, harnessOf, reducedRoomsOf, turnSecondsOf, policyFor, statusOf, systemPromptFor, toolModes, type LabConfig } from './config.ts'
 import { DEFAULT_HARNESS, harnessFacts, harnessPolicyProblems, isLauncherHarness, type LauncherHarness } from './harnesses.ts'
+import { startProblem, surfaceFor } from './surfaces.ts'
 
 export const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', '..')
 
@@ -94,8 +94,8 @@ export interface StartOptions {
   log: (line: string) => void
   /** Tests only: point the connector at a fake Discord. The command line never sets this. */
   discord?: { apiBase: string; gatewayUrl: string }
-  /** Called if Discord closes the gateway for good. The caller should stop. */
-  onFatal?: (code: number) => void
+  /** Called if the surface refuses the agent for good, with why in words for whoever runs it. The caller should stop. */
+  onFatal?: (why: string) => void
   cellReadyMs?: number
   /** How long the cell has to reach the door before it is started again, once. */
   cellRedialMs?: number
@@ -149,6 +149,9 @@ export async function joinCell(d: JoinDeps, o: { redialMs: number; readyMs: numb
 
 /** Bring one agent up. Either everything is up when this returns, or nothing is left running. */
 export async function start(o: StartOptions): Promise<Running> {
+  // A config the launcher reads but has no start for is refused first: before a folder, Docker, a cell or a door.
+  const notYet = startProblem(o.config)
+  if (notYet !== undefined) throw new Error(notYet)
   // The rules the door is about to be handed, held to what the launcher gives this harness (harnesses.ts). The parser
   // refuses the same things. This is the second check, for rules that reached a start some other way: it comes before
   // a folder is made, before Docker is asked anything, and long before a cell or a door exists.
@@ -317,16 +320,9 @@ export async function start(o: StartOptions): Promise<Running> {
       o.log(`second cell up and sealed (${second.project}), with no shell or file tools, for ${reducedRooms.length} channel(s) with fewer tools`)
     }
 
-    const connector: SurfaceConnector = createDiscordConnector({
-      ...(o.discord ?? {}),
-      // The connector posts in these channels and their threads, and refuses any other before a request is made.
-      sendScope: channelIdsOf(o.config), guildId: o.config.discord.guildId,
-      messageContent: o.config.discord.readAllMessages, log: o.log, onFatal: o.onFatal,
-      // An admin may answer a request with a reaction. Only asked of Discord when a class of tool asks.
-      reactions: approvalMs !== undefined,
-    })
+    const surface = surfaceFor(o)
     door = await createDoor({
-      policy, connectors: [connector], creds: { discord: { token: o.secrets.discordToken } }, live: ['discord'],
+      policy, connectors: [surface.connector], creds: surface.creds, live: surface.live,
       receipts, brainToken, brainPort, sanitizer, memory, keptScratch: keep, status: statusOf(o.config),
       ...(o.config.tools?.web?.search === true && o.secrets.searchKey ? { search: { key: o.secrets.searchKey } } : {}), turnDeadlineMs: turnSecondsOf(o.config) * 1000,
       approvalTimeoutMs: approvalMs, toolCallsPerHour: DEFAULT_TOOL_LIMITS.callsPerHour,

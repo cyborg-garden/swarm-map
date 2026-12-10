@@ -11,7 +11,7 @@ import { STATUS_EMOJI } from '../../../door/turn-status.ts'
 import { IDS, startDiscordRig, type DiscordRig } from '../../../door/testing/discord-rig.ts'
 import type { EchoMode } from '../../../door/testing/echo-shim.ts'
 import type { StatusCall } from '../../../door/testing/fake-discord.ts'
-import { parseConfig, policyFor, statusOf, type LabConfig } from '../config.ts'
+import { parseConfig, policyFor, statusOf, type DiscordLabConfig as LabConfig } from '../config.ts'
 
 armTripwire()
 
