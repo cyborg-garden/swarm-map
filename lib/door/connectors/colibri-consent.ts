@@ -90,10 +90,8 @@ export function grantScopeProblem(scope: string, space: string): string | undefi
   const lacks = [MESSAGE, REACTION].filter((c) => !room.getAll('collection').includes(c))
   if (lacks.includes(MESSAGE)) return 'the grant does not let the agent post messages in its room'
   if (lacks.includes(REACTION)) return 'the grant does not let the agent react in its room'
-  const actions = room.getAll('action')
-  const missing = ROOM_ACTIONS.filter((a) => !actions.includes(a))
-  if (missing.length > 0) return `the grant leaves out what the agent needs to do in its room (${missing.join(', ')})`
-  if (actions.some((a) => !ROOM_ACTIONS.includes(a))) return 'the grant names an action in its room that was not asked for'
+  // The connector's own check has held the three actions the agent needs to be there.
+  if (room.getAll('action').some((a) => !ROOM_ACTIONS.includes(a))) return 'the grant names an action in its room that was not asked for'
   if (!roles) return 'the grant gives no read access to the community\'s members space, so the agent could not know who holds which role'
   if (roles.getAll('collection').some((c) => c !== MEMBER)) return 'the grant reaches more of the members space than its member records'
   return undefined

@@ -73,7 +73,11 @@ describe('Colibri connector: pure rules', () => {
 
   it('[scoped auth] takes a scope pinned to its one room, and nothing wider', () => {
     expect(scopeProblem(`atproto ${pinned}`, room)).toBeUndefined()
-    expect(scopeProblem(`atproto ${bare}&collection=${MESSAGE}&action=create&action=read`, room)).toBeUndefined()
+    expect(scopeProblem(`atproto ${bare}&collection=${MESSAGE}&action=create&action=read&action=delete`, room)).toBeUndefined()
+    // All three actions the connector takes, or it would start and then fail at every post or every reaction it takes back.
+    expect(scopeProblem(`atproto ${named}&action=read`, room)).toBe('the session leaves out what the agent needs to do in its room (create, delete)')
+    expect(scopeProblem(`atproto ${named}&action=create&action=read`, room)).toBe('the session leaves out what the agent needs to do in its room (delete)')
+    expect(scopeProblem(`atproto ${named}&action=read_self&action=create&action=delete`, room)).toBe('the session leaves out what the agent needs to do in its room (read)')
     // What it may write in its room must be named: a scope that names nothing is not read as "nothing".
     expect(scopeProblem(`atproto ${bare}`, room)).toBe('the session does not name what it may write in its room')
     expect(scopeProblem(`atproto ${bare}&action=read`, room)).toBe('the session does not name what it may write in its room')

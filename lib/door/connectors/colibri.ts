@@ -358,6 +358,9 @@ export function scopeProblem(scope: string, space: string, readOnly: string[] = 
       const may = q.getAll('action')
       if (may.length === 0) return 'the session does not name the actions it may take in its room, which gives it all of them'
       if (may.some((a) => a !== 'read_self' && !ROOM_ACTIONS.includes(a))) return 'the session may change records in its room, and the agent only makes and removes its own'
+      // All three, or the agent would start and then fail at every post, or at every reaction it takes back.
+      const missing = ROOM_ACTIONS.filter((a) => !may.includes(a))
+      if (missing.length > 0) return `the session leaves out what the agent needs to do in its room (${missing.join(', ')})`
       pinned = true
       continue
     }
@@ -460,6 +463,9 @@ const CREDENTIAL_GONE = new Set(['JwtExpired', 'CredentialRevoked', 'InvalidCred
 const retryable = (status: number): boolean => status >= 500 || status === 408 || status === 425 || status === 429
 const MAX_FIELD = 512
 const READS_AT_ONCE = 8
+/** How many of the accounts the door lets answer are looked up for a key before anyone listens. */
+const MAX_VOUCH_LOOKS = 50
+
 /** How many writers whose servers were slow last time are read at once. They wait on each other and on nobody else. */
 const SLOW_AT_ONCE = 2
 
@@ -1606,7 +1612,10 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       listedSelf = writers.has(self)
       if (!listedSelf) sent.clear()
       // With nobody listening there is nobody to hand a message to. Nothing is read, and no place moves.
-      if (listeners.length === 0) return
+      if (listeners.length === 0) {
+        await vouchedAnswerers(my, writers)
+        return
+      }
 
       // Listed writers only: a repo the room does not list is never asked for. Each is read on its own,
       // so one that fails or never answers costs the others nothing.
@@ -1788,6 +1797,22 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       if (err instanceof Refused) { fatal(err.message); return }
       log('colibri: the room could not be read, and is read again next time')
     }
+  }
+
+  /**
+   * Before anyone listens no writer's repo is read, so an account with no key to vouch for its repo
+   * would only be found out once it wrote. For the listed accounts the door lets answer by name, the
+   * repo's latest commit is asked for: the transport looks up the account's key first, as for any
+   * read of a repo, and says when there is none. Only that is kept. No record is asked for, and the
+   * answer is not used.
+   */
+  async function vouchedAnswerers(my: number, writers: Map<string, string>): Promise<void> {
+    const named = (opts.answerers ?? []).filter((a) => a.kind === 'user' && a.id !== self && writers.has(a.id) && !noKey.has(a.id)).slice(0, MAX_VOUCH_LOOKS)
+    await Promise.all(named.map(async ({ id }) => {
+      try { await read(my, 'room', id, 'com.atproto.space.getLatestCommit', { space, repo: id }) } catch (err) {
+        if (my === gen && err instanceof ColibriNoKey) { noKey.add(id); unheardDirty = true }
+      }
+    }))
   }
 
   /** `status().unheard`, worked out when asked for. */
