@@ -105,6 +105,10 @@ The text of a message is never searched for names. Only a facet makes a mention.
 - What listed writers say while the agent is down is delivered after the next connect, once the
   door listens. With a cursor store this holds across a restart of the process; without one, a
   new process starts from what is in the room then.
+- The launcher lets the door listen only once the agent's cell has joined it
+  (`agentJoined` in `lib/lab/pi-discord/surfaces.ts`). Until then nothing is read from the room
+  and no place moves, so a message sent while the agent was down waits in the room and reaches
+  the agent, where a door with no cell would have dropped it with a `turn.no-harness` receipt.
 - A message is delivered once across a close and a new connect of the same connector.
 - With a cursor store (`cursor`), it is delivered once across a restart of the process. The
   cursor holds revisions, message addresses, content hashes, the checked hash over each writer's
@@ -237,6 +241,27 @@ one Colibri channel from a config with a `colibri` block in place of the `discor
 cell, the seal checks, the model route, the budget and the receipts are the ones a Discord agent
 gets. The dashboard's services keep a Colibri record only where `SWARM_MAP_COLIBRI=1`; without
 it they refuse a `colibri` block (see [A door agent on Colibri](dashboard-slice.md#a-door-agent-on-colibri)).
+
+### From the dashboard
+
+With `SWARM_MAP_COLIBRI=1` where Swarm Map runs, the whole of this is done from the Harnesses
+page, with no command line:
+
+1. **Add door agent**, choose **Colibri**, and name it. Its page opens.
+2. Fill in three things and **Save**: the bot account (its account id, a DID), the channel (its
+   space reference, `at:space/…`; a web link to the channel is not taken yet), and who can approve
+   (the admins' account ids).
+3. Under **More**, **Model and budget**: the model, and the path of the model key file.
+4. **Sign in as the bot**. A new tab opens on the bot account's own server. Approve there signed
+   in as the bot account, not as yourself. The page waits, then says it is signed in, or says in
+   one card why not.
+5. **Start**. While it runs the page says who it hears and how many of them it cannot hear yet.
+   A refused start is one card with what to do next.
+6. **Stop**, then under **More**, **Sign the bot out** and **Remove**. An agent whose bot is
+   still signed in is not removed.
+
+The page and what it sends are in
+[The page of an agent on Colibri](dashboard-slice.md#the-page-of-an-agent-on-colibri).
 
 ```sh
 node lib/lab/pi-discord/cli.ts consent --config <file>     once: the sign-in grant (see The sign-in grant)
