@@ -28,7 +28,7 @@ import { botsLine, channelIdsOf, channelRulesOf, chatOf, harnessLines, harnessOf
 import { DEFAULT_HARNESS, isLauncherHarness, LAUNCHER_HARNESSES } from './harnesses.ts'
 import { startProblem } from './surfaces.ts'
 import { consentCommand, DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, revokeCommand, surfaceStatusLines, type GrantCommand } from './colibri.ts'
-import { alive, prepareStateDir, readRun, REPO_ROOT, sealChecks, start, stopRun, type Check } from './launch.ts'
+import { alive, onSignal, prepareStateDir, readRun, REPO_ROOT, sealChecks, start, stopRun, type Check } from './launch.ts'
 import { buildImages, dockerProblems, docker, launcherImages } from './cell.ts'
 import { MODEL_KEY_FILE_ENV, readSecretFile, SEARCH_KEY_FILE_ENV, secretFileProblem, TOKEN_FILE_ENV } from './secrets.ts'
 import { monthOf } from '../../door/spend-ledger.ts'
@@ -153,12 +153,10 @@ async function run(): Promise<void> {
   const stop = async (code: number): Promise<void> => {
     if (stopping) return
     stopping = true
-    if (!running && halt) {
-      await halt()
-      process.exit(1)
-    }
+    const plan = onSignal({ colibri: 'colibri' in config, running: running !== undefined, canHalt: halt !== undefined, code })
+    if (plan.halt) await halt?.()
     await running?.stop()
-    process.exit(code)
+    process.exit(plan.code)
   }
   process.on('SIGINT', () => { void stop(0) })
   process.on('SIGTERM', () => { void stop(0) })

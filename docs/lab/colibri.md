@@ -286,8 +286,9 @@ apart.
 - **The line** is the agent's name and two fixed words: `<persona.name> is here.` A name with an
   `@` in it is passed over for `agentId`, so the line mentions nobody. Nothing in it comes from
   the model or from the cell, which has not joined yet. Because the name is posted, the config of
-  an agent on Colibri takes a plain one: letters, digits, spaces, `-` and `'`, 40 characters at
-  most.
+  an agent on Colibri takes a plain one, 40 characters at most: letters of any script with their
+  marks, digits, spaces, `-`, an apostrophe, and a full stop that no letter or digit follows
+  (`Dr. Bot`, and not `pi.example`). It is kept and posted in its composed form (NFC).
 - **It is sent as any message is**, through the connector's own send: the one room, the scope,
   the limits on sending, and the look for the post in the room afterwards all hold for it. It
   does not pass the door, so the start writes its receipt: rule `start.announce`, with the room
@@ -307,7 +308,7 @@ any class asks, a start is refused, with one line, when:
 | What the connector found | Why it is refused | What to do |
 |---|---|---|
 | The room still does not list the agent's account as a writer (`status().listed` is false) | No request the agent posts there can be answered. The line says what the start did: the post failed, the room did not come to list the agent, or `announce` is off | Check that the agent's account may write in the room. With `announce` off, set it on for one start |
-| No admin can be heard (`status().unheard.mayAnswer` covers every admin) | Nobody could say yes. An admin named in the config counts as unheard while the room does not list the account, whether or not the community has a member record for it, and while the account has no key to vouch for its repo. Before the room is judged the connector looks up the key of each admin the room lists; no record of theirs is read for it | An admin posts once in the channel, which lists the account. If one has, that admin's account is on a server the agent cannot read |
+| No admin can be heard (`status().unheard.mayAnswer` covers every admin) | Nobody could say yes. An admin named in the config counts as unheard while the room does not list the account, whether or not the community has a member record for it, and while the account has no key to vouch for its repo. Before the room is judged the connector looks up the key of each admin the room lists, eight at a time and for 30 seconds in all; no record of theirs is read for it. An admin whose look-up fails or brings no answer in that time (a server that does not answer, an account that does not resolve) counts as unheard too, as `unreachable`: the line says how many, and that it may pass | An admin posts once in the channel, which lists the account. If one has, that admin's account is on a server the agent cannot read. Where the line says an account could not be looked up, start again |
 | The member records were not read to their end in 30 seconds | It cannot be told whether any admin would be heard | Start again. If it says the same, the grant cannot read the members space |
 
 A refused start stops cleanly: the connector is closed, the cell is removed, the lock is let go
@@ -329,7 +330,8 @@ prints it under the door and cell lines:
 
 - the connector's state and, where it stopped, why, with the time it was written;
 - whether the room lists the agent as a writer, and whether this start posted its one line;
-- how many members cannot be heard, by reason, and how many of them may answer a request; whether
+- how many members cannot be heard, by reason (not listed, no key, could not be looked up), and
+  how many of them may answer a request; whether
   roles are withheld or the member records are out of date;
 - how many records were left out and how many answers were not counted (`status().dropped`);
 - how many writers' repos are being read whole;
@@ -348,7 +350,9 @@ let go of the grant's lock. The grant stays in its file, and the next start sign
 Ctrl-C or a termination signal while the start is still under way does the same, and the command
 ends with a non-zero status. A sign-in spends the stored grant, so a stop that comes in the
 middle of one waits for its answer, up to 15 seconds, and the grant it brings is in the file
-before the lock is let go of.
+before the lock is let go of. A stop that is asked for again while that wait goes on waits for
+the same stop, so the command does not end before it. A signal that comes before the start has
+anything to take down ends the command with a non-zero status as well.
 
 ### What is not shown
 

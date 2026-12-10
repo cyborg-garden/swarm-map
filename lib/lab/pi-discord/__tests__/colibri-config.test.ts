@@ -59,14 +59,26 @@ describe('reading a Colibri config', () => {
     expect('discord' in config).toBe(false)
   })
 
-  it('[U:colibri-config] the persona name of an agent on Colibri is plain, since a first start posts it in the room: no address, markup, mention, or character that ends a line', () => {
+  it('[U:colibri-config] the persona name of an agent on Colibri is plain, since a first start posts it in the room: names in any script, and no address, markup, mention, or character that ends a line', () => {
     const named = (name: string): string[] => errorsOf({}, { persona: { name } })
-    const refused = ["persona.name: for an agent on Colibri, letters, digits, spaces, - and ' only, starting with a letter or a digit. The name is posted in the room at a first start"]
-    for (const name of ['Pi', 'Pi the helper', "Ember's 2nd-helper", 'Ωmega', 'pi-lab']) expect([name, named(name)]).toEqual([name, []])
-    for (const name of ['https://example.com', 'www.example.com', 'pi.example.com', '<b>Pi</b>', '[Pi](x)', '**Pi**', '_Pi_', '`Pi`', '@did:plc:someone', '#Pi', 'Pi\u2028here', 'Pi\u2029here', 'Pi\u0085here', 'Pi\u200bhere', '-Pi', 'Pi!']) expect([name, named(name)]).toEqual([name, refused])
+    const refused = ["persona.name: for an agent on Colibri, letters, digits, spaces, - ' and a full stop that no letter follows, starting with a letter or a digit. The name is posted in the room at a first start"]
+    const taken = [
+      'Pi', 'Pi the helper', "Ember's 2nd-helper", 'Ωmega', 'pi-lab', 'Dr. Bot', 'Pi Jr.', 'O\u2019Brien',
+      // Letters with their marks, composed or not: te reo Māori, Hindi, Thai, Tamil, Arabic with its vowels.
+      'Ma\u0304ui', 'M\u0101ui', '\u0939\u093f\u0902\u0926\u0940', '\u0e19\u0e49\u0e33\u0e43\u0e08', '\u0ba4\u0bae\u0bbf\u0bb4\u0bcd', '\u0645\u064f\u062d\u064e\u0645\u0651\u064e\u062f',
+    ]
+    for (const name of taken) expect([name, named(name)]).toEqual([name, []])
+    const no = [
+      'https://example.com', 'www.example.com', 'pi.example.com', 'Pi.io', 'v1.2', '<b>Pi</b>', '[Pi](x)', '{Pi}', '(Pi)', '**Pi**', '_Pi_', '`Pi`', '~Pi~', 'Pi|Po', '@did:plc:someone', 'Pi @here', '#Pi', 'Pi: here', 'Pi/Po', 'Pi\\Po',
+      'Pi\u2028here', 'Pi\u2029here', 'Pi\u0085here', 'Pi\u200bhere', 'Pi\u00a0here', 'Pi\u202ehere', '-Pi', '.Pi', '\u0301Pi', 'Pi!',
+    ]
+    for (const name of no) expect([name, named(name)]).toEqual([name, refused])
     expect(named('P'.repeat(41))).toEqual(['persona.name: one line, 1 to 40 characters'])
-    // A Discord agent's name is held to one line, as before.
-    expect(parseConfig({ agentId: 'pi-lab', persona: { name: 'Pi (the helper)!' }, discord: { guildId: '100000000000000002', channelId: '100000000000000003', adminUserIds: ['100000000000000004'] }, budget: { monthlyUsd: 5 }, model: { baseUrl: 'https://model.example/v1', id: 'lab/model', usdPerMTokIn: 1, usdPerMTokOut: 2 } }).errors).toEqual([])
+    // What is kept, and so what is posted, is the composed form.
+    expect(parse({}, { persona: { name: 'Ma\u0304ui' } }).persona.name).toBe('M\u0101ui')
+    // A Discord agent's name is held to one line, and kept as it was written.
+    const discord = parseConfig({ agentId: 'pi-lab', persona: { name: 'Pi (the helper)! Ma\u0304ui' }, discord: { guildId: '100000000000000002', channelId: '100000000000000003', adminUserIds: ['100000000000000004'] }, budget: { monthlyUsd: 5 }, model: { baseUrl: 'https://model.example/v1', id: 'lab/model', usdPerMTokIn: 1, usdPerMTokOut: 2 } })
+    expect([discord.errors, discord.config?.persona.name]).toEqual([[], 'Pi (the helper)! Ma\u0304ui'])
   })
 
   it('[U:colibri-config] every setting is kept as written', () => {
@@ -330,7 +342,7 @@ describe('the command, given a Colibri config', () => {
     const lines = surfaceStatusLines({
       surface: 'colibri', at: '2026-01-01T00:00:00.000Z', state: 'live', listed: false, resync: 1, grantStored: false,
       dropped: { byFloor: 2, byCap: 1, reactions: 1, replies: 1, early: 0, unjudged: 3 },
-      unheard: { count: 3, mayAnswer: 1, notListed: 2, noKey: 1, partial: true, stale: true },
+      unheard: { count: 3, mayAnswer: 1, notListed: 2, noKey: 1, unreachable: 0, partial: true, stale: true },
     })
     expect(lines).toEqual([
       'colibri: live, as of 2026-01-01T00:00:00.000Z',
@@ -342,7 +354,12 @@ describe('the command, given a Colibri config', () => {
       "reading whole: 1 writer's repo, because its log stopped adding up",
       'grant: the newest grant could NOT be written to its file. Once this run stops, a new consent is needed',
     ])
-    expect(surfaceStatusLines({ surface: 'colibri', at: '2026-01-01T00:00:00.000Z', state: 'stopped', why: 'the room refused this account', listed: true, resync: 0, dropped: { byFloor: 0, byCap: 0, reactions: 0, replies: 0, early: 0, unjudged: 0 }, unheard: { count: 0, mayAnswer: 0, notListed: 0, noKey: 0 } }).slice(0, 3)).toEqual([
+    expect(surfaceStatusLines({ surface: 'colibri', at: '2026-01-01T00:00:00.000Z', state: 'live', listed: true, resync: 0, dropped: { byFloor: 0, byCap: 0, reactions: 0, replies: 0, early: 0, unjudged: 0 }, unheard: { count: 2, mayAnswer: 2, notListed: 0, noKey: 1, unreachable: 1 }, failedPosts: 2 }).slice(2)).toEqual([
+      'members: 2 members cannot be heard (0 not listed as a writer, 1 with no key to vouch for their repo, 1 that could not be looked up, which may pass); 2 of them may answer a request, and cannot',
+      "left out: 0 records (0 older than a new writer's first listing or beyond its newest few, 0 beyond what is held); answers not counted: 0 reaction(s), 0 replies, 0 dated before the request, 0 that could not be judged",
+      "posts: 2 posts or reactions of the agent's could not be made; the log says why",
+    ])
+    expect(surfaceStatusLines({ surface: 'colibri', at: '2026-01-01T00:00:00.000Z', state: 'stopped', why: 'the room refused this account', listed: true, resync: 0, dropped: { byFloor: 0, byCap: 0, reactions: 0, replies: 0, early: 0, unjudged: 0 }, unheard: { count: 0, mayAnswer: 0, notListed: 0, noKey: 0, unreachable: 0 } }).slice(0, 3)).toEqual([
       'colibri: stopped (the room refused this account), as of 2026-01-01T00:00:00.000Z',
       'room: lists the agent as a writer',
       'members: every member of the room can be heard',

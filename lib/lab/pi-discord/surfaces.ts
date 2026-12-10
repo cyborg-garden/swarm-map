@@ -95,7 +95,7 @@ export const ANNOUNCE_READS = 5
  * in it is not used, so that the line mentions nobody.
  */
 export function announceLine(config: Pick<ColibriLabConfig, 'agentId' | 'persona'>): string {
-  return `${config.persona.name.includes('@') ? config.agentId : config.persona.name} is here.`
+  return `${config.persona.name.includes('@') ? config.agentId : config.persona.name.normalize('NFC')} is here.`
 }
 
 /** What a start did about a room that does not list the agent: nothing, because it is switched off; the line posted and the room read again; or the post refused. */
@@ -121,6 +121,9 @@ export function roomGuard(s: Pick<ColibriStatus, 'listed' | 'unheard'>, o: { ask
     warn.push(`${why}. ${did}. No tool waits for an admin, so the agent is started all the same`)
   }
   const u = s.unheard
+  // An admin whose account could not be looked up is not heard now, and may be on a later try.
+  const lost = u?.members.filter((m) => m.why === 'unreachable').length ?? 0
+  const passing = lost === 0 ? '' : `. ${lost} of the accounts that cannot be heard could not be looked up just now: no answer from the account's server in time, or an account that does not resolve. That may pass, so try again`
   if (!u) {
     const why = `who can be heard in the room is not known: the community's member records were not read to their end in ${Math.round(o.waitedMs / 1000)} seconds`
     if (o.asks) return { refuse: `${why}, so it cannot be told whether any admin's yes would be heard. Start again; if it says the same, the member records cannot be read with this grant`, warn }
@@ -129,10 +132,10 @@ export function roomGuard(s: Pick<ColibriStatus, 'listed' | 'unheard'>, o: { ask
   }
   if (o.admins > 0 && u.mayAnswer >= o.admins) {
     const why = `none of the ${o.admins} admin(s) can be heard in the room`
-    if (o.asks) return { refuse: `${why}, so nobody could say yes to a tool. An admin must post once in the channel, which lists the account as a writer; if one has, that admin's account is on a server the agent cannot read. Start again once an admin can be heard`, warn }
-    warn.push(`${why}. No tool waits for an admin, so the agent is started all the same`)
+    if (o.asks) return { refuse: `${why}, so nobody could say yes to a tool. An admin must post once in the channel, which lists the account as a writer; if one has, that admin's account is on a server the agent cannot read. Start again once an admin can be heard${passing}`, warn }
+    warn.push(`${why}. No tool waits for an admin, so the agent is started all the same${passing}`)
   } else if (u.mayAnswer > 0) {
-    warn.push(`${u.mayAnswer} of the ${o.admins} admin(s) cannot be heard in the room, and cannot say yes to a tool until they have posted once in the channel`)
+    warn.push(`${u.mayAnswer} of the ${o.admins} admin(s) cannot be heard in the room, and cannot say yes to a tool until they have posted once in the channel${passing}`)
   }
   if (u.partial) warn.push(`roles are withheld until the member records are read whole; ${u.count} member(s) could not be heard when they were last read to their end`)
   if (u.stale) warn.push(`the member records could not be read for a while; ${u.count} member(s) could not be heard when they last were`)
@@ -235,25 +238,28 @@ function colibriSurface(o: SurfaceOptions & { config: ColibriLabConfig }): Start
   }
 
   let writer: ReturnType<typeof startStatusWriter> | undefined
-  let closed = false
-  const close = async (): Promise<void> => {
-    if (closed) return
-    closed = true
-    await inner.close().catch(() => {})
-    // A sign-in that was under way spent the stored grant. It is waited for, so that what it brings is in the file before the lock is let go of.
-    if (signingIn.size > 0) await Promise.race([Promise.all([...signingIn]), pause(knobs.closeWaitMs ?? 15_000)])
-    writer?.stop()
-    // The grant stays in its file for the next start. Only the lock is let go of.
-    store.close()
+  // One close, however often it is asked for. Whoever asks again waits for the same one, so nobody goes on
+  // (or ends the process) while a sign-in is still being waited for.
+  let closing: Promise<void> | undefined
+  const close = (): Promise<void> => {
+    closing ??= (async () => {
+      await inner.close().catch(() => {})
+      // A sign-in that was under way spent the stored grant. It is waited for, so that what it brings is in the file before the lock is let go of.
+      if (signingIn.size > 0) await Promise.race([Promise.all([...signingIn]), pause(knobs.closeWaitMs ?? 15_000)])
+      writer?.stop()
+      // The grant stays in its file for the next start. Only the lock is let go of.
+      store.close()
+    })()
+    return closing
   }
 
   const connector: SurfaceConnector = {
     id: inner.id,
     async connect(creds) {
       try {
-        if (closed) throw new Error('Colibri: stopped before the agent was started')
+        // A connector that was closed has let go of the lock. It does not sign in again.
+        if (closing) throw new Error('Colibri: stopped before the agent was started')
         try { await inner.connect(creds) } catch (err) { throw new Error(signInAdvice((err as Error).message)) }
-        if (closed) throw new Error('Colibri: stopped before the agent was started')
         writer = startStatusWriter({
           stateDir, log, everyMs: knobs.statusEveryMs, lookMs: knobs.statusLookMs,
           read: () => ({ ...surfaceStatusOf(inner.status()), ...(announced ? { announced: true as const } : {}), ...(failedPosts > 0 ? { failedPosts } : {}), ...(grantStored ? {} : { grantStored: false as const }) }),
@@ -303,6 +309,8 @@ function colibriSurface(o: SurfaceOptions & { config: ColibriLabConfig }): Start
         // What the room was judged on is what `status` shows from the first moment.
         writer.flush()
       } catch (err) {
+        // A close that came first found no status writer to stop.
+        writer?.stop()
         await close()
         throw new Error(clean((err as Error).message))
       }

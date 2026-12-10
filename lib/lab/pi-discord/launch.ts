@@ -161,6 +161,34 @@ export async function joinCell(d: JoinDeps, o: { redialMs: number; readyMs: numb
 }
 
 /** Bring one agent up. Either everything is up when this returns, or nothing is left running. */
+/** What a start that was stopped before it finished fails with. */
+export const STOPPED_EARLY = 'stopped before the agent was started'
+
+/**
+ * The last steps of a start that a stop can come in the middle of: the surface is made, which for
+ * Colibri takes the grant's lock, and then the door, which signs in. After a stop no surface is
+ * made. A door that came up after one is closed again, since the stop found no door to close.
+ */
+export async function openDoor<D extends { close(): Promise<void> }>(o: { stopped: () => boolean; surface: () => StartSurface; door: (surface: StartSurface) => Promise<D> }): Promise<D> {
+  if (o.stopped()) throw new Error(STOPPED_EARLY)
+  const made = await o.door(o.surface())
+  if (o.stopped()) {
+    await made.close().catch(() => {})
+    throw new Error(STOPPED_EARLY)
+  }
+  return made
+}
+
+/**
+ * What the command line does with a signal. Once the agent runs it is stopped, and the command ends
+ * as it was asked to. Before that, a Colibri start is taken down (`halt`, when the start has
+ * handed one over) and the command ends as a start that failed; a Discord start just ends.
+ */
+export function onSignal(o: { colibri: boolean; running: boolean; canHalt: boolean; code: number }): { halt: boolean; code: number } {
+  if (o.running) return { halt: false, code: o.code }
+  return o.colibri ? { halt: o.canHalt, code: 1 } : { halt: false, code: o.code }
+}
+
 /**
  * The secrets a start holds from its first line: what no cell may be given and no line may carry.
  * A Colibri run holds no bot token, and the empty one in its place is left out: an empty secret
@@ -285,9 +313,11 @@ export async function start(o: StartOptions): Promise<Running> {
   let door: Door | undefined
   let surface: StartSurface | undefined
   let route: ModelRoute | undefined
+  // One stop, however often it is asked for: whoever asks again waits for the same one.
   let stopped = false
-  const stop = async (): Promise<void> => {
-    if (stopped) return
+  let stopping: Promise<void> | undefined
+  const stop = (): Promise<void> => { stopping ??= takeDown(); return stopping }
+  const takeDown = async (): Promise<void> => {
     stopped = true
     await door?.close().catch(() => {})
     // What the surface holds beside its connector, when there never was a door to close it.
@@ -303,7 +333,6 @@ export async function start(o: StartOptions): Promise<Running> {
 
   // A stop asked for while the start is still under way: what there is so far is taken down, and the start fails.
   o.starting?.(stop)
-  const halted = (): void => { if (stopped) throw new Error('stopped before the agent was started') }
 
   try {
     // Written first, so `stop` can clean up whatever happens next.
@@ -350,10 +379,11 @@ export async function start(o: StartOptions): Promise<Running> {
       o.log(`second cell up and sealed (${second.project}), with no shell or file tools, for ${reducedRooms.length} channel(s) with fewer tools`)
     }
 
-    halted()
-    surface = surfaceFor({ ...o, stateDir, receipts, hold: (secret) => sanitizer.hold(secret) })
-    const made = await createDoor({
-      policy, connectors: [surface.connector], creds: surface.creds, live: surface.live,
+    door = await openDoor({
+      stopped: () => stopped,
+      surface: () => { surface = surfaceFor({ ...o, stateDir, receipts, hold: (secret) => sanitizer.hold(secret) }); return surface },
+      door: (on) => createDoor({
+      policy, connectors: [on.connector], creds: on.creds, live: on.live,
       receipts, brainToken, brainPort, sanitizer, memory, keptScratch: keep, status: statusOf(o.config),
       ...(o.config.tools?.web?.search === true && o.secrets.searchKey ? { search: { key: o.secrets.searchKey } } : {}), turnDeadlineMs: turnSecondsOf(o.config) * 1000,
       approvalTimeoutMs: approvalMs, toolCallsPerHour: DEFAULT_TOOL_LIMITS.callsPerHour,
@@ -361,10 +391,8 @@ export async function start(o: StartOptions): Promise<Running> {
         reducedCell: { brainToken: second.options.brainToken, brainPort: second.options.brainPort, rooms: reducedRooms },
         onCellRefused: (cell: string, why: string) => { o.log(`the door turned away ${cell === 'reduced' ? 'the second cell' : 'the cell'}: ${why}`) },
       } : {}),
+      }),
     })
-    // A stop that came while the door was being made found no door to close.
-    if (stopped) { await made.close().catch(() => {}); halted() }
-    door = made
     await joinCell({
       ready: (ms) => withTimeout(door!.shimConnected().then(() => true), ms, '').catch(() => false),
       stopStart: (what) => cellStopStart(project, what),

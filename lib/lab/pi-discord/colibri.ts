@@ -301,7 +301,7 @@ export interface SurfaceStatus {
   /** How many writers' repos are being read whole. */
   resync: number
   /** Absent while the member records have not been read to their end. The two reasons are counted over the members the connector names, fifty at most. */
-  unheard?: { count: number; mayAnswer: number; notListed: number; noKey: number; partial?: true; stale?: true }
+  unheard?: { count: number; mayAnswer: number; notListed: number; noKey: number; unreachable: number; partial?: true; stale?: true }
   /** Present when this start posted its one line as the agent, because the room did not list it. */
   announced?: true
   /** How many posts and reactions of the agent's the room did not take, when any. */
@@ -318,7 +318,7 @@ export function surfaceStatusOf(s: ColibriStatus): Omit<SurfaceStatus, 'at'> {
     surface: 'colibri', state: s.state, ...(s.why ? { why: s.why.replace(ACCOUNT, '[an account]') } : {}), listed: s.listed, dropped: { ...s.dropped }, resync: s.resync?.length ?? 0,
     ...(s.unheard ? { unheard: {
       count: s.unheard.count, mayAnswer: s.unheard.mayAnswer,
-      notListed: s.unheard.members.filter((m) => m.why === 'not-listed').length, noKey: s.unheard.members.filter((m) => m.why === 'no-key').length,
+      notListed: s.unheard.members.filter((m) => m.why === 'not-listed').length, noKey: s.unheard.members.filter((m) => m.why === 'no-key').length, unreachable: s.unheard.members.filter((m) => m.why === 'unreachable').length,
       ...(s.unheard.partial ? { partial: true as const } : {}), ...(s.unheard.stale ? { stale: true as const } : {}),
     } } : {}),
   }
@@ -396,7 +396,7 @@ export function surfaceStatusLines(s: SurfaceStatus | undefined): string[] {
   else {
     const u = s.unheard
     lines.push(u.count === 0 ? 'members: every member of the room can be heard'
-      : `members: ${many(u.count, 'member cannot', 'members cannot')} be heard (${u.notListed} not listed as a writer, ${u.noKey} with no key to vouch for their repo); ${u.mayAnswer} of them may answer a request, and cannot`)
+      : `members: ${many(u.count, 'member cannot', 'members cannot')} be heard (${u.notListed} not listed as a writer, ${u.noKey} with no key to vouch for their repo${u.unreachable > 0 ? `, ${u.unreachable} that could not be looked up, which may pass` : ''}); ${u.mayAnswer} of them may answer a request, and cannot`)
     if (u.partial) lines.push('members: roles are withheld until the member records are read whole; the counts are as last read to their end')
     if (u.stale) lines.push('members: the member records could not be read for a while; the counts are as they were then')
   }

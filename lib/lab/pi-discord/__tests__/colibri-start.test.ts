@@ -10,7 +10,7 @@ import { randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { toRoom } from '../../../core/normalise.ts'
 import { consentClientId } from '../../../door/connectors/colibri-consent.ts'
 import type { ColibriTransport } from '../../../door/connectors/colibri.ts'
@@ -23,7 +23,7 @@ import { assertFakeColibri } from '../../../door/testing/fake-colibri.ts'
 import { browse, FAKE_AGENT, FAKE_ROOM, startConsentServer, type ConsentServer } from '../../../door/testing/fake-consent-server.ts'
 import { consentCommand, DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, startStatusWriter, surfaceStatusFile, surfaceStatusOf, type SurfaceStatus } from '../colibri.ts'
 import { colibriAnswerersOf, parseConfig, policyFor, type ColibriLabConfig } from '../config.ts'
-import { startSecrets } from '../launch.ts'
+import { onSignal, openDoor, startSecrets, STOPPED_EARLY } from '../launch.ts'
 import { announceLine, roomGuard, surfaceFor, type StartSurface } from '../surfaces.ts'
 
 // A made-up key of the right shape. The fake asks for no key proof.
@@ -42,7 +42,7 @@ interface World {
   /** A transport a test made for this world. */
   slow?: ColibriTransport
   /** The surface a start makes for this config. `over` replaces the fake's transport. */
-  surface(over?: { transport?: ColibriTransport; statusEveryMs?: number; guardWaitMs?: number; receipts?: ReceiptLog }): StartSurface
+  surface(over?: { transport?: ColibriTransport; statusEveryMs?: number; guardWaitMs?: number; receipts?: ReceiptLog; closeWaitMs?: number; connector?: Record<string, unknown> }): StartSurface
   /** A door on that surface, with an echo shim where the cell would be. Throws what a start would throw. */
   up(over?: Parameters<World['surface']>[0]): Promise<{ surface: StartSurface; door: Door; shim: EchoShim; receipts: ReceiptLog }>
 }
@@ -51,6 +51,7 @@ const doors: { door: Door; shim: EchoShim }[] = []
 const surfaces: StartSurface[] = []
 const dirs: string[] = []
 afterEach(async () => {
+  vi.useRealTimers()
   for (const { door, shim } of doors.splice(0)) { shim.close(); await door.close() }
   for (const s of surfaces.splice(0)) await s.close?.()
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
@@ -88,7 +89,7 @@ function world(extra: Record<string, unknown> = {}, o: { admins?: (b: ColibriBen
       const s = surfaceFor({
         config, secrets: { discordToken: '', modelKey: 'unused-model-key' }, stateDir, env, log: (line) => lines.push(line), onFatal: (why) => fatal.push(why),
         hold: (secret) => sanitizer.hold(secret), receipts: over.receipts,
-        colibri: { transport: over.transport ?? bench.fake.transport(), connector: { pollMs: 15, now: bench.fake.now, listingSlackMs: 0 }, guardWaitMs: over.guardWaitMs ?? 60, closeWaitMs: 2000, statusLookMs: 5, statusEveryMs: over.statusEveryMs ?? 30_000 },
+        colibri: { transport: over.transport ?? bench.fake.transport(), connector: { pollMs: 15, now: bench.fake.now, listingSlackMs: 0, ...over.connector }, guardWaitMs: over.guardWaitMs ?? 60, ...(over.closeWaitMs === 0 ? {} : { closeWaitMs: over.closeWaitMs ?? 2000 }), statusLookMs: 5, statusEveryMs: over.statusEveryMs ?? 30_000 },
       })
       surfaces.push(s)
       return s
@@ -169,7 +170,7 @@ describe('starting an agent on Colibri', () => {
     hosted(w.bench, 'steward', [STAFF_ROLE])
     expect(colibriAnswerersOf(policyFor(w.config))).toEqual([{ kind: 'user', id: w.bench.root }, { kind: 'user', id: w.config.colibri.adminDids[1] }])
     await w.up()
-    expect(readSurfaceStatus(w.stateDir)?.unheard).toEqual({ count: 2, mayAnswer: 1, notListed: 2, noKey: 0 })
+    expect(readSurfaceStatus(w.stateDir)?.unheard).toEqual({ count: 2, mayAnswer: 1, notListed: 2, noKey: 0, unreachable: 0 })
   })
 })
 
@@ -422,6 +423,154 @@ describe('what a Colibri start refuses, and what it only warns of', () => {
     expect(existsSync(lockFile(w))).toBe(false)
   })
 
+  it('[U:colibri-start] an admin whose account could not be looked up is not heard, and that may pass: refused as the only admin with the advice to try again, a warning as one of two, and one line with the counts', async () => {
+    const w = world(ASKS)
+    agentHasPosted(w)
+    w.bench.fake.downHosts.add(w.bench.root)
+    const err = await thrown(w.up())
+    expect(err.message).toBe("Colibri: none of the 1 admin(s) can be heard in the room, so nobody could say yes to a tool. An admin must post once in the channel, which lists the account as a writer; if one has, that admin's account is on a server the agent cannot read. Start again once an admin can be heard. 1 of the accounts that cannot be heard could not be looked up just now: no answer from the account's server in time, or an account that does not resolve. That may pass, so try again")
+    expect(readSurfaceStatus(w.stateDir)?.unheard).toMatchObject({ count: 1, mayAnswer: 1, noKey: 0, notListed: 0, unreachable: 1 })
+    expect(w.lines.filter((l) => l.includes('could not be looked up'))).toEqual(['colibri: 1 of the 1 listed account(s) that may answer a request could not be looked up: no answer in time, or an account that does not resolve. They count as not heard until a look-up gets through, which a later try may do'])
+    // The server is back: the same start goes through, and nobody is unheard.
+    w.bench.fake.downHosts.delete(w.bench.root)
+    await w.up()
+    expect(readSurfaceStatus(w.stateDir)?.unheard).toMatchObject({ count: 0, mayAnswer: 0, unreachable: 0 })
+
+    const two = world(ASKS, { admins: (b) => [b.root, b.alice] })
+    agentHasPosted(two)
+    two.bench.fake.say(two.bench.alice, two.bench.room, 'an admin who can be heard')
+    two.bench.fake.downHosts.add(two.bench.root)
+    await two.up()
+    expect(two.lines.filter((l) => l.includes('WARNING'))).toEqual(["colibri: WARNING: 1 of the 2 admin(s) cannot be heard in the room, and cannot say yes to a tool until they have posted once in the channel. 1 of the accounts that cannot be heard could not be looked up just now: no answer from the account's server in time, or an account that does not resolve. That may pass, so try again"])
+  })
+
+  it('[U:colibri-start] an admin the room does not list is not looked up: it is not listed, and nothing is asked about its account', async () => {
+    const w = world(ASKS, { admins: (b) => [b.root, 'did:plc:strangerstrangerstrangerst'] })
+    agentHasPosted(w)
+    await w.up()
+    expect(readSurfaceStatus(w.stateDir)?.unheard).toMatchObject({ count: 1, mayAnswer: 1, notListed: 1, unreachable: 0 })
+    const looked = w.bench.fake.calls.filter((c) => c.nsid.endsWith('getLatestCommit') && c.space === w.bench.room).map((c) => (c as { repo?: string }).repo)
+    expect([...new Set(looked)]).toEqual([w.bench.root])
+  })
+
+  it('[U:colibri-start] the look-up of the admins is bounded: eight at a time, thirty seconds in all, and whoever has not answered by then is not heard', async () => {
+    // Ten admins the room lists, on servers that take the question and never answer.
+    const w = world(ASKS, { admins: (b) => Array.from({ length: 10 }, (_x, i) => { const did = b.fake.addAccount(`admin${i}`); b.fake.setMember(b.room, did); b.fake.setRoles(b.org, did, []); b.fake.say(did, b.room, 'here'); return did }) })
+    agentHasPosted(w)
+    for (const did of w.config.colibri.adminDids) w.bench.fake.silentHosts.add(did)
+    vi.useFakeTimers()
+    const s = w.surface({ connector: { requestTimeoutMs: 600_000 } })
+    let settled: Error | 'started' | undefined
+    void s.connector.connect(s.creds.colibri!).then(() => { settled = 'started' }, (e: Error) => { settled = e })
+    await vi.advanceTimersByTimeAsync(29_000)
+    const asked = (): number => w.bench.fake.calls.filter((c) => c.nsid.endsWith('getLatestCommit') && c.space === w.bench.room).length
+    expect([settled, asked()]).toEqual([undefined, 8])
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(asked()).toBe(8)
+    expect((settled as Error | undefined)?.message).toMatch(/^Colibri: none of the 10 admin\(s\) can be heard in the room, .* 10 of the accounts that cannot be heard could not be looked up just now/)
+    expect(readSurfaceStatus(w.stateDir)?.unheard).toMatchObject({ count: 10, mayAnswer: 10, unreachable: 10 })
+    expect(existsSync(lockFile(w))).toBe(false)
+  })
+
+  it('[U:colibri-start] a second stop waits for the first: a signal fourteen seconds into a sign-in that is answered at sixteen keeps the grant it brings', async () => {
+    const w = world()
+    const t = w.bench.fake.transport()
+    let answer: () => void = () => {}
+    let sent: () => void = () => {}
+    const asked = new Promise<void>((resolve) => { sent = resolve })
+    const slow: ColibriTransport = { credentialKey: () => t.credentialKey(), forget: () => t.forget(), xrpc: (req) => t.xrpc(req), refresh: async (g, o) => { const got = await t.refresh(g, o); sent(); await new Promise<void>((go) => { answer = go }); return got } }
+    vi.useFakeTimers()
+    // The wait of a real run: fifteen seconds.
+    const s = w.surface({ transport: slow, closeWaitMs: 0, connector: { requestTimeoutMs: 600_000 } })
+    const connecting = thrown(s.connector.connect(s.creds.colibri!))
+    await asked
+    await vi.advanceTimersByTimeAsync(14_000)
+    // The signal: the command line asks for a stop. The start fails on it and asks again, and must not get ahead of the first.
+    const first = s.close!()
+    const second = s.close!()
+    expect(second).toBe(first)
+    let done = false
+    void second.then(() => { done = true })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect([done, existsSync(lockFile(w)), grantNow(w)]).toEqual([false, true, w.bench.token])
+    answer()
+    await second
+    await connecting
+    expect([grantNow(w) !== w.bench.token, grantNow(w).startsWith('FAKECOLIBRI-'), w.bench.fake.liveGrants(w.bench.agent), existsSync(lockFile(w))]).toEqual([true, true, 1, false])
+  })
+
+  it('[U:colibri-start] a surface that was closed does not sign in again: the lock is let go of, and the grant is not spent', async () => {
+    const w = world()
+    const s = w.surface()
+    await s.close!()
+    expect(existsSync(lockFile(w))).toBe(false)
+    const err = await thrown(s.connector.connect(s.creds.colibri!))
+    expect(err.message).toBe('Colibri: stopped before the agent was started')
+    expect([w.bench.fake.calls.length, grantNow(w)]).toEqual([0, w.bench.token])
+  })
+
+  it('[U:colibri-start] a stop that comes while the room is being read fails the start, and nothing goes on writing the status file', async () => {
+    const w = world(ASKS)
+    agentHasPosted(w)
+    // The member records cannot be read, so the start waits. The stop comes then.
+    const s = w.surface({ guardWaitMs: 4000, transport: transportWith(w, (nsid, res, req) => (req.params?.space !== undefined && req.params.space !== w.bench.room && /listRepoOps|getLatestCommit/.test(nsid) ? { ok: false, status: 503, body: {} } : res)) })
+    const connecting = thrown(s.connector.connect(s.creds.colibri!))
+    await expect.poll(() => readSurfaceStatus(w.stateDir)?.state, { timeout: 4000 }).toBe('live')
+    await s.close!()
+    expect((await connecting).message).toMatch(/^Colibri: /)
+    expect(existsSync(lockFile(w))).toBe(false)
+    const written = readFileSync(surfaceStatusFile(w.stateDir), 'utf8')
+    expect(JSON.parse(written)).toMatchObject({ state: 'closed' })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(readFileSync(surfaceStatusFile(w.stateDir), 'utf8')).toBe(written)
+  })
+
+  it('[U:colibri-start] a stop before the surface is made makes none, and a door that comes up after a stop is closed again', async () => {
+    const w = world()
+    let made = 0
+    const err = await thrown(openDoor({ stopped: () => true, surface: () => { made++; return w.surface() }, door: async () => ({ close: async () => {} }) }))
+    expect([err.message, made, existsSync(lockFile(w)), w.bench.fake.calls.length]).toEqual([STOPPED_EARLY, 0, false, 0])
+
+    // The stop comes while the door is being made: it found no door to close, so the door that then comes up is closed here.
+    let stopped = false
+    const late = await thrown(openDoor({
+      stopped: () => stopped, surface: () => w.surface(),
+      door: async (surface) => {
+        const door = await createDoor({ policy: policyFor(w.config), connectors: [surface.connector], creds: surface.creds, live: surface.live, receipts: createReceiptLog(), brainToken: 'cell-unused', sanitizer: w.sanitizer })
+        expect(existsSync(lockFile(w))).toBe(true)
+        stopped = true
+        return door
+      },
+    }))
+    expect([late.message, existsSync(lockFile(w))]).toEqual([STOPPED_EARLY, false])
+    expect(readSurfaceStatus(w.stateDir)).toMatchObject({ state: 'closed' })
+    // With no stop, the door is handed on.
+    const up = await openDoor({ stopped: () => false, surface: () => w.surface(), door: (surface) => createDoor({ policy: policyFor(w.config), connectors: [surface.connector], creds: surface.creds, live: surface.live, receipts: createReceiptLog(), brainToken: 'cell-unused', sanitizer: w.sanitizer }) })
+    expect(existsSync(lockFile(w))).toBe(true)
+    await up.close()
+  })
+
+  it('[U:colibri-start] a signal ends a Colibri start that is under way as a failed start, taking it down when there is something to take down; a running agent and a Discord start end as they did', () => {
+    expect(onSignal({ colibri: true, running: false, canHalt: true, code: 0 })).toEqual({ halt: true, code: 1 })
+    // Before the start has handed over a way to stop it there is nothing to take down, and it still ends non-zero.
+    expect(onSignal({ colibri: true, running: false, canHalt: false, code: 0 })).toEqual({ halt: false, code: 1 })
+    expect(onSignal({ colibri: true, running: true, canHalt: true, code: 0 })).toEqual({ halt: false, code: 0 })
+    expect(onSignal({ colibri: true, running: true, canHalt: true, code: 1 })).toEqual({ halt: false, code: 1 })
+    expect(onSignal({ colibri: false, running: false, canHalt: false, code: 0 })).toEqual({ halt: false, code: 0 })
+    expect(onSignal({ colibri: false, running: true, canHalt: false, code: 0 })).toEqual({ halt: false, code: 0 })
+  })
+
+  it('[U:colibri-start] a reaction the room does not take is said in the log and counted for status, as a post is', async () => {
+    const w = world()
+    const { surface } = await w.up({ statusEveryMs: 20 })
+    const said = w.bench.fake.say(w.bench.alice, w.bench.room, 'react to this')
+    w.bench.fake.failNext('com.atproto.space.createRecord', 403, 'Forbidden', 50)
+    const id = `${w.bench.room}/${w.bench.alice}/social.colibri.beta.message/${said.rkey}`
+    await thrown(surface.connector.react!({ id: w.bench.room, kind: 'channel' }, id, '👀', true))
+    expect(w.lines.filter((l) => l.startsWith('colibri: a reaction could not be made (')).length).toBe(1)
+    await expect.poll(() => readSurfaceStatus(w.stateDir)?.failedPosts ?? 0, { timeout: 4000 }).toBe(1)
+  })
+
   it('[U:colibri-start] a post the room does not take while the agent runs is said in the log and counted for status', async () => {
     const w = world()
     const { shim, receipts } = await w.up({ statusEveryMs: 20 })
@@ -597,7 +746,7 @@ describe('surface-status.json', () => {
     expect(s).toEqual({
       surface: 'colibri', state: 'stopped', why: 'the room refused [an account] and [an account]', listed: true, resync: 1,
       dropped: { byFloor: 1, byCap: 2, reactions: 3, replies: 4, early: 5, unjudged: 6 },
-      unheard: { count: 3, mayAnswer: 1, notListed: 2, noKey: 1, partial: true },
+      unheard: { count: 3, mayAnswer: 1, notListed: 2, noKey: 1, unreachable: 0, partial: true },
     })
     expect(JSON.stringify(s)).not.toMatch(/did:/)
   })
