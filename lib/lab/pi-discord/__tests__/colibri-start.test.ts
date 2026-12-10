@@ -472,6 +472,57 @@ describe('what a Colibri start refuses, and what it only warns of', () => {
     expect(existsSync(lockFile(w))).toBe(false)
   })
 
+  it('[U:colibri-start] before the door listens the admins are looked up once, not at every read of the room: a first start with silent admin servers ends near thirty seconds', async () => {
+    // The room does not list the agent, so the start posts its line and reads the room five times more.
+    const w = world(ASKS, { admins: (b) => [b.root, b.alice] })
+    w.bench.fake.say(w.bench.alice, w.bench.room, 'here')
+    for (const did of w.config.colibri.adminDids) w.bench.fake.silentHosts.add(did)
+    vi.useFakeTimers()
+    const s = w.surface({ connector: { requestTimeoutMs: 600_000 } })
+    let settled: Error | 'started' | undefined
+    void s.connector.connect(s.creds.colibri!).then(() => { settled = 'started' }, (e: Error) => { settled = e })
+    await vi.advanceTimersByTimeAsync(29_000)
+    expect(settled).toBe(undefined)
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect((settled as Error | undefined)?.message).toMatch(/^Colibri: none of the 2 admin\(s\) can be heard in the room, .* 2 of the accounts that cannot be heard could not be looked up just now/)
+    // Each admin was asked once, however often the room was read.
+    expect(w.bench.fake.calls.filter((c) => c.nsid.endsWith('getLatestCommit') && c.space === w.bench.room).length).toBe(2)
+    expect(w.bench.fake.calls.filter((c) => c.nsid === 'com.atproto.space.listWriters').length).toBeGreaterThan(2)
+  })
+
+  it('[U:colibri-start] the look-up is made again when the admins the room lists change: one who posts during the start is asked about, and heard', async () => {
+    const w = world(ASKS, { admins: (b) => [b.root, b.alice] })
+    // At the first look only one admin is listed, on a server that is down. The other posts while the start reads the room again.
+    w.bench.fake.downHosts.add(w.bench.root)
+    let looks = 0
+    const t = transportWith(w, (nsid, res) => { if (nsid === 'com.atproto.space.listWriters' && looks++ === 1) w.bench.fake.say(w.bench.alice, w.bench.room, 'here now'); return res })
+    await w.up({ transport: t })
+    const asked = w.bench.fake.calls.filter((c) => c.nsid.endsWith('getLatestCommit') && c.space === w.bench.room).map((c) => (c as { repo?: string }).repo)
+    expect(asked.filter((repo) => repo === w.bench.alice).length).toBe(1)
+    expect(readSurfaceStatus(w.stateDir)?.unheard).toMatchObject({ mayAnswer: 1, unreachable: 1 })
+  })
+
+  it('[U:colibri-start] an answer to the look-up that is not a yes counts as unreachable, as no answer does', async () => {
+    const w = world(ASKS)
+    agentHasPosted(w)
+    const refusing = transportWith(w, (nsid, res, req) => (nsid === 'com.atproto.space.getLatestCommit' && req.params?.space === w.bench.room ? { ok: false, status: 503, body: {} } : res))
+    const err = await thrown(w.up({ transport: refusing }))
+    expect(err.message).toMatch(/^Colibri: none of the 1 admin\(s\) can be heard in the room, .* 1 of the accounts that cannot be heard could not be looked up just now/)
+    expect(readSurfaceStatus(w.stateDir)?.unheard).toMatchObject({ count: 1, mayAnswer: 1, noKey: 0, notListed: 0, unreachable: 1 })
+  })
+
+  it('[U:colibri-start] an admin marked unreachable at the start is heard again once a read of its repo gets through: the mark is cleared', async () => {
+    // No tool asks, so the start goes through with a warning and the door listens.
+    const w = world()
+    agentHasPosted(w)
+    w.bench.fake.downHosts.add(w.bench.root)
+    await w.up({ statusEveryMs: 20 })
+    expect(readSurfaceStatus(w.stateDir)?.unheard).toMatchObject({ count: 1, mayAnswer: 1, unreachable: 1 })
+    w.bench.fake.downHosts.delete(w.bench.root)
+    w.bench.fake.say(w.bench.root, w.bench.room, 'back again')
+    await expect.poll(() => readSurfaceStatus(w.stateDir)?.unheard, { timeout: 4000 }).toMatchObject({ count: 0, mayAnswer: 0, unreachable: 0 })
+  })
+
   it('[U:colibri-start] a second stop waits for the first: a signal fourteen seconds into a sign-in that is answered at sixteen keeps the grant it brings', async () => {
     const w = world()
     const t = w.bench.fake.transport()

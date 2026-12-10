@@ -620,6 +620,8 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   const noKey = new Set<string>()
   /** Listed accounts the door lets answer by name whose key could not be looked up before anyone listened: no answer, or an account that does not resolve. */
   const unreachable = new Set<string>()
+  /** The connect, and the listed accounts that may answer by name, that were last looked up before anyone listened. */
+  let vouchedFor: string | undefined
   let unreachableSaid = 0
   /**
    * Member records were left out for want of room, so what they said of roles and members is not
@@ -1820,9 +1822,17 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
    * brings no answer in time, leaves the account `unreachable`: it counts as not heard until a
    * later look-up or a read of its repo gets through. No record is asked for, and the answer is
    * not used. A few are asked at a time, and all of them together get `vouchWaitMs`.
+   *
+   * They are asked once for each connect, and again only when the set of them that the room lists
+   * has changed: the room is read many times before anyone listens, and servers that never answer
+   * would cost `vouchWaitMs` at each of those reads.
    */
   async function vouchedAnswerers(my: number, writers: Map<string, string>): Promise<void> {
-    const named = (opts.answerers ?? []).filter((a) => a.kind === 'user' && a.id !== self && writers.has(a.id) && !noKey.has(a.id)).slice(0, MAX_VOUCH_LOOKS).map((a) => a.id)
+    const listedNamed = (opts.answerers ?? []).filter((a) => a.kind === 'user' && a.id !== self && writers.has(a.id)).map((a) => a.id)
+    const asking = `${my} ${[...listedNamed].sort().join(' ')}`
+    if (asking === vouchedFor) return
+    vouchedFor = asking
+    const named = listedNamed.filter((id) => !noKey.has(id)).slice(0, MAX_VOUCH_LOOKS)
     if (named.length === 0) return
     const waiting = new Set(named)
     const settle = (id: string, how: 'heard' | 'no-key' | 'unreachable'): void => {
