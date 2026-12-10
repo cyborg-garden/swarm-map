@@ -1,0 +1,139 @@
+// @vitest-environment node
+//
+// Getting, using and ending a Colibri grant against real AT Protocol servers
+// on this machine. Not part of the default suite: it runs only through
+// `npm run colibri:stack`, and only when COLIBRI_STACK_NET names the file the
+// local stack wrote. Every account, room and grant here is a throwaway, and
+// the person's yes at the consent page is given over HTTP by test set-up.
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { ConnectorEvent, ConnectorInbound } from '../connector.ts'
+import { consentClientId, consentScope, endGrant, grantScopeProblem, membersSpaceOf, obtainConsent } from '../connectors/colibri-consent.ts'
+import { createColibriHttpTransport } from '../connectors/colibri-http.ts'
+import { createColibriConnector, MEMBERS_SPACE_TYPE, MESSAGE, scopeProblem, type ColibriTransport } from '../connectors/colibri.ts'
+import { CHANNEL_TYPE, createSpace, headlessApprove, loadStackNet, mintAccount, publishLexicons, putMembers, writeRecord, type StackAccount, type StackNet } from '../testing/colibri-stack.ts'
+import { browse } from '../testing/fake-consent-server.ts'
+import { consentCommand, DPOP_FILE_ENV, GRANT_FILE_ENV, openGrantStore, readDpopKey, revokeCommand, type GrantStore } from '../../lab/pi-discord/colibri.ts'
+import { secretFileProblem } from '../../lab/pi-discord/secrets.ts'
+
+const netPath = process.env.COLIBRI_STACK_NET
+const REPO = path.resolve(import.meta.dirname, '..', '..', '..')
+
+describe.skipIf(!netPath)('Colibri consent on a real local stack', () => {
+  let net: StackNet
+  let org: StackAccount; let agent: StackAccount; let human: StackAccount
+  let room: string
+  let dir = ''
+  let env: Record<string, string> = {}
+  let store: GrantStore | undefined
+  const said: string[] = []
+  const command = () => ({ colibri: { space: room, did: agent.did, plcUrl: net.plc }, env, repoRoot: REPO, net: { allowLoopbackHttp: true, waitMs: 30_000 }, say: (line: string): void => { said.push(line) } })
+  const transport = (): ColibriTransport => createColibriHttpTransport({ did: agent.did, clientId: consentClientId(room), loadDpopKey: () => readDpopKey(env, REPO), plcUrl: net.plc, allowLoopbackHttp: true })
+  /** The consent page's address, once the command has printed it. */
+  const shown = async (): Promise<string> => {
+    for (let i = 0; i < 600; i++) {
+      const line = said.find((l) => l.trim().startsWith(`${net.garden.url}/oauth/authorize`))
+      if (line) return line.trim()
+      await new Promise((r) => setTimeout(r, 50))
+    }
+    throw new Error('the consent page was never shown')
+  }
+
+  /**
+   * The scope the server answers with is the one asked for and nothing more. The server writes the
+   * members space out with the collections of its type; the room's part comes back as it was sent.
+   */
+  const oneRoom = (scope: string): void => {
+    const [base, roomPart, membersPart, ...more] = scope.split(' ')
+    const asked = consentScope(room).split(' ')
+    expect([base, roomPart, more]).toEqual(['atproto', asked[1], []])
+    const q = new URLSearchParams(membersPart.slice(membersPart.indexOf('?') + 1))
+    expect([membersPart.slice(0, membersPart.indexOf('?')), q.getAll('authority'), q.getAll('skey'), q.getAll('action'), q.has('manage')]).toEqual([`space:${MEMBERS_SPACE_TYPE}`, [org.did], ['self'], ['read'], false])
+    expect(scopeProblem(scope, room, [membersSpaceOf(room)])).toBeUndefined()
+    expect(grantScopeProblem(scope, room)).toBeUndefined()
+  }
+
+  beforeAll(async () => {
+    net = loadStackNet(netPath as string)
+    await publishLexicons(net, process.env.COLIBRI_STACK_LEXICON_PASSWORD ?? '', process.env.COLIBRI_STACK_LEXICONS)
+    org = await mintAccount(net, 'org'); agent = await mintAccount(net, 'agent'); human = await mintAccount(net, 'human')
+    const key = `3${Array.from({ length: 12 }, () => '234567abcdefghijklmnopqrstuvwxyz'[Math.floor(Math.random() * 32)]).join('')}`
+    room = await createSpace(org, CHANNEL_TYPE, key)
+    const members = await createSpace(org, MEMBERS_SPACE_TYPE, 'self')
+    await putMembers(org, room, [{ did: agent.did, read: true, write: true }, { did: human.did, read: true, write: true }])
+    await putMembers(org, members, [{ did: agent.did, read: true, write: false }])
+    dir = mkdtempSync(path.join(os.tmpdir(), 'smlab-colibri-stack-'))
+    env = { [GRANT_FILE_ENV]: path.join(dir, 'grant'), [DPOP_FILE_ENV]: path.join(dir, 'dpop.jwk') }
+  })
+  afterAll(() => {
+    store?.close()
+    if (dir) rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('consent with a pasted address stores a grant and its key for the one room', async () => {
+    await consentCommand({ ...command(), paste: async () => headlessApprove(net.garden.url, agent, await shown()) })
+    expect([secretFileProblem(GRANT_FILE_ENV, env, REPO), secretFileProblem(DPOP_FILE_ENV, env, REPO)]).toEqual([undefined, undefined])
+    expect(said[said.length - 1]).toContain('The grant is stored')
+  })
+
+  it('the stored grant and key sign in, for exactly the scope that was asked, and the connector reads the room with them', async () => {
+    store = openGrantStore({ env, repoRoot: REPO })
+    const t = transport()
+    const session = await t.refresh(store.read())
+    if (!session.ok) throw new Error(`the stored grant was refused (${session.error})`)
+    expect([session.sub, session.tokenType]).toEqual([agent.did, 'DPoP'])
+    oneRoom(session.scope)
+    store.rotate(session.refreshToken)
+
+    const events: ConnectorEvent[] = []
+    const fatal: string[] = []
+    const connector = createColibriConnector({
+      transport: t, space: room, did: agent.did, botRoster: [], mentionNames: [agent.handle], pollMs: 3_600_000, requestTimeoutMs: 10_000,
+      onFatal: (w) => fatal.push(w), onGrantRotated: (g) => store?.rotate(g),
+    })
+    try {
+      await connector.connect({ token: store.read() })
+      connector.onEvent((e) => events.push(e))
+      await connector.pollNow()
+      expect((await writeRecord(human, room, MESSAGE, { text: 'said after consent', createdAt: new Date().toISOString() })).ok).toBe(true)
+      await connector.pollNow()
+      await connector.pollNow()
+      expect(events.filter((e): e is ConnectorInbound => e.kind === 'inbound').map((e) => [e.text, e.sender.id])).toEqual([['said after consent', human.did]])
+      expect([connector.status().state, fatal]).toEqual(['live', []])
+    } finally { await connector.close() }
+    // Each sign-in brought a new grant, and the file holds the newest.
+    expect(readFileSync(env[GRANT_FILE_ENV], 'utf8').trim()).not.toBe(session.refreshToken)
+    store.close()
+    store = undefined
+  })
+
+  it('revoke ends the grant at the server: the grant that was stored signs in no more', async () => {
+    const last = readFileSync(env[GRANT_FILE_ENV], 'utf8').trim()
+    await revokeCommand(command())
+    expect(secretFileProblem(GRANT_FILE_ENV, env, REPO)).toBe(`${GRANT_FILE_ENV} points at a file that is not there`)
+    const after = await transport().refresh(last)
+    expect(after).toEqual({ ok: false, error: 'invalid_grant' })
+  })
+
+  it('consent takes the answer on its own listener, and a grant got that way can be ended', async () => {
+    let page: { status: number; text: string } | undefined
+    const got = await obtainConsent({
+      did: agent.did, space: room, plcUrl: net.plc, allowLoopbackHttp: true, waitMs: 30_000,
+      show: (url, how) => {
+        void (async () => {
+          const back = await headlessApprove(net.garden.url, agent, url)
+          // The server sends the browser to the listener's own port, which is not part of the client's name.
+          expect(back.startsWith(`${how.redirectUri}?`)).toBe(true)
+          page = await browse(back)
+        })()
+      },
+    })
+    oneRoom(got.scope)
+    expect(page?.status).toBe(200)
+    await endGrant({ did: agent.did, clientId: got.clientId, grant: got.grant, dpopKey: got.dpopKey, plcUrl: net.plc, allowLoopbackHttp: true })
+    const t = createColibriHttpTransport({ did: agent.did, clientId: got.clientId, loadDpopKey: () => got.dpopKey, plcUrl: net.plc, allowLoopbackHttp: true })
+    expect(await t.refresh(got.grant)).toEqual({ ok: false, error: 'invalid_grant' })
+  })
+})

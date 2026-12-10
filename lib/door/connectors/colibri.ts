@@ -312,11 +312,16 @@ export function parseRecordId(id: string, space: string): { did: string; collect
   return { did: parts[0], collection: parts[1], rkey: parts[2] }
 }
 
+/** The parts a space scope is made of, and the actions it can name. Anything else is refused. */
+const SCOPE_PARTS = ['authority', 'skey', 'collection', 'action']
+const SCOPE_ACTIONS = ['read_self', 'read', 'create', 'update', 'delete']
+
 /**
  * Why a session's scope is not the room-pinned one this connector needs, or
  * undefined when it is. The scope must name this room and nothing wider: one
  * community, one channel key, and of its collections only messages and
- * reactions. `readOnly` lists spaces the session may also
+ * reactions, named in the scope. A part or an action that is not known here
+ * is refused. `readOnly` lists spaces the session may also
  * read (the members space), and may not write.
  */
 export function scopeProblem(scope: string, space: string, readOnly: string[] = []): string | undefined {
@@ -333,11 +338,17 @@ export function scopeProblem(scope: string, space: string, readOnly: string[] = 
     const skey = q.getAll('skey')
     // An agent's session never carries a right to manage a room, its own or any other.
     if (q.has('manage') || q.getAll('action').includes('manage')) return 'the session carries a right to manage a room'
+    // A part of a scope that is not understood here could mean anything, so it is never read as nothing.
+    if ([...q.keys()].some((name) => !SCOPE_PARTS.includes(name))) return 'the session carries a part of a scope that is not known here'
+    if (q.getAll('action').some((a) => !SCOPE_ACTIONS.includes(a))) return 'the session carries an action that is not known here'
     if (authority.length !== 1 || skey.length !== 1) return 'the session is not pinned to one room'
     const ref = `at:space/${authority[0]}/${type}/${skey[0]}`
     if (ref === space) {
-      // In its own room it writes messages and reactions, and nothing else a room can hold.
-      if (q.getAll('collection').some((c) => c !== MESSAGE && c !== REACTION)) return 'the session may write more than messages and reactions in its room'
+      // In its own room it writes messages and reactions, and nothing else a room can hold. What it
+      // may write must be named: a scope that names nothing leaves that to whoever reads it.
+      const collections = q.getAll('collection')
+      if (collections.length === 0) return 'the session does not name what it may write in its room'
+      if (collections.some((c) => c !== MESSAGE && c !== REACTION)) return 'the session may write more than messages and reactions in its room'
       pinned = true
       continue
     }

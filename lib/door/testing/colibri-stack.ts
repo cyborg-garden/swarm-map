@@ -112,6 +112,35 @@ class Jar {
 export interface HeadlessGrant { refreshToken: string; scope: string; did: string; clientId: string; dpop: P256 }
 
 /**
+ * Say yes at a consent page as `account`, with no browser: the page for its cookies, sign-in, then
+ * consent, then the server's hop to the client. Hands back the address a browser would end on.
+ * Test set-up only.
+ */
+export async function headlessApprove(issuer: string, account: StackAccount, authorizeUrl: string): Promise<string> {
+  const jar = new Jar()
+  const page = await send(authorizeUrl, 'GET', { accept: 'text/html', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', 'sec-fetch-site': 'none' })
+  jar.take(page)
+  if (page.status !== 200) throw new Error(`colibri stack: the authorize page answered ${page.status}`)
+  const api = async (path: string, body: Record<string, unknown>, token?: string): Promise<StackAnswer> => {
+    const res = await send(`${issuer}/@atproto/oauth-provider/~api${path}`, 'POST', {
+      'content-type': 'application/json', cookie: jar.header(), 'x-csrf-token': jar.cookies.get('csrf-token') ?? '', origin: issuer, referer: authorizeUrl,
+      'sec-fetch-mode': 'same-origin', 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'empty', ...(token ? { authorization: `Bearer ${token}` } : {}),
+    }, JSON.stringify(body))
+    jar.take(res)
+    return parsed(res)
+  }
+  const signIn = must(await api('/sign-in', { locale: 'en', identifier: account.handle, password: account.password, remember: false }), 'sign-in')
+  const consent = must(await api('/consent', { did: signIn.body.account.did }, signIn.body.ephemeralToken), 'consent')
+  // The server's own page then sends the browser on to where the client asked, in the way it asked.
+  const hop = await send(String(consent.body.url), 'GET', {
+    accept: 'text/html', cookie: jar.header(), origin: issuer, referer: authorizeUrl, 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', 'sec-fetch-site': 'same-origin',
+  })
+  const on = hop.headers.location
+  if (hop.status < 300 || hop.status >= 400 || typeof on !== 'string') throw new Error(`colibri stack: the server did not send the browser on (status ${hop.status})`)
+  return on
+}
+
+/**
  * A grant for `account` with exactly `scope`, with no browser and no person: pushed request, the
  * authorize page for its cookies, sign-in, consent, then the code for tokens. Test set-up only.
  */
@@ -135,22 +164,8 @@ export async function headlessGrant(issuer: string, account: StackAccount, scope
     client_id: clientId, redirect_uri: redirectUri, response_type: 'code', code_challenge: b64u(createHash('sha256').update(verifier).digest()),
     code_challenge_method: 'S256', state: b64u(randomBytes(8)), scope, login_hint: account.handle,
   }), 'pushed authorization request')
-  const jar = new Jar()
   const authorizeUrl = `${meta.authorization_endpoint}?client_id=${encodeURIComponent(clientId)}&request_uri=${encodeURIComponent(par.body.request_uri)}`
-  const page = await send(authorizeUrl, 'GET', { accept: 'text/html', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', 'sec-fetch-site': 'none' })
-  jar.take(page)
-  if (page.status !== 200) throw new Error(`colibri stack: the authorize page answered ${page.status}`)
-  const api = async (path: string, body: Record<string, unknown>, token?: string): Promise<StackAnswer> => {
-    const res = await send(`${issuer}/@atproto/oauth-provider/~api${path}`, 'POST', {
-      'content-type': 'application/json', cookie: jar.header(), 'x-csrf-token': jar.cookies.get('csrf-token') ?? '', origin: issuer, referer: authorizeUrl,
-      'sec-fetch-mode': 'same-origin', 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'empty', ...(token ? { authorization: `Bearer ${token}` } : {}),
-    }, JSON.stringify(body))
-    jar.take(res)
-    return parsed(res)
-  }
-  const signIn = must(await api('/sign-in', { locale: 'en', identifier: account.handle, password: account.password, remember: false }), 'sign-in')
-  const consent = must(await api('/consent', { did: signIn.body.account.did }, signIn.body.ephemeralToken), 'consent')
-  const back = new URL(consent.body.url)
+  const back = new URL(await headlessApprove(issuer, account, authorizeUrl))
   const code = back.searchParams.get('code') ?? new URLSearchParams(back.hash.slice(1)).get('code')
   if (!code) throw new Error('colibri stack: consent gave no code')
   const tokens = must(await proven(meta.token_endpoint, { grant_type: 'authorization_code', code, redirect_uri: redirectUri, client_id: clientId, code_verifier: verifier }), 'token exchange')

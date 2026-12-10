@@ -35,6 +35,43 @@ export function secretFilePlaceProblem(name: string, env: Record<string, string 
   return undefined
 }
 
+/**
+ * Why the folder that holds the file a variable names is not a fit place for a
+ * secret that is rewritten there, or undefined if it is: this user's own, and
+ * writable by nobody else. In a folder others can write to, they can put a
+ * file or a link where the next write will land.
+ */
+export function secretFolderProblem(name: string, env: Record<string, string | undefined>): string | undefined {
+  const file = env[name]
+  if (!file) return `${name} is not set. Point it at the file to keep the secret in`
+  if (!path.isAbsolute(file)) return `${name} must be an absolute path`
+  let stat
+  try { stat = lstatSync(path.dirname(file)) } catch { return `${name} points into a folder that is not there` }
+  if (!stat.isDirectory()) return `${name} points into a folder that is a link or not a folder. Point it into the folder itself`
+  if ((stat.mode & 0o022) !== 0) return `${name} points into a folder others can write to. Keep the file in a folder of your own. Run: chmod 700 on the folder`
+  if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) return `${name} points into a folder owned by someone else`
+  return undefined
+}
+
+/**
+ * Why a secret cannot be written to the file a variable names, or undefined if
+ * it can: set, a full path, outside the repo, in a folder of this user's own
+ * that nobody else can write to. A file already there must be in a fit place,
+ * as above. Nothing is opened.
+ */
+export function secretFileWriteProblem(name: string, env: Record<string, string | undefined>, repoRoot: string): string | undefined {
+  const file = env[name]
+  if (!file) return `${name} is not set. Point it at the file to keep the secret in`
+  if (!path.isAbsolute(file)) return `${name} must be an absolute path`
+  const folderProblem = secretFolderProblem(name, env)
+  if (folderProblem) return folderProblem
+  try { lstatSync(file); return secretFilePlaceProblem(name, env, repoRoot) } catch { /* not there yet */ }
+  let folder: string
+  try { folder = realpathSync(path.dirname(file)) } catch { return `${name} points into a folder that is not there` }
+  if (inside(folder, realpathSync(repoRoot))) return `${name} points inside the repo. Keep the secret outside it`
+  return undefined
+}
+
 /** Why the file a variable points at cannot be used, or undefined if it can. Says where, never what. */
 export function secretFileProblem(name: string, env: Record<string, string | undefined>, repoRoot: string): string | undefined {
   const misplaced = secretFilePlaceProblem(name, env, repoRoot)

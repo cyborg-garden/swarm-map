@@ -67,11 +67,23 @@ describe('Colibri connector: pure rules', () => {
   const org = 'did:plc:org'
   const room = `at:space/${org}/social.colibri.beta.channel.text/garden`
   const members = `at:space/${org}/${MEMBERS_SPACE_TYPE}/self`
-  const pinned = `space:social.colibri.beta.channel.text?authority=${org}&skey=garden`
+  const bare = `space:social.colibri.beta.channel.text?authority=${org}&skey=garden`
+  const pinned = `${bare}&collection=${MESSAGE}&collection=${REACTION}`
 
   it('[scoped auth] takes a scope pinned to its one room, and nothing wider', () => {
     expect(scopeProblem(`atproto ${pinned}`, room)).toBeUndefined()
-    expect(scopeProblem(`atproto ${pinned}&collection=${MESSAGE}&action=create&action=read`, room)).toBeUndefined()
+    expect(scopeProblem(`atproto ${bare}&collection=${MESSAGE}&action=create&action=read`, room)).toBeUndefined()
+    // What it may write in its room must be named: a scope that names nothing is not read as "nothing".
+    expect(scopeProblem(`atproto ${bare}`, room)).toBe('the session does not name what it may write in its room')
+    expect(scopeProblem(`atproto ${bare}&action=read`, room)).toBe('the session does not name what it may write in its room')
+    // A part or an action that is not known here is refused, in the room and in the members space.
+    const read = `space:${MEMBERS_SPACE_TYPE}?authority=${org}&skey=self&action=read`
+    for (const unknown of [`${pinned}&scope=all`, `${pinned}&collections=*`, `${pinned}&x=1`, `${pinned} ${read}&everything=1`]) {
+      expect(scopeProblem(`atproto ${unknown}`, room, [members]), unknown).toBe('the session carries a part of a scope that is not known here')
+    }
+    for (const unknown of [`${pinned}&action=admin`, `${pinned}&action=*`, `${pinned} ${read}&action=all`]) {
+      expect(scopeProblem(`atproto ${unknown}`, room, [members]), unknown).toBe('the session carries an action that is not known here')
+    }
     expect(scopeProblem(`atproto ${pinned} space:${MEMBERS_SPACE_TYPE}?authority=${org}&skey=self&action=read`, room, [members])).toBeUndefined()
     // A password session carries no scope at all.
     expect(scopeProblem('', room)).toBe('the session carries no scope')
