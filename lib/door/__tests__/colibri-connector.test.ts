@@ -448,10 +448,13 @@ describe('Colibri connector: members it cannot hear', () => {
     await b.connector.pollNow()
     await b.connector.pollNow()
     expect(b.connector.status().unheard).toEqual({ count: 1, mayAnswer: 0, members: [{ did: b.bob, why: 'no-key' }] })
+    expect(unheardLines(b)).toEqual([expect.stringMatching(/^colibri: 1 member of the room cannot be read \(0 not listed as writers, 1 with no key/)])
     expect(inbound(b).map((e) => e.text)).toEqual(['said with one'])
     b.fake.noKeyHosts.delete(b.bob)
     for (let i = 0; i < 8 && inbound(b).length < 2; i++) await b.connector.pollNow()
+    b.fake.advance(300_000)
     await b.connector.pollNow()
+    expect(unheardLines(b).slice(1)).toEqual(['colibri: every member of the room can be read'])
     expect(inbound(b).map((e) => e.text)).toEqual(['said with one', 'said with no key'])
     expect(b.connector.status().unheard).toEqual({ count: 0, mayAnswer: 0, members: [] })
   })
@@ -541,54 +544,202 @@ describe('Colibri connector: members it cannot hear', () => {
     expect(u?.members.map((m) => m.did)).toEqual([...all].sort().slice(0, 50))
   })
 
-  it('[unheard] with more member records than are held while they are read, the count is a floor, and status() and the log say so', async () => {
-    const bench = colibriBench()
-    const all = Array.from({ length: 12 }, (_, i) => hosted(bench, `m${String(i).padStart(2, '0')}`))
-    // Four records a page, one page a read, five held: the oldest of what waits is left out.
-    const b = await start({ bench, pageSize: 4, maxPagesPerWriter: 1, maxHeldOps: 5 })
-    for (let i = 0; i < 12 && b.connector.status().unheard === undefined; i++) await b.connector.pollNow()
-    const u = b.connector.status().unheard
-    expect(u?.partial).toBe(true)
-    expect(u?.count).toBeGreaterThan(0)
-    expect(u?.count).toBeLessThan(all.length)
-    expect(unheardLines(b)).toEqual([expect.stringMatching(new RegExp(`^colibri: at least ${u?.count} members of the room cannot be read`))])
-    // The same community read with room for all of it is counted exactly, and is not marked.
-    const whole = await start({ bench: (() => { const again = colibriBench(); for (let i = 0; i < 12; i++) hosted(again, `m${String(i).padStart(2, '0')}`); return again })() })
-    await whole.connector.pollNow()
-    expect(whole.connector.status().unheard).toMatchObject({ count: 12 })
-    expect(whole.connector.status().unheard?.partial).toBeUndefined()
-    expect(unheardLines(whole)[0]).toMatch(/^colibri: 12 members/)
-  })
+  const small = { pageSize: 4, maxPagesPerWriter: 1, maxHeldOps: 5 }
+  const asked = (id: string) => ({ principal: { id, display: '', isBot: false, isSelf: false, roles: [] } })
+  /** Requests made to read the community's member records as a whole, as against what is new in them. One whole read makes one or more. */
+  const wholeAsks = (b: ColibriBench): number => reads(b).filter((c) => c.nsid === 'com.atproto.space.getLatestCommit' && c.space === b.fake.membersSpace(b.org)).length
+  /** Whole reads of the member records that were finished after some had been left out. */
+  const wholeReads = (b: Bench): number => b.logs.filter((l) => l === 'colibri: the member records were read whole, and roles are given again').length
+  const withheldLines = (b: Bench): string[] => b.logs.filter((l) => /nobody is taken to hold a role until they are read whole/.test(l))
+  const settleMembers = async (b: Bench, first = 0): Promise<void> => {
+    for (let i = 0; i < first; i++) await b.connector.pollNow()
+    for (let i = 0; i < 30 && (b.connector.status().unheard === undefined || b.connector.status().unheard?.partial || b.connector.status().resync !== undefined); i++) await b.connector.pollNow()
+  }
 
-  it('[unheard] roles of members past what is held are not known either', async () => {
+  it('[unheard] a community with more member records than are held is read whole, and is then counted exactly, with its roles', async () => {
     const bench = colibriBench()
-    // The first record written is the oldest, and the first to be left out.
+    // The first record written is the oldest, and the first that would be left out.
     const first = hosted(bench, 'first', [STAFF_ROLE])
-    for (let i = 0; i < 12; i++) hosted(bench, `m${String(i).padStart(2, '0')}`)
-    const b = await start({ bench, pageSize: 4, maxPagesPerWriter: 1, maxHeldOps: 5 })
-    for (let i = 0; i < 12 && b.connector.status().unheard === undefined; i++) await b.connector.pollNow()
-    expect(b.connector.status().unheard?.partial).toBe(true)
-    expect(await b.connector.facts({ principal: { id: first, display: '', isBot: false, isSelf: false, roles: [] } })).toEqual({})
+    const all = [first, ...Array.from({ length: 12 }, (_, i) => hosted(bench, `m${String(i).padStart(2, '0')}`))]
+    // Four records a page, one page a read, five held.
+    const b = await start({ bench, ...small })
+    await settleMembers(b)
+    const u = b.connector.status().unheard
+    expect(u?.count).toBe(all.length)
+    expect(u?.partial).toBeUndefined()
+    expect(await b.connector.facts(asked(first))).toEqual({ rolesOf: { [first]: [STAFF_ROLE] } })
+    expect(withheldLines(b)).toHaveLength(1)
+    expect(wholeReads(b)).toBe(1)
+    expect(unheardLines(b)).toEqual([expect.stringMatching(/^colibri: 13 members of the room cannot be read/)])
   })
 
-  it('[unheard] once the member records are read whole, the count is exact again, and a member with no roles who is gone from them is gone from it', async () => {
+  it('[roles] while member records that were left out are read again whole, nobody is given a role, and status() and the log say so', async () => {
+    const b = await start(small)
+    b.fake.say(b.root, b.room, 'while all is read')
+    await b.connector.pollNow()
+    expect(inbound(b).map((e) => e.sender.roles)).toEqual([[STAFF_ROLE]])
+    expect(b.connector.status().unheard?.partial).toBeUndefined()
+    // More member records at once than are held while they are read.
+    for (let i = 0; i < 12; i++) hosted(b, `m${String(i).padStart(2, '0')}`)
+    for (let i = 0; i < 5 && !b.connector.status().unheard?.partial; i++) await b.connector.pollNow()
+    expect(b.connector.status().unheard).toMatchObject({ partial: true, count: 0 })
+    expect(await b.connector.facts(asked(b.root))).toEqual({})
+    expect(withheldLines(b)).toEqual(['colibri: more member records were waiting than are held, so nobody is taken to hold a role until they are read whole'])
+    await settleMembers(b)
+    expect(b.connector.status().unheard).toMatchObject({ count: 12 })
+    expect(b.connector.status().unheard?.partial).toBeUndefined()
+    expect(await b.connector.facts(asked(b.root))).toEqual({ rolesOf: { [b.root]: [STAFF_ROLE] } })
+    b.fake.say(b.root, b.room, 'after the whole read')
+    await b.connector.pollNow()
+    expect(inbound(b).map((e) => e.sender.roles)).toEqual([[STAFF_ROLE], [STAFF_ROLE]])
+    expect(withheldLines(b)).toHaveLength(1)
+    expect(b.fatal).toEqual([])
+  })
+
+  it('[roles] a member whose removal was among the records left out holds no role and is not counted, once the records are read whole', async () => {
+    const bench = colibriBench()
+    const boss = hosted(bench, 'boss', [STAFF_ROLE])
+    const b = await start({ bench, ...small })
+    await b.connector.pollNow()
+    expect(await b.connector.facts(asked(b.root))).toEqual({ rolesOf: { [b.root]: [STAFF_ROLE] } })
+    expect(b.connector.status().unheard).toMatchObject({ count: 1, mayAnswer: 1 })
+    // The community takes both out, then nine join: the removals are the oldest of what waits.
+    const key = (did: string): string => `m${did.slice('did:plc:fake'.length)}`
+    b.fake.remove(b.org, b.fake.membersSpace(b.org), key(b.root), MEMBER)
+    b.fake.remove(b.org, b.fake.membersSpace(b.org), key(boss), MEMBER)
+    const nine = Array.from({ length: 9 }, (_, i) => hosted(b, `n${i}`))
+    await settleMembers(b, 4)
+    expect(wholeReads(b)).toBe(1)
+    expect(b.connector.status().unheard).toEqual({ count: 9, mayAnswer: 0, members: [...nine].sort().map((did) => ({ did, why: 'not-listed' })) })
+    expect(await b.connector.facts(asked(b.root))).toEqual({})
+    expect(await b.connector.facts(asked(boss))).toEqual({})
+    // The one who was staff says yes to a request, and is heard as anyone is: with no role.
+    b.fake.say(b.root, b.room, 'yes')
+    await b.connector.pollNow()
+    expect(inbound(b).map((e) => [e.text, e.sender.roles])).toEqual([['yes', []]])
+  })
+
+  it('[roles] member records that keep outrunning what is held are read whole once in ten minutes, and nobody holds a role in between', async () => {
+    const b = await start(small)
+    await b.connector.pollNow()
+    let n = 0
+    const burst = (): void => { for (let i = 0; i < 12; i++) hosted(b, `c${n++}`) }
+    burst()
+    await settleMembers(b, 4)
+    expect(wholeReads(b)).toBe(1)
+    const asks = wholeAsks(b)
+    expect(await b.connector.facts(asked(b.root))).toEqual({ rolesOf: { [b.root]: [STAFF_ROLE] } })
+    // Again and again inside ten minutes: no further whole read, and no role for anyone.
+    for (let round = 0; round < 5; round++) {
+      burst()
+      for (let i = 0; i < 4; i++) await b.connector.pollNow()
+      b.fake.advance(20_000)
+      expect(wholeAsks(b)).toBe(asks)
+      expect(await b.connector.facts(asked(b.root))).toEqual({})
+      expect(b.connector.status().unheard?.partial).toBe(true)
+    }
+    expect(withheldLines(b)).toHaveLength(2)
+    b.fake.advance(600_000)
+    await settleMembers(b, 2)
+    expect(wholeReads(b)).toBe(2)
+    expect(await b.connector.facts(asked(b.root))).toEqual({ rolesOf: { [b.root]: [STAFF_ROLE] } })
+    expect(b.connector.status().unheard).toMatchObject({ count: 72 })
+    expect(b.connector.status().unheard?.partial).toBeUndefined()
+  })
+
+  it('[roles] member records left out again and again before the whole read is done are said once, and the whole read is not put off', async () => {
+    const bench = colibriBench()
+    const all = Array.from({ length: 20 }, (_, i) => hosted(bench, `m${String(i).padStart(2, '0')}`))
+    // So little room for all writers together that another writer's waiting records push the member records out too.
+    const b = await start({ bench, ...small, maxHeldBytesTotal: 600 })
+    for (let i = 0; i < 80; i++) b.fake.say(b.alice, b.room, `a long enough message, number ${i}, to take up room while it waits`)
+    await settleMembers(b, 12)
+    expect(withheldLines(b)).toHaveLength(1)
+    expect(wholeReads(b)).toBe(1)
+    expect(b.connector.status().unheard).toMatchObject({ count: all.length })
+    expect(b.connector.status().unheard?.partial).toBeUndefined()
+    expect(await b.connector.facts(asked(b.root))).toEqual({ rolesOf: { [b.root]: [STAFF_ROLE] } })
+  })
+
+  it('[roles] member records pushed out by another writer\'s waiting records count as left out: a removal among them is not lost', async () => {
+    // Room for fifty records of one writer, and for a few of all writers together: the member
+    // records are long, fit by themselves, and are the most held when alice's come to be held beside them.
+    const b = await start({ pageSize: 4, maxPagesPerWriter: 1, maxHeldOps: 50, maxHeldBytesTotal: 2500 })
+    await b.connector.pollNow()
+    expect(await b.connector.facts(asked(b.root))).toEqual({ rolesOf: { [b.root]: [STAFF_ROLE] } })
+    const long = Array.from({ length: 20 }, (_, i) => `a-role-with-a-long-name-${i}`)
+    b.fake.remove(b.org, b.fake.membersSpace(b.org), `m${b.root.slice('did:plc:fake'.length)}`, MEMBER)
+    for (let i = 0; i < 5; i++) hosted(b, `n${i}`, long)
+    for (let i = 0; i < 12; i++) b.fake.say(b.alice, b.room, `${i}`)
+    await settleMembers(b, 3)
+    expect(withheldLines(b)).toHaveLength(1)
+    expect(wholeReads(b)).toBe(1)
+    expect(b.connector.status().unheard).toMatchObject({ count: 5 })
+    expect(b.connector.status().unheard?.partial).toBeUndefined()
+    expect(await b.connector.facts(asked(b.root))).toEqual({})
+    // Pushed out again, and then once more while the whole read waits its turn: said once more, not twice.
+    for (let i = 5; i < 10; i++) hosted(b, `n${i}`, long)
+    for (let i = 0; i < 12; i++) b.fake.say(b.alice, b.room, `${i}`)
+    for (let i = 0; i < 4; i++) await b.connector.pollNow()
+    expect(b.connector.status().unheard?.partial).toBe(true)
+    expect(withheldLines(b)).toHaveLength(2)
+    b.fake.advance(600_000)
+    await settleMembers(b, 2)
+    expect(wholeReads(b)).toBe(2)
+    expect(b.connector.status().unheard).toMatchObject({ count: 10 })
+  })
+
+  it('[roles] an ordinary room is never read whole, and its roles are given at once', async () => {
+    const b = await start()
+    b.fake.say(b.root, b.room, 'one')
+    await b.connector.pollNow()
+    b.fake.setRoles(b.org, b.alice, ['r-new'])
+    b.fake.say(b.alice, b.room, 'two')
+    await b.connector.pollNow()
+    expect(inbound(b).map((e) => e.sender.roles)).toEqual([[STAFF_ROLE], ['r-new']])
+    expect(wholeAsks(b)).toBe(0)
+    expect(withheldLines(b)).toEqual([])
+    expect(b.connector.status().unheard?.partial).toBeUndefined()
+  })
+
+  it('[unheard] a read of the room in which neither members nor writers changed does not work out again who cannot be read', async () => {
+    const bench = colibriBench()
+    const pol = hosted(bench, 'pol', [STAFF_ROLE])
+    let looks = 0
+    const answerers = new Proxy([{ kind: 'role' as const, id: STAFF_ROLE }], { get: (t, k, r) => { if (k === 'some') looks++; return Reflect.get(t, k, r) } })
+    const b = await start({ bench, answerers })
+    await b.connector.pollNow()
+    expect(looks).toBeGreaterThan(0)
+    const after = looks
+    for (let i = 0; i < 5; i++) await b.connector.pollNow()
+    b.fake.say(b.alice, b.room, 'a message changes neither')
+    await b.connector.pollNow()
+    expect(looks).toBe(after)
+    // A new member is a change, and is seen once the log may speak again.
+    b.fake.advance(300_000)
+    await b.connector.pollNow()
+    expect(looks).toBe(after)
+    hosted(b, 'more')
+    await b.connector.pollNow()
+    expect(looks).toBeGreaterThan(after)
+    expect(b.connector.status().unheard).toMatchObject({ count: 2, members: [{ did: pol }, { did: 'did:plc:fakemore' }] })
+  })
+
+  it('[unheard] once the member records are read whole, a member with no roles who is gone from them is gone from the count', async () => {
     const bench = colibriBench()
     const all = Array.from({ length: 12 }, (_, i) => hosted(bench, `m${String(i).padStart(2, '0')}`))
     const members = bench.fake.membersSpace(bench.org)
     const bare = bench.fake.addAccount('bare', 'elsewhere')
     bench.fake.put(bench.org, members, MEMBER, { $type: MEMBER, subject: bare, joinedAt: '2026-01-01T00:00:00.000Z' }, 'mbare')
-    const b = await start({ bench, pageSize: 4, maxPagesPerWriter: 1, maxHeldOps: 5, resyncMs: 0 })
-    for (let i = 0; i < 12 && b.connector.status().unheard === undefined; i++) await b.connector.pollNow()
-    expect(b.connector.status().unheard?.partial).toBe(true)
+    const b = await start({ bench, resyncMs: 0 })
+    await b.connector.pollNow()
     expect(b.connector.status().unheard?.members.map((m) => m.did)).toContain(bare)
     // The community takes the bare member out, and its server starts the log over: nothing in it says so.
     b.fake.remove(b.org, members, 'mbare', MEMBER)
     b.fake.clearLog(b.org, members)
-    for (let i = 0; i < 30 && (b.connector.status().unheard?.partial || b.connector.status().resync !== undefined); i++) await b.connector.pollNow()
-    const u = b.connector.status().unheard
-    expect(u?.partial).toBeUndefined()
-    expect(u?.count).toBe(all.length)
-    expect(u?.members.map((m) => m.did)).toEqual([...all].sort())
+    await b.connector.pollNow()
+    await settleMembers(b)
+    expect(b.connector.status().unheard?.members.map((m) => m.did)).toEqual([...all].sort())
   })
 
   it('[unheard] members the door lets answer are named first and counted apart, also past the first fifty', async () => {

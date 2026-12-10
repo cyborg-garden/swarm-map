@@ -258,9 +258,10 @@ export interface ColibriStatus {
    * in a repo of its own leaves the list with its first record in the room; one whose records the
    * community's server holds for it never does. `members` names fifty at most: first those the door
    * lets answer a request (`answerers`), then by account. `mayAnswer` counts those among all of them.
-   * `partial` says `count` is a floor: more member records were waiting than are held while they
-   * are read (`maxHeldOps`, `maxHeldBytes`), the oldest were left out, and members named only in
-   * those are not counted. `stale` says the member records could not be read for longer than roles
+   * `partial` says more member records were waiting than are held while they are read
+   * (`maxHeldOps`, `maxHeldBytes`), so that some were left out: the member records are then read
+   * again whole, and until that is done nobody is given a role and this is the set as it was last
+   * read to its end. `stale` says the member records could not be read for longer than roles
    * last (`rolesMaxStaleMs`), so this is the set as it was then. Absent until the member records
    * have been read to their end, and while they may not be read.
    */
@@ -458,7 +459,7 @@ const RESTARTS_LOUD = 5
 /** The shape of the cursor. One saved in any other shape is not read. */
 const CURSOR_VERSION = 2
 const MAX_PENDING = 200
-/** How many accounts that cannot be read `status()` names. It counts all it knows of. */
+/** How many accounts that cannot be read `status()` names. It counts them all. */
 const UNHEARD_SHOWN = 50
 
 /** A time in microseconds as a revision: text that sorts in time order, as servers write them. */
@@ -583,9 +584,15 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   const memberDids = new Map<string, string>()
   /** Listed writers whose last read was not sent, because their account has no key to vouch for its repo. */
   const noKey = new Set<string>()
-  /** Whether member records were left out for want of room: of what the member set now rests on, and of a whole read still under way. */
+  /**
+   * Member records were left out for want of room, so what they said of roles and members is not
+   * known: the records are read again whole, and until then nobody is given a role.
+   */
   let membersCut = false
-  let membersCutNext = false
+  /** When the last whole read on that account was due. The next is due no sooner than `resyncMaxMs` later. */
+  let membersWholeAt: number | undefined
+  /** Whether the members or the writers changed since it was last worked out who cannot be read. */
+  let unheardDirty = true
   /** A digest of who could not be read when the log last said so, and when that was. No account is kept for it. */
   let unheardSaid: string | undefined
   let unheardSaidAt: number | undefined
@@ -628,7 +635,9 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
     if (fresh) rolesWarned = false
     return fresh
   }
-  const rolesOf = (did: string): string[] => (rolesFresh() ? roles.get(did) ?? [] : [])
+  /** Roles are given only while no member record was left out of what they were read from. */
+  const rolesKnown = (): boolean => !membersCut && rolesFresh()
+  const rolesOf = (did: string): string[] => (rolesKnown() ? roles.get(did) ?? [] : [])
   const ctx: MappingContext = {
     space, self, isBot, rolesOf,
     isOwnMessage: (rkey) => (known.get(recordId(space, self, MESSAGE, rkey))?.cid ?? '') !== '',
@@ -1226,19 +1235,19 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
     const mine = { ops, bytes: 0 }
     for (const o of ops) mine.bytes += sizeOf(o)
     let over = 0
-    // Member records left out are members not known of: that is kept, for `status().unheard` to say.
-    const ofMembers = new Map<object, 'now' | 'next'>()
+    // A member record left out may be the one that took a role away: see oweMembersWhole().
+    // A whole read of the member records counts no bytes here, so nothing is ever left out of one.
+    let ofMembers: object | undefined
+    let cutNow = false
     const shed = (h: { ops: Op[]; bytes: number }): void => {
       h.bytes -= sizeOf(h.ops.shift() as Op); over++
-      const cut = ofMembers.get(h)
-      if (cut === 'now') membersCut = true
-      else if (cut === 'next') membersCutNext = true
+      if (h === ofMembers) cutNow = true
     }
-    if (key === MEMBERS_KEY) ofMembers.set(mine, 'now')
+    if (key === MEMBERS_KEY) ofMembers = mine
     while (mine.ops.length > maxHeld || mine.bytes > maxHeldBytes) shed(mine)
     const holders: { ops: Op[]; bytes: number }[] = [mine]
-    for (const [k, p] of partial) if (k !== key) { const h = { ops: p.held, bytes: p.bytes ?? 0 }; holders.push(h); if (k === MEMBERS_KEY) ofMembers.set(h, 'now') }
-    for (const [k, w] of wholes) if (k !== key) { holders.push(w); if (k === MEMBERS_KEY) ofMembers.set(w, 'next') }
+    for (const [k, p] of partial) if (k !== key) { const h = { ops: p.held, bytes: p.bytes ?? 0 }; holders.push(h); if (k === MEMBERS_KEY) ofMembers = h }
+    for (const [k, w] of wholes) if (k !== key) holders.push(w)
     const total = (): number => holders.reduce((n, h) => n + h.bytes, 0)
     while (total() > maxHeldBytesTotal) {
       const most = holders.reduce((a, b) => (b.bytes > a.bytes ? b : a))
@@ -1251,7 +1260,25 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       dropped.byCap += over
       log(`colibri: ${over} records were not handed on: more were waiting than are held while a repo is read`)
     }
+    if (cutNow) oweMembersWhole()
     return mine.bytes
+  }
+
+  /**
+   * Member records were left out for want of room. One of them may be the record that took a
+   * member out or a role away, so nothing read from the rest is used: nobody is given a role, and
+   * the member records are read whole, which leaves none out and replaces what was held of them.
+   * It is said once, however often records are left out before that whole read is done.
+   * Such a whole read is due at once the first time, and no sooner than `resyncMaxMs` after the
+   * last one was due: however fast the records come, that is one whole read in that time.
+   */
+  function oweMembersWhole(): void {
+    if (membersCut) return
+    log('colibri: more member records were waiting than are held, so nobody is taken to hold a role until they are read whole')
+    membersCut = true
+    const at = Math.max(now(), membersWholeAt === undefined ? -Infinity : membersWholeAt + resyncMaxMs)
+    membersWholeAt = at
+    resync.set(MEMBERS_KEY, { tries: 0, at, why: 'more member records were waiting than are held' })
   }
 
   /**
@@ -1313,8 +1340,9 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
     // Roles change only by member records read to the end of the log and checked against its commit.
     const ops = keep(MEMBERS_KEY, got, undefined)
     if (!ops) return
-    // A whole read holds every member record there is, less what was left out of it for want of room.
-    if (got.whole) { membersCut = membersCutNext; membersCutNext = false }
+    // A whole read holds every member record there is: roles are known again.
+    if (got.whole && membersCut) { membersCut = false; log('colibri: the member records were read whole, and roles are given again') }
+    if (ops.some((op) => op.collection === MEMBER)) unheardDirty = true
     for (const op of ops) {
       if (op.collection !== MEMBER) continue
       const v = op.value as Raw | null
@@ -1361,22 +1389,24 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
   /**
    * Say in the log who cannot be read, when that is not what was last said, and at most once in
    * `unheardLogMs`: a set that changes with every read is said with its latest counts when that
-   * time is up. What was said is kept as a digest. Nothing is read for this.
+   * time is up. It is worked out only when the members or the writers changed since the last
+   * time, and what was said is kept as a digest. Nothing is read for this.
    */
   function sayUnheard(): void {
+    if (!unheardDirty) return
+    if (unheardSaidAt !== undefined && now() - unheardSaidAt < unheardLogMs) return
     const all = unheardNow()
     if (!all) return
-    const sum = createHash('sha256').update(JSON.stringify([membersCut, all.map((m) => [m.did, m.why, m.answers])])).digest('hex')
+    unheardDirty = false
+    const sum = createHash('sha256').update(JSON.stringify(all.map((m) => [m.did, m.why, m.answers]))).digest('hex')
     // The first look that finds everyone readable has nothing to say.
-    if (unheardSaid === undefined && all.length === 0 && !membersCut) { unheardSaid = sum; return }
+    if (unheardSaid === undefined && all.length === 0) { unheardSaid = sum; return }
     if (sum === unheardSaid) return
-    if (unheardSaidAt !== undefined && now() - unheardSaidAt < unheardLogMs) return
     unheardSaid = sum
     unheardSaidAt = now()
-    const floor = membersCut ? 'at least ' : ''
-    if (all.length === 0) { log(membersCut ? 'colibri: every member of the room that is known of can be read; more member records were waiting than are held, so there may be others' : 'colibri: every member of the room can be read'); return }
+    if (all.length === 0) { log('colibri: every member of the room can be read'); return }
     const unlisted = all.filter((m) => m.why === 'not-listed').length
-    log(`colibri: ${floor}${all.length} member${all.length === 1 ? '' : 's'} of the room cannot be read (${unlisted} not listed as ${unlisted === 1 ? 'a writer' : 'writers'}, ${all.length - unlisted} with no key to vouch for their repo; ${all.filter((m) => m.answers).length} of them may answer a request by the door's rules): nothing they write is heard, and no answer of theirs counts`)
+    log(`colibri: ${all.length} member${all.length === 1 ? '' : 's'} of the room cannot be read (${unlisted} not listed as ${unlisted === 1 ? 'a writer' : 'writers'}, ${all.length - unlisted} with no key to vouch for their repo; ${all.filter((m) => m.answers).length} of them may answer a request by the door's rules): nothing they write is heard, and no answer of theirs counts`)
   }
 
   /**
@@ -1540,6 +1570,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       for (const repo of [...floors.keys()]) if (!writers.has(repo)) floors.delete(repo)
       // What was held of a writer that is no longer listed is let go of.
       for (const repo of [...partial.keys()]) if (repo !== MEMBERS_KEY && !writers.has(repo)) partial.delete(repo)
+      if (listed.size !== writers.size || [...writers.keys()].some((repo) => !listed.has(repo))) unheardDirty = true
       listed = new Set(writers.keys())
       seenAt = lookedAt
       await readMembers(my)
@@ -1594,12 +1625,12 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
           try {
             const got = await readChecked(my, 'room', space, repo, budget, writers.get(repo))
             // An answer that was read came from an account with a key.
-            if (got) { noKey.delete(repo); got.started = number }
+            if (got) { if (noKey.delete(repo)) unheardDirty = true; got.started = number }
             if (my === gen) { arrived.set(repo, { my, read: got }); settled(repo, got) }
           } catch (err) {
             if (my !== gen || err instanceof Stopped) return
             if (err instanceof Refused) { arrived.set(repo, { my, refused: err }); return }
-            if (err instanceof ColibriNoKey) noKey.add(repo)
+            if (err instanceof ColibriNoKey && !noKey.has(repo)) { noKey.add(repo); unheardDirty = true }
             if (err instanceof Misbehaved) log('colibri: one writer was answered for with less than the room has seen of it, or with more than was asked, and none of it was used')
             else if (!(err instanceof Unverified)) log('colibri: one writer could not be reached, and is read again next time')
             settled(repo, undefined)
@@ -1954,7 +1985,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
     },
     async facts(q): Promise<Facts> {
       const id = q.principal?.id
-      const held = id === undefined || !rolesFresh() ? undefined : roles.get(id)
+      const held = id === undefined || !rolesKnown() ? undefined : roles.get(id)
       return id !== undefined && held ? { rolesOf: { [id]: held } } : {}
     },
     pollNow,
