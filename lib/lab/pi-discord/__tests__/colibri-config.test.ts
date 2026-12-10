@@ -61,7 +61,7 @@ describe('reading a Colibri config', () => {
 
   it('[U:colibri-config] the persona name of an agent on Colibri is plain, since a first start posts it in the room: names in any script, and no address, markup, mention, or character that ends a line', () => {
     const named = (name: string): string[] => errorsOf({}, { persona: { name } })
-    const refused = ["persona.name: for an agent on Colibri, letters, digits, spaces, - ' and a full stop that no letter, digit or mark follows, with at most 3 marks in a row, starting with a letter or a digit. The name is posted in the room at a first start"]
+    const refused = ["persona.name: for an agent on Colibri, letters, digits, spaces, - ' and a full stop that no letter or digit follows, starting with a letter or a digit. A mark sits on a letter, at most 3 in a row, and none that encloses it. The name is posted in the room at a first start"]
     const taken = [
       'Pi', 'Pi the helper', "Ember's 2nd-helper", 'Ωmega', 'pi-lab', 'Dr. Bot', 'Pi Jr.', 'O\u2019Brien',
       // Letters with their marks, composed or not: te reo Māori, Hindi, Thai, Tamil, Arabic with its vowels.
@@ -83,6 +83,8 @@ describe('reading a Colibri config', () => {
     expect(named('Px\u0336\u0336\u0336\u0336')).toEqual(refused)
     expect(named('Pi.\u0301')).toEqual(refused)
     expect(named('Pi 2.0')).toEqual(refused)
+    // A mark sits on a letter: one after a space, a digit or a hyphen is refused, and so is one that encloses its letter.
+    for (const name of ['Pi \u0301x', 'Pi2\u0301', 'Pi-\u0301x', 'a\u20dd', 'Pi\u0488']) expect([name, named(name)]).toEqual([name, refused])
     // What is kept, and so what is posted, is the composed form.
     expect(parse({}, { persona: { name: 'Ma\u0304ui' } }).persona.name).toBe('M\u0101ui')
     // A Discord agent's name is held to one line, and kept as it was written.

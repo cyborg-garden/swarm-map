@@ -287,9 +287,9 @@ apart.
 - **The line** is the agent's name and two fixed words: `<persona.name> is here.` A name with an
   `@` in it is passed over for `agentId`, so the line mentions nobody. Nothing in it comes from
   the model or from the cell, which has not joined yet. Because the name is posted, the config of
-  an agent on Colibri takes a plain one: letters of any script with their marks, three marks in a
-  row at most, digits, spaces, `-`, an apostrophe, and a full stop that no letter, digit or mark
-  follows (`Dr. Bot`, and not `pi.example`). It is kept and posted in its composed form (NFC),
+  an agent on Colibri takes a plain one: letters of any script with their marks, digits, spaces,
+  `-`, an apostrophe, and a full stop that no letter or digit follows (`Dr. Bot`, and not
+  `pi.example`). A mark sits on a letter, three in a row at most, and none that encloses it. It is kept and posted in its composed form (NFC),
   and that form is 40 characters at most.
 - **It is sent as any message is**, through the connector's own send: the one room, the scope,
   the limits on sending, and the look for the post in the room afterwards all hold for it. It
@@ -330,9 +330,11 @@ never the sentence.
 
 - **Where it is.** The line the command prints ends with `code=<word>`: the `start:` line of a
   refusal, each `WARNING` line, and the `FAIL` line of a dry run that finds the stored grant
-  unfit. A start that got as far as making the surface also writes it to `surface-status.json`:
-  `refused` holds the one word of a refusal, `warned` the words of the warnings. A start removes
-  the file the start before left, so the words are this start's.
+  unfit. It is also in `surface-status.json`: `refused` holds the one word of a refusal, `warned`
+  the words of the warnings. A start forgets the file the start before left before anything that
+  can refuse, and a refused start writes its own, so the words are this start's. Two cases write
+  nothing: a start refused before its state folder exists makes no folder for it, and a start
+  beside a door that is running leaves that door's file as it is.
 - **Refusals** (`START_REFUSALS` in `lib/lab/pi-discord/colibri.ts`):
 
 | Word | What it says |
