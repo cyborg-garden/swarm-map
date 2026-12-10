@@ -9,10 +9,13 @@ type Props = {
   placeholder?: string
   validate?: (value: string) => boolean
   renderTag?: (value: string) => string
+  /** Told what is in the box as it is typed, and when the box is emptied. */
+  onInputChange?: (value: string) => void
 }
 
-export function TagInput({ values, onChange, placeholder = 'Add...', validate, renderTag }: Props) {
-  const [input, setInput] = useState('')
+export function TagInput({ values, onChange, placeholder = 'Add...', validate, renderTag, onInputChange }: Props) {
+  const [input, setInputValue] = useState('')
+  const setInput = (value: string) => { setInputValue(value); onInputChange?.(value) }
 
   function addTag() {
     const trimmed = input.trim()

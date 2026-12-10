@@ -13,6 +13,7 @@ import type { Harness } from '@/lib/types'
 import type { DoorAgentService } from '@/lib/services/door-agents'
 import type { ColibriConsentView, ColibriStartCode } from '@/lib/services/door-colibri'
 import { COLIBRI_ACCOUNT, isColibriChannel } from '@/lib/lab/pi-discord/channels'
+import { channelFromLink, colibriHandle } from '@/lib/lab/pi-discord/colibri-typed'
 import { toolSupport } from '@/lib/lab/pi-discord/harnesses'
 import { DOOR_PAGE_HEADERS } from './add-door-agent-dialog'
 import { Amount, Card, Field, inputClass, Logs, Receipts, Row, Text, Toggle, usd, when } from './door-agent-page'
@@ -36,6 +37,7 @@ import { saveKeyOf, saveProblemOf, saveProblems, whereOf, type SaveProblem } fro
  *  GET    /api/harnesses/:id/door/consent   how the sign-in stands, asked while it waits
  *  DELETE /api/harnesses/:id/door/consent   cancel it
  *  POST   /api/harnesses/:id/door/revoke    sign the bot out
+ *  POST   /api/harnesses/:id/door/lookup    the account id a handle stands for
  *  POST   /api/harnesses/:id/start | stop,  DELETE /api/harnesses/:id
  *
  * What the routes say is shown as they say it. A refusal comes as a word and
@@ -43,6 +45,12 @@ import { saveKeyOf, saveProblemOf, saveProblems, whereOf, type SaveProblem } fro
  * only the word. It is given no path to the sign-in files and shows none, and
  * the lines a refused start carries are not drawn: the page route gives the
  * same refusal as words.
+ *
+ * A handle typed for the bot account, or for someone who can approve, is not
+ * saved: the page offers to look it up, the server finds the account id, and
+ * the field takes the id with the handle shown beside it. The page asks its
+ * own server and nothing else. A link to the channel on Colibri is read as the
+ * channel's reference as it is pasted, by its shape alone, with no request.
  */
 
 type PageView = ReturnType<DoorAgentService['colibriPage']>
@@ -71,8 +79,9 @@ export function dryRunLine(line: string): { code?: ColibriStartCode; text: strin
   return Object.hasOwn(START_WORDS, word) ? { code: word as ColibriStartCode, text: line.slice(at + 2) } : { text: line }
 }
 
-/** What an account id and a channel reference look like, with made-up values. Nothing is said of where another app shows them. */
+/** What an account id, a handle and a channel reference look like, with made-up values. */
 export const EXAMPLE_ACCOUNT = 'did:plc:exampleexampleexampleexa'
+export const EXAMPLE_HANDLE = 'name.example.com'
 export const EXAMPLE_CHANNEL = `at:space/${EXAMPLE_ACCOUNT}/social.colibri.beta.channel.text/general`
 
 /**
@@ -90,15 +99,16 @@ export function inOrder<L extends { code?: ColibriStartCode }>(lines: L[]): L[] 
 export function botAccountProblem(value: string): string | undefined {
   const v = value.trim()
   if (v === '' || COLIBRI_ACCOUNT.test(v)) return undefined
-  if (!v.startsWith('did:')) return `That looks like a handle. The account id is needed here. It looks like ${EXAMPLE_ACCOUNT}.`
-  return `That is not a whole account id. It looks like ${EXAMPLE_ACCOUNT}.`
+  if (colibriHandle(v) !== undefined) return 'That is a handle. Look it up to fill in the account id.'
+  if (v.startsWith('did:')) return `That is not a whole account id. It looks like ${EXAMPLE_ACCOUNT}.`
+  return `That is not an account id or a handle. An account id looks like ${EXAMPLE_ACCOUNT}. A handle looks like ${EXAMPLE_HANDLE}.`
 }
 
-/** Why what is pasted for the channel cannot be saved, or undefined when it can. */
+/** Why what is pasted for the channel cannot be saved, or undefined when it can. A link to the channel is read as its reference before this is asked. */
 export function channelProblem(value: string): string | undefined {
   const v = value.trim()
   if (v === '' || isColibriChannel(v)) return undefined
-  if (/^https?:\/\//i.test(v)) return `A web link cannot be used yet. The channel's reference is needed. It looks like ${EXAMPLE_CHANNEL}.`
+  if (/^https?:\/\//i.test(v)) return `That link is not one to a channel on colibri.social. Paste a link to the channel, or its reference. It looks like ${EXAMPLE_CHANNEL}.`
   return `That is not a channel reference. It looks like ${EXAMPLE_CHANNEL}.`
 }
 
@@ -209,18 +219,29 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
 }) {
   const [draft, setDraft] = useState<Draft>({ rules: view.record.rules, secrets: view.record.secrets })
   const [dirty, setDirty] = useState(false)
+  // Whether what is in "Channel" was read from a link pasted there.
+  const [fromLink, setFromLink] = useState(false)
   // A newer record, from a save here or somewhere else, replaces what is in the fields. What is open stays open.
   const [version, setVersion] = useState(view.record.version)
   if (version !== view.record.version) {
     setVersion(view.record.version)
     setDraft({ rules: view.record.rules, secrets: view.record.secrets })
     setDirty(false)
+    setFromLink(false)
   }
   const [moreOpen, setMoreOpen] = useState(false)
   // Why a save was last refused, field by field, in the page's own words, as it stood then. Said beside the fields until the next save.
   const [refused, setRefused] = useState<{ problems: SaveProblem[]; sentences: string[] } | null>(null)
   // Why what was last typed for "Who can approve" was not added.
   const [notAdded, setNotAdded] = useState<string | null>(null)
+  // The handles looked up on this page, by the account id each came to. Shown beside the id, and never saved.
+  const [handles, setHandles] = useState<Record<string, string>>({})
+  const [lookingUp, setLookingUp] = useState<'bot' | 'approver' | null>(null)
+  // What the last look-up said where it was refused, and for which field.
+  const [lookUpSaid, setLookUpSaid] = useState<{ at: 'bot' | 'approver'; say: string } | null>(null)
+  // What is in the box of "Who can approve" now, and a count that empties the box when it changes.
+  const [approverTyped, setApproverTyped] = useState('')
+  const [approverBox, setApproverBox] = useState(0)
 
   const r = draft.rules
   const k = r.colibri
@@ -239,10 +260,15 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
   const saved = view.record.rules.colibri
   const filled = saved.did !== '' && saved.space !== '' && saved.adminDids.length > 0
   const botProblem = botAccountProblem(k.did)
+  /** The handle in a field, where what is in it is one and so can be looked up. */
+  const botHandle = COLIBRI_ACCOUNT.test(k.did) ? undefined : colibriHandle(k.did)
+  const approverHandle = colibriHandle(approverTyped)
+  const refusedAt = (at: 'bot' | 'approver'): string | undefined => (lookUpSaid?.at === at ? lookUpSaid.say : undefined)
   const roomProblem = channelProblem(k.space)
   /** Why an account id cannot be one of the people who can approve, or undefined when it can. */
   const approverProblem = (v: string): string | undefined =>
     v !== '' && v === k.did ? 'That is the bot account. The bot cannot approve its own requests.'
+      : colibriHandle(v) !== undefined ? 'That is a handle. Look it up to add the account id.'
       : !COLIBRI_ACCOUNT.test(v) ? `That is not an account id, so it was not added. It looks like ${EXAMPLE_ACCOUNT}.`
       : undefined
   /** Why the last save was refused for the field with this label, or undefined when it was not. */
@@ -326,6 +352,47 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
   }
   const json = { 'Content-Type': 'application/json' }
 
+  /**
+   * Ask the server which account a handle stands for, and put the account id where the handle was typed. The
+   * three fields are not changed while it is asked. A refusal is said under the field, in the server's sentence.
+   */
+  async function lookUp(at: 'bot' | 'approver', typed: string) {
+    setLookingUp(at)
+    setLookUpSaid(null)
+    setNotAdded(null)
+    let say: string | undefined
+    try {
+      const res = await fetch(`/api/harnesses/${id}/door/lookup`, { method: 'POST', headers: { ...json, ...DOOR_PAGE_HEADERS }, body: JSON.stringify({ handle: typed }) })
+      const body = await answerOf(res)
+      const { account, handle } = body
+      // Only an account id and a handle are taken from the answer, each by its shape.
+      if (!res.ok || typeof account !== 'string' || !COLIBRI_ACCOUNT.test(account) || typeof handle !== 'string' || colibriHandle(handle) !== handle) {
+        say = sentence(body, 'The handle could not be looked up. Try again, or type the account id.')
+      } else if (at === 'approver' && approverProblem(account) !== undefined) {
+        say = approverProblem(account)
+      } else {
+        setHandles((had) => ({ ...had, [account]: handle }))
+        setDraft((d) => {
+          const c = d.rules.colibri
+          const patch = at === 'bot' ? { did: account } : { adminDids: c.adminDids.includes(account) ? c.adminDids : [...c.adminDids, account] }
+          return { ...d, rules: { ...d.rules, colibri: { ...c, ...patch } } }
+        })
+        setDirty(true)
+        if (at === 'approver') { setApproverTyped(''); setApproverBox((n) => n + 1) }
+      }
+    } catch {
+      say = 'Swarm Map did not answer. Try again.'
+    } finally {
+      if (say !== undefined) setLookUpSaid({ at, say })
+      setLookingUp(null)
+    }
+  }
+  const lookUpButton = (at: 'bot' | 'approver', typed: string) => (
+    <Button type="button" size="sm" variant="outline" disabled={busy !== null || lookingUp !== null} onClick={() => lookUp(at, typed)}>
+      {lookingUp === at ? 'Looking up…' : 'Look up'}
+    </Button>
+  )
+
   async function save() {
     const body = await send('save', `/api/harnesses/${id}/door/rules`, { method: 'PUT', headers: json, body: JSON.stringify({ ...draft, version: view.record.version }) }, 'It was not saved')
     if (!body) return
@@ -400,20 +467,27 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
       <p role="status" aria-live="polite" className="text-sm">{status}</p>
 
       {/* While a sign-in waits the three are not to be changed: it was asked for with what is in them, and a save is refused until it is settled. */}
-      <fieldset disabled={waiting} className="min-w-0 space-y-2 [&_label>span:last-child]:[overflow-wrap:anywhere] [&:disabled_label]:opacity-60">
+      <fieldset disabled={waiting || lookingUp !== null} className="min-w-0 space-y-2 [&_label>span:last-child]:[overflow-wrap:anywhere] [&:disabled_label]:opacity-60">
       <Card title="Set-up">
-        <Field label="Bot account" hint={botProblem ?? why('Bot account') ?? `The account the agent posts as. Its account id, not its handle. It looks like ${EXAMPLE_ACCOUNT}.`}>
-          <Text name="colibri.did" value={k.did} onChange={(did) => colibri({ did: did.trim() })} placeholder="did:plc:…" />
+        <Field label="Bot account" hint={refusedAt('bot') ?? botProblem ?? why('Bot account') ?? (handles[k.did] !== undefined ? 'Looked up from this handle. The account id is what is saved.' : `The account the agent posts as. Type its account id, or type its handle and look it up. An account id looks like ${EXAMPLE_ACCOUNT}.`)}>
+          <Text name="colibri.did" value={k.did} onChange={(did) => { setLookUpSaid(null); colibri({ did: did.trim() }) }} placeholder="did:plc:…" />
+          {botHandle !== undefined && lookUpButton('bot', k.did)}
+          {handles[k.did] !== undefined && <span className="block w-fit max-w-full rounded bg-muted px-2 py-0.5 text-xs font-mono [overflow-wrap:anywhere]">{handles[k.did]}</span>}
         </Field>
-        <Field label="Channel" hint={roomProblem ?? why('Channel') ?? `The one channel it is in, as its reference. A web link is not taken yet. It looks like ${EXAMPLE_CHANNEL}.`}>
-          <Text name="colibri.space" value={k.space} onChange={(space) => colibri({ space: space.trim() })} placeholder="at:space/…" />
+        <Field label="Channel" hint={roomProblem ?? why('Channel') ?? (fromLink ? 'Read from the link you pasted. This reference is what is saved.' : `The one channel it is in. Paste a link to it on colibri.social, or its reference. A reference looks like ${EXAMPLE_CHANNEL}.`)}>
+          {/* A link to the channel is read as its reference as it is pasted: the field holds what is saved. */}
+          <Text name="colibri.space" value={k.space} onChange={(space) => { const read = channelFromLink(space); setFromLink(read !== undefined); colibri({ space: read ?? space.trim() }) }} placeholder="at:space/…" />
         </Field>
-        <Field label="Who can approve" hint={notAdded ?? why('Who can approve') ?? "The people whose yes counts when the agent asks to use a tool. Add each one's account id. Each needs to have posted once in the channel."}>
-          {/* What cannot be added stays in the box, and why is said under it. */}
+        <Field label="Who can approve" hint={refusedAt('approver') ?? (approverHandle !== undefined ? 'That is a handle. Look it up to add the account id.' : undefined) ?? notAdded ?? why('Who can approve') ?? "The people whose yes counts when the agent asks to use a tool. Add each one's account id, or type a handle and look it up. Each needs to have posted once in the channel."}>
+          {/* What cannot be added stays in the box, and why is said under it. A looked-up account is shown with its handle beside it. */}
           <TagInput
+            key={approverBox}
             values={k.adminDids} onChange={(adminDids) => { setNotAdded(null); colibri({ adminDids }) }} placeholder="did:plc:… then Enter"
             validate={(v) => { const why = approverProblem(v); setNotAdded(why ?? null); return why === undefined }}
+            onInputChange={(v) => { setApproverTyped(v); setLookUpSaid(null) }}
+            renderTag={(v) => (handles[v] !== undefined ? `${v} (${handles[v]})` : v)}
           />
+          {approverHandle !== undefined && lookUpButton('approver', approverTyped)}
         </Field>
       </Card>
       {waiting && <p className="text-xs text-muted-foreground">Finish or cancel the sign-in to change these.</p>}
