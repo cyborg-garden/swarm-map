@@ -10,7 +10,7 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { accountFacts, addressKind, SPECIAL_V4, SPECIAL_V6, createColibriHttpTransport, credentialHeaders, didWebUrl, dpopProof, endpointOrigin, httpSend, LOOKUPS_AT_ONCE, nameResolver, newP256, type Resolver } from '../connectors/colibri-http.ts'
-import { ColibriNotSent, type ColibriTransport } from '../connectors/colibri.ts'
+import { ColibriNoKey, ColibriNotSent, type ColibriTransport } from '../connectors/colibri.ts'
 import { commitMacHeaders, decapsulate, p256DidKey, SetHash } from '../connectors/colibri-verify.ts'
 
 const servers: http.Server[] = []
@@ -612,9 +612,15 @@ describe('Colibri HTTP transport: a read of a repo is checked', () => {
     host(w)
     w.routes.unshift([`/${w.alice}`, (_, res) => json(res, 200, { id: w.alice, service: [{ id: '#atproto_pds', serviceEndpoint: w.base }], verificationMethod: [{ id: '#atproto_kem', publicKeyMultibase: 'z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK' }] })])
     const t = w.transport()
-    expect((await thrown(read(t, w))).message).toBe('colibri http: no key in hand for this credential')
+    // The transport's own missing key is not the account's: only the second is told apart for the connector.
+    const own = await thrown(read(t, w))
+    expect(own.message).toBe('colibri http: no key in hand for this credential')
+    expect(own).not.toBeInstanceOf(ColibriNoKey)
     t.credentialKey()
-    expect((await thrown(read(t, w))).message).toBe('colibri http: an account with no key to vouch for its repo')
+    const theirs = await thrown(read(t, w))
+    expect(theirs.message).toBe('colibri http: an account with no key to vouch for its repo')
+    expect(theirs).toBeInstanceOf(ColibriNoKey)
+    expect(theirs).toBeInstanceOf(ColibriNotSent)
     expect(count(w, '/xrpc/')).toBe(0)
     t.forget()
     expect((await thrown(read(t, w))).message).toBe('colibri http: no key in hand for this credential')

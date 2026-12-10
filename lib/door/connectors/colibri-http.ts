@@ -33,7 +33,7 @@ import { Resolver as DnsResolver } from 'node:dns/promises'
 import http from 'node:http'
 import https from 'node:https'
 import { isIP } from 'node:net'
-import { ColibriNotSent, type ColibriTransport, type Grant, type XrpcRequest, type XrpcResponse } from './colibri.ts'
+import { ColibriNoKey, ColibriNotSent, type ColibriTransport, type Grant, type XrpcRequest, type XrpcResponse } from './colibri.ts'
 import { commitFromAnswer, encapsulate, macRequest, p256DidKey } from './colibri-verify.ts'
 
 export interface Address { address: string; family: number }
@@ -622,7 +622,7 @@ export function createColibriHttpTransport(opts: ColibriHttpOptions): ColibriTra
           try {
             if (!kem) throw new Error('no key')
             share = encapsulate(kem)
-          } catch { throw new ColibriNotSent('colibri http: an account with no key to vouch for its repo') }
+          } catch { throw new ColibriNoKey('colibri http: an account with no key to vouch for its repo') }
           check = { ...share, repo, space }
           headers['accept-signature'] = macRequest(share.keyShare)
         }
