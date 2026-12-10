@@ -1,4 +1,5 @@
-// Start, check and stop one agent in one Discord channel. The harness in the
+// Start, check and stop one agent in one Discord channel. (A Colibri config is
+// read, and its start is refused: surfaces.ts.) The harness in the
 // cell is Pi unless the config names another.
 //
 // The door runs in this process, on this machine: it holds the bot token and
@@ -24,7 +25,7 @@ import { DEFAULT_TOOL_LIMITS } from '../../core/tools/call.ts'
 import { cellDown, cellStopStart, cellUp, type CellRole, type ExpectedGate, REAL_GATE, KEPT_SCRATCH_FILE, KEPT_SCRATCH_RULES_FILE, keptScratchPlan, readScratch, writeScratch, docker, dockerProblems, findTargets, launcherImages, networksWritten, probeCell, renderCell, runningCellProblems, scratchProblems, sealProblems, type CellOptions } from './cell.ts'
 import { approvalSecondsOf, channelIdsOf, harnessOf, reducedRoomsOf, turnSecondsOf, policyFor, statusOf, systemPromptFor, toolModes, type LabConfig } from './config.ts'
 import { DEFAULT_HARNESS, harnessFacts, harnessPolicyProblems, isLauncherHarness, type LauncherHarness } from './harnesses.ts'
-import { surfaceFor } from './surfaces.ts'
+import { startProblem, surfaceFor } from './surfaces.ts'
 
 export const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', '..')
 
@@ -148,6 +149,9 @@ export async function joinCell(d: JoinDeps, o: { redialMs: number; readyMs: numb
 
 /** Bring one agent up. Either everything is up when this returns, or nothing is left running. */
 export async function start(o: StartOptions): Promise<Running> {
+  // A config the launcher reads but has no start for is refused first: before a folder, Docker, a cell or a door.
+  const notYet = startProblem(o.config)
+  if (notYet !== undefined) throw new Error(notYet)
   // The rules the door is about to be handed, held to what the launcher gives this harness (harnesses.ts). The parser
   // refuses the same things. This is the second check, for rules that reached a start some other way: it comes before
   // a folder is made, before Docker is asked anything, and long before a cell or a door exists.

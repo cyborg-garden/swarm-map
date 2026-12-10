@@ -229,6 +229,45 @@ server. No index or app view sits between.
   last read of the agent's repo began is seen at the next answer, which is judged against a
   newer read.
 
+## The launcher config
+
+The lab launcher (`lib/lab/pi-discord/`, see the [runbook](pi-discord.md)) reads a config with
+a `colibri` block in place of the `discord` block. **Starting an agent on Colibri is not
+available yet.** `start` refuses such a config before it makes a folder or opens a secret file.
+`dry-run` reads the config, prints the policy record it becomes, and ends with
+`RESULT: not ready`. The dashboard keeps Discord records only and refuses a `colibri` block.
+
+`lib/lab/pi-discord/config.colibri.example.json` is a config that reads as it stands. Every
+account and host in it is made up. A config names one surface: `discord` or `colibri`, never
+both. Everything outside the block (`agentId`, `harness`, `persona`, `memory`, `budget`,
+`tools`, `model`) means what it means for Discord.
+
+| Setting | What it is |
+|---|---|
+| `space` | The one channel, as its space reference: `at:space/<community account>/<type>/<key>`. An agent has one room. There is no list of channels. |
+| `did` | The agent's own account. |
+| `adminDids` | The accounts that are admins of this agent. At least one. They are heard, and only they answer a request to run a tool. The agent's own account cannot be one. |
+| `allowedDids` | Accounts that are heard, besides the admins. Default none. |
+| `allowedRoleKeys` | Holders of these roles are heard, by role key. A role never makes anyone an admin. Default none. |
+| `botRoster` | The accounts known to be agents. Default none. |
+| `mentionNames` | The names a client writes when it mentions the agent, with no `@` in front. Up to 10. Default none. |
+| `plcUrl` | Where `did:plc` documents are read: an https URL. Left out, the transport's own default. |
+| `anyoneInChannel` | Hear anyone who can post in the channel. Default false. Such an agent gets no shell or file tools. |
+| `mentionRequired` | Only answer when the agent is mentioned. Default true. |
+| `bots` | `none` ignores other bots; `mentions` hears one that writes the agent's mention. Default `none`. |
+| `botLoopLimit` | How many bot messages in a row are answered before a person has to speak. 0 to 20, default 4. |
+
+An account is a DID: `did:plc:` and 24 lower-case letters and digits, or `did:web:` and a
+host. The file holds no token, grant or key. `lib/lab/pi-discord/__tests__/colibri-config.test.ts` covers what
+is read and refused, the policy, the answerers and the refused start.
+
+The policy record has one surface, `colibri`, shaped as the Discord one is. Its room is the
+space. Its users are the admins, the allowed accounts and the allowed role keys. Its admins are
+the `adminDids`, each as a user, and `approverRoles` is empty: `decide()` takes an answer to a
+request only from an admin named as a user. `colibriAnswerersOf(policy)`
+(`lib/lab/pi-discord/config.ts`) gives those same accounts in the shape of the connector's
+`answerers` option. Direct messages and invites are closed.
+
 ## Tests
 
 `lib/door/__tests__/colibri-connector.test.ts` runs the connector against an in-memory fake

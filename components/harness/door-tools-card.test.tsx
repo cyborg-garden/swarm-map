@@ -3,7 +3,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { SUGGESTED_WEB } from '@/lib/core/tools/web'
-import { parseConfig, policyFor, type LabConfig, type ToolsConfig } from '@/lib/lab/pi-discord/config'
+import { parseConfig, policyFor, type DiscordLabConfig as LabConfig, type ToolsConfig } from '@/lib/lab/pi-discord/config'
 import type { LauncherHarness } from '@/lib/lab/pi-discord/harnesses'
 import { DoorToolsCard, withWeb } from './door-tools-card'
 

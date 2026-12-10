@@ -15,7 +15,7 @@
  * them, and nothing in this file reads them into a value that is returned.
  */
 import path from 'path'
-import { parseConfig, type LabConfig } from '@/lib/lab/pi-discord/config'
+import { parseConfig, type DiscordLabConfig } from '@/lib/lab/pi-discord/config'
 import { isLauncherHarness, LAUNCHER_HARNESSES } from '@/lib/lab/pi-discord/harnesses'
 import { secretFilePlaceProblem, MODEL_KEY_FILE_ENV, SEARCH_KEY_FILE_ENV, TOKEN_FILE_ENV } from '@/lib/lab/pi-discord/secrets'
 import { defaultPersona } from '@/lib/lab/pi-discord/persona'
@@ -51,7 +51,7 @@ export interface DoorRulesRecord {
   /** Goes up by one on every save. A save must name the version it edited. */
   version: number
   updatedAt: string
-  rules: LabConfig
+  rules: DiscordLabConfig
   secrets: DoorSecretPaths
 }
 
@@ -130,7 +130,7 @@ export function rulesProblems(record: DoorRulesRecord): string[] {
 export function checkRecordInput(
   record: DoorRulesRecord,
   input: { rules: unknown; secrets: unknown },
-): { rules?: LabConfig; secrets?: DoorSecretPaths; errors: string[] } {
+): { rules?: DiscordLabConfig; secrets?: DoorSecretPaths; errors: string[] } {
   const errors: string[] = []
   const asObject = (v: unknown): Record<string, unknown> | undefined =>
     v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined
@@ -165,7 +165,7 @@ export function checkRecordInput(
   }
 
   if (errors.length > 0) return { errors }
-  return { rules: (parsed as { config?: LabConfig }).config, secrets, errors: [] }
+  return { rules: (parsed as { config?: DiscordLabConfig }).config, secrets, errors: [] }
 }
 
 /**

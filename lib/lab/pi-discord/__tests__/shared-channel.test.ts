@@ -10,7 +10,7 @@ import type { Envelope } from '../../../door/protocol.ts'
 import { connectShim, type ShimClient } from '../../../door/shim-client.ts'
 import { BOT_ROLE_NAME, IDS, startDiscordRig, type DiscordRig } from '../../../door/testing/discord-rig.ts'
 import { ECHO_CAPS } from '../../../door/testing/echo-shim.ts'
-import { parseConfig, policyFor, type LabConfig } from '../config.ts'
+import { parseConfig, policyFor, type DiscordLabConfig as LabConfig } from '../config.ts'
 
 armTripwire()
 

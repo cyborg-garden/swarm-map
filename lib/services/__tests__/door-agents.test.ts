@@ -372,6 +372,30 @@ describe('the fleet row', () => {
     },
   )
 
+  it('a record for any surface but Discord is not acted on: it is listed as stopped, and a view or a start is refused', async () => {
+    await filled()
+    const record = JSON.parse(fs.readFileSync(paths().record, 'utf8'))
+    const { discord: _none, ...rest } = record.rules
+    void _none
+    const colibri = { space: 'at:space/did:plc:orgoorgoorgoorgoorgoorgo/social.colibri.beta.channel.text/general', did: 'did:plc:agentagentagentagentagen', adminDids: ['did:plc:adminadminadminadminadmi'] }
+    fs.writeFileSync(paths().record, JSON.stringify({ ...record, rules: { ...rest, colibri } }))
+    expect(svc.list()).toEqual([expect.objectContaining({ id: 'h_pi_one', status: 'stopped', channel: '' })])
+    expect((await refusal(() => svc.view('h_pi_one'))).status).toBe(404)
+    expect((await refusal(() => svc.start('h_pi_one'))).status).toBe(404)
+    expect(calls).toEqual([])
+  })
+
+  it('rules for any surface but Discord are refused on save, and the record stays as it was', async () => {
+    await filled()
+    const before = fs.readFileSync(paths().record, 'utf8')
+    const { discord: _none, ...rest } = RULES
+    void _none
+    const colibri = { space: 'at:space/did:plc:orgoorgoorgoorgoorgoorgo/social.colibri.beta.channel.text/general', did: 'did:plc:agentagentagentagentagen', adminDids: ['did:plc:adminadminadminadminadmi'] }
+    const err = await refusal(() => svc.saveRules('h_pi_one', { rules: { ...rest, colibri }, secrets, version: 2 }))
+    expect(err.status).toBe(422)
+    expect(fs.readFileSync(paths().record, 'utf8')).toBe(before)
+  })
+
   it('still lists a door row whose record is missing, as stopped', () => {
     storage.write('harnesses.json', [{ id: 'h_lost', name: 'lost', runtime: 'pi' }])
     expect(svc.list()).toEqual([expect.objectContaining({ id: 'h_lost', runtime: 'pi', status: 'stopped', costToday: null })])

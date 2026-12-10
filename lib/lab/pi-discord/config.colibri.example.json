@@ -1,0 +1,33 @@
+{
+  "$comment": "An agent in one Colibri channel. Every account and host below is made up: replace each one. No token, grant or key goes in this file. The launcher reads this config and its dry run prints the policy; starting an agent on Colibri is not available yet.",
+  "agentId": "pi-lab",
+  "persona": { "name": "Pi", "description": "" },
+  "colibri": {
+    "$comment": "space is the channel: at:space/<community account>/<type>/<key>. did is the agent's own account. Only the accounts in adminDids answer a request to run a tool; a role never does.",
+    "space": "at:space/did:plc:orgoorgoorgoorgoorgoorgo/social.colibri.beta.channel.text/general",
+    "did": "did:plc:agentagentagentagentagen",
+    "adminDids": ["did:plc:adminadminadminadminadmi"],
+    "allowedDids": [],
+    "allowedRoleKeys": [],
+    "botRoster": [],
+    "mentionNames": ["pi"],
+    "plcUrl": "https://plc.example.com",
+    "anyoneInChannel": false,
+    "mentionRequired": true,
+    "bots": "none",
+    "botLoopLimit": 4
+  },
+  "budget": { "monthlyUsd": 5 },
+  "tools": {
+    "$comment": "Off while enabled is empty. Classes: file_read, file_write, shell. Modes: never, ask, allow. Left out, shell asks an admin, reading files is allowed, and writing files asks when the shell does. Shell ask with file_write allow is refused.",
+    "enabled": [],
+    "mode": { "shell": "ask" },
+    "approvalSeconds": 120
+  },
+  "model": {
+    "baseUrl": "https://model.example.com/v1",
+    "id": "provider/model",
+    "usdPerMTokIn": 1,
+    "usdPerMTokOut": 5
+  }
+}

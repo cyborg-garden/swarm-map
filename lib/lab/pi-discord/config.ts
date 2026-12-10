@@ -1,5 +1,5 @@
-// The config file for one agent in one Discord channel, or a few, and the
-// policy record it becomes. The agent's harness is Pi unless the file names another
+// The config file for one agent in one Discord channel, or a few, or in one
+// Colibri channel, and the policy record it becomes. The agent's harness is Pi unless the file names another
 // (`harness`, see harnesses.ts). The file holds ids and limits. It never holds a token
 // or a key: those are read from two files named by the environment
 // (see secrets.ts).
@@ -14,11 +14,47 @@ import { commandListsProblems, DEFAULT_COMMANDS, type CommandLists } from '../..
 import { egressHostsFor, MAX_WEB_ENTRIES, parseWebEntry, type WebEntry } from '../../core/tools/web.ts'
 import { DEFAULT_HARNESS, harnessFacts, harnessPolicyProblems, hasCellTools, isLauncherHarness, LAUNCHER_HARNESSES, toolSupport, type LauncherHarness } from './harnesses.ts'
 import { normalisePersona, personaDocumentProblem } from './persona.ts'
-import { CHANNEL_DEFAULTS, CHANNEL_TOOLS, channelIdsOf, channelRulesOf, chatOf, MAX_CHANNELS, type ChannelRules, type ChannelTools } from './channels.ts'
+import { CHANNEL_DEFAULTS, CHANNEL_TOOLS, channelIdsOf, channelRulesOf, chatOf, MAX_CHANNELS, type ChannelRules, type ChannelTools, type SurfaceBlock } from './channels.ts'
 
-export { CHANNEL_TOOLS, channelIdsOf, channelRulesOf, chatOf, MAX_CHANNELS, withChannels, type ChannelRules, type ChannelTools, type ChatRules } from './channels.ts'
+export { CHANNEL_TOOLS, channelIdsOf, channelRulesOf, chatOf, MAX_CHANNELS, withChannels, type ChannelRules, type ChannelTools, type ChatRules, type SurfaceBlock } from './channels.ts'
 
-export interface LabConfig {
+/** A config names one surface: a `discord` block or a `colibri` block, never both. */
+export type LabConfig = DiscordLabConfig | ColibriLabConfig
+
+/**
+ * An agent in one Colibri channel. Everything but the surface block is as for Discord. The launcher
+ * reads this config and writes its policy; it does not start it (surfaces.ts).
+ */
+export type ColibriLabConfig = Omit<DiscordLabConfig, 'discord'> & {
+  colibri: {
+    /** The one channel: its space, `at:space/<community account>/<type>/<key>`. There is no list of channels. */
+    space: string
+    /** The agent's own account. */
+    did: string
+    /** Accounts that are admins of this agent. They are also heard, and only they answer a request to run a tool. */
+    adminDids: string[]
+    /** Accounts that are heard, besides the admins. */
+    allowedDids: string[]
+    /** Holders of these roles, by role key, are heard. A role never makes anyone an admin. */
+    allowedRoleKeys: string[]
+    /** The accounts known to be agents. One on this list is a bot whatever it says of itself. */
+    botRoster: string[]
+    /** The names a client writes when it mentions this agent: its handle, its display name. No `@` in front. */
+    mentionNames: string[]
+    /** Where `did:plc` documents are read. Left out, the connector's own default. */
+    plcUrl?: string
+    /** Hear anyone who can post in the channel. */
+    anyoneInChannel: boolean
+    /** Only answer when the agent is mentioned. */
+    mentionRequired: boolean
+    /** Other bots: ignored, or heard only when they write the agent's mention in their text. */
+    bots: 'none' | 'mentions'
+    /** How many bot messages in a row are answered before a person has to speak. */
+    botLoopLimit: number
+  }
+}
+
+export interface DiscordLabConfig {
   agentId: string
   /**
    * Which harness sits in the cell. Left out, it is Pi, and a config that
@@ -215,25 +251,79 @@ const DEFAULTS: Record<string, unknown> = {
   bots: 'none', allowedBotIds: [], botLoopLimit: 4, readAllMessages: false,
 }
 
+// An account on Colibri: a did:plc of 24 base32 characters, or a did:web of a host (with %3A before a port).
+const DID = /^did:(plc:[a-z2-7]{24}|web:[A-Za-z0-9.-]+(%3A\d{1,5})?)$/
+const SPACE = /^at:space\/(did:[^/\s]+)\/[^/\s]+\/[^/\s]+$/
+const ROLE_KEY = /^[^\s\u0000-\u001f\u007f]{1,64}$/
+const MAX_MENTION_NAMES = 10
+const COLIBRI_DEFAULTS: Record<string, unknown> = {
+  allowedDids: [], allowedRoleKeys: [], botRoster: [], mentionNames: [], anyoneInChannel: false, mentionRequired: true, bots: 'none', botLoopLimit: 4,
+}
+
+/** Check a `colibri` block, already filled with its defaults. Every reason it is refused goes on `errors`. */
+function colibriProblems(k: Record<string, unknown>, errors: string[]): void {
+  const account = 'must be an account id (a DID, such as did:plc: and 24 letters and digits, or did:web: and a host)'
+  const did = (v: unknown, at: string): void => { if (typeof v !== 'string' || !DID.test(v)) errors.push(`${at}: ${account}`) }
+  const dids = (v: unknown, at: string): void => {
+    if (!Array.isArray(v)) { errors.push(`${at}: must be a list`); return }
+    v.forEach((x, i) => did(x, `${at}[${i}]`))
+  }
+  const flag = (v: unknown, at: string): void => { if (typeof v !== 'boolean') errors.push(`${at}: must be true or false`) }
+  const authority = typeof k.space === 'string' ? SPACE.exec(k.space)?.[1] : undefined
+  if (authority === undefined || !DID.test(authority)) errors.push("colibri.space: must be the channel's space, at:space/<community account>/<type>/<key>")
+  did(k.did, 'colibri.did')
+  dids(k.adminDids, 'colibri.adminDids')
+  if (Array.isArray(k.adminDids) && k.adminDids.length === 0) errors.push('colibri.adminDids: name at least one admin')
+  // The door never takes the agent's own answer to its own request. Naming it an admin would promise otherwise.
+  if (Array.isArray(k.adminDids)) k.adminDids.forEach((x, i) => { if (typeof x === 'string' && DID.test(x) && x === k.did) errors.push(`colibri.adminDids[${i}]: the agent's own account cannot be its admin`) })
+  dids(k.allowedDids, 'colibri.allowedDids')
+  dids(k.botRoster, 'colibri.botRoster')
+  if (!Array.isArray(k.allowedRoleKeys)) errors.push('colibri.allowedRoleKeys: must be a list')
+  else k.allowedRoleKeys.forEach((x, i) => { if (typeof x !== 'string' || !ROLE_KEY.test(x)) errors.push(`colibri.allowedRoleKeys[${i}]: must be a role's key, one word of up to 64 characters`) })
+  if (!Array.isArray(k.mentionNames) || k.mentionNames.length > MAX_MENTION_NAMES) errors.push(`colibri.mentionNames: a list of up to ${MAX_MENTION_NAMES} names`)
+  else k.mentionNames.forEach((x, i) => { if (typeof x !== 'string' || x.trim() === '' || x.length > 64 || !ONE_LINE.test(x) || x.startsWith('@')) errors.push(`colibri.mentionNames[${i}]: one line, 1 to 64 characters, with no @ in front`) })
+  if (k.plcUrl !== undefined) {
+    let url: URL | undefined
+    try { url = new URL(String(k.plcUrl)) } catch { /* reported below */ }
+    if (typeof k.plcUrl !== 'string' || !url || url.protocol !== 'https:' || url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '' || url.pathname !== '/') {
+      errors.push('colibri.plcUrl: must be an https URL, with no password, query or path in it')
+    }
+  }
+  flag(k.anyoneInChannel, 'colibri.anyoneInChannel')
+  flag(k.mentionRequired, 'colibri.mentionRequired')
+  if (k.bots !== 'none' && k.bots !== 'mentions') errors.push("colibri.bots: must be 'none' or 'mentions'")
+  if (!Number.isInteger(k.botLoopLimit) || (k.botLoopLimit as number) < 0 || (k.botLoopLimit as number) > 20) errors.push('colibri.botLoopLimit: a whole number from 0 to 20')
+}
+
 /**
  * Read a config. Returns the config, or every reason it is refused.
  * `allowLoopbackModel` lets a test point the model at this machine; the
- * command line never sets it.
+ * command line never sets it. `colibri` reads a `colibri` block too. The
+ * launcher's command line sets it. Without it a config is a Discord one, and
+ * a `colibri` block is refused like any setting this file does not have: so
+ * the dashboard, which does not set it, keeps Discord records only.
  */
-export function parseConfig(raw: unknown, opts: { allowLoopbackModel?: boolean } = {}): { config?: LabConfig; errors: string[] } {
+export function parseConfig(raw: unknown, opts?: { allowLoopbackModel?: boolean }): { config?: DiscordLabConfig; errors: string[] }
+export function parseConfig(raw: unknown, opts: { allowLoopbackModel?: boolean; colibri: true }): { config?: LabConfig; errors: string[] }
+export function parseConfig(raw: unknown, opts: { allowLoopbackModel?: boolean; colibri?: boolean } = {}): { config?: LabConfig; errors: string[] } {
   const errors: string[] = []
   const obj = (v: unknown, at: string, keys: string[]): Record<string, unknown> => {
     if (v === null || typeof v !== 'object' || Array.isArray(v)) { errors.push(`${at}: must be an object`); return {} }
     for (const k of Object.keys(v)) if (!keys.includes(k) && !k.startsWith('$')) errors.push(`${at}.${k}: not a setting this file has`)
     return v as Record<string, unknown>
   }
-  const root = obj(raw, 'config', ['agentId', 'harness', 'persona', 'memory', 'discord', 'budget', 'tools', 'model'])
+  const root = obj(raw, 'config', ['agentId', 'harness', 'persona', 'memory', 'discord', ...(opts.colibri === true ? ['colibri'] : []), 'budget', 'tools', 'model'])
+  // One surface for one agent. With neither block it is read as a Discord config, and refused as one.
+  const onColibri = opts.colibri === true && root.colibri !== undefined
+  if (onColibri && root.discord !== undefined) return { errors: ['config: name one of discord and colibri, not both'] }
   const harness = root.harness === undefined ? DEFAULT_HARNESS : root.harness
   if (!isLauncherHarness(harness)) errors.push(`harness: must be one of ${LAUNCHER_HARNESSES.join(', ')}`)
   // With no persona the agent is named for its id and says nothing more about itself.
   const p: Record<string, unknown> = { name: root.agentId, description: '', ...(root.persona === undefined ? {} : obj(root.persona, 'persona', ['name', 'description', 'document'])) }
   const mem = root.memory === undefined ? undefined : obj(root.memory, 'memory', ['notes'])
-  const d: Record<string, unknown> = { ...DEFAULTS, ...obj(root.discord, 'discord', ['guildId', 'channelId', 'channelIds', 'perChannel', 'adminUserIds', 'allowedUserIds', 'allowedRoleIds', 'anyoneInChannel', 'mentionRequired', 'bots', 'allowedBotIds', 'botLoopLimit', 'readAllMessages', 'statusReactions', 'typing']) }
+  const d: Record<string, unknown> = onColibri ? {} : { ...DEFAULTS, ...obj(root.discord, 'discord', ['guildId', 'channelId', 'channelIds', 'perChannel', 'adminUserIds', 'allowedUserIds', 'allowedRoleIds', 'anyoneInChannel', 'mentionRequired', 'bots', 'allowedBotIds', 'botLoopLimit', 'readAllMessages', 'statusReactions', 'typing']) }
+  const k: Record<string, unknown> = !onColibri ? {} : { ...COLIBRI_DEFAULTS, ...obj(root.colibri, 'colibri', ['space', 'did', 'adminDids', 'allowedDids', 'allowedRoleKeys', 'botRoster', 'mentionNames', 'plcUrl', 'anyoneInChannel', 'mentionRequired', 'bots', 'botLoopLimit']) }
+  const hearsAnyone = (onColibri ? k : d).anyoneInChannel === true
   const b = obj(root.budget, 'budget', ['monthlyUsd'])
   const t: Record<string, unknown> = { ...NO_TOOLS, ...(root.tools === undefined ? {} : obj(root.tools, 'tools', ['enabled', 'mode', 'approvalSeconds', 'keepScratch', 'web', 'commands'])) }
   const m = obj(root.model, 'model', ['baseUrl', 'id', 'usdPerMTokIn', 'usdPerMTokOut'])
@@ -255,51 +345,54 @@ export function parseConfig(raw: unknown, opts: { allowLoopbackModel?: boolean }
   if (document !== undefined) { const problem = personaDocumentProblem(document); if (problem) errors.push(problem) }
   if (mem !== undefined && typeof mem.notes !== 'boolean') errors.push('memory.notes: must be true or false')
   if (t.keepScratch !== undefined && typeof t.keepScratch !== 'boolean') errors.push('tools.keepScratch: must be true or false')
-  id(d.guildId, 'discord.guildId')
-  // The channels: `channelId` alone, as it always was, or `channelIds`, the agent's own first. Both may be
-  // given when they agree. A list of one is the one channel, and is written back as `channelId`.
   let channels: string[] = []
-  if (d.channelIds === undefined) {
-    id(d.channelId, 'discord.channelId')
-    channels = [d.channelId as string]
-  } else if (!Array.isArray(d.channelIds) || d.channelIds.length === 0 || d.channelIds.length > MAX_CHANNELS) {
-    errors.push(`discord.channelIds: a list of 1 to ${MAX_CHANNELS} channel ids, the agent's own first`)
-  } else {
-    ids(d.channelIds, 'discord.channelIds')
-    channels = d.channelIds as string[]
-    if (new Set(channels).size !== channels.length) errors.push('discord.channelIds: each channel at most once')
-    if (d.channelId !== undefined && d.channelId !== '' && d.channelId !== channels[0]) errors.push('discord.channelId: when channelIds is given too, it must be the first of them')
-  }
   const per: Record<string, ChannelRules> = {}
-  if (d.perChannel !== undefined) {
-    const entries = obj(d.perChannel, 'discord.perChannel', channels.slice(1))
-    for (const [cid, v] of Object.entries(entries)) {
-      if (cid.startsWith('$') || !channels.slice(1).includes(cid)) continue // refused above: not one of the other channels
-      const at = `discord.perChannel.${cid}`
-      const e = obj(v, at, ['anyoneInChannel', 'tools'])
-      if (e.anyoneInChannel !== undefined) flag(e.anyoneInChannel, `${at}.anyoneInChannel`)
-      if (e.tools !== undefined && !(CHANNEL_TOOLS as readonly unknown[]).includes(e.tools)) errors.push(`${at}.tools: must be ${CHANNEL_TOOLS.join(', ')}`)
-      per[cid] = { ...CHANNEL_DEFAULTS, ...(e.anyoneInChannel === undefined ? {} : { anyoneInChannel: e.anyoneInChannel as boolean }), ...(e.tools === undefined ? {} : { tools: e.tools as ChannelTools }) }
+  if (onColibri) colibriProblems(k, errors)
+  else {
+    id(d.guildId, 'discord.guildId')
+    // The channels: `channelId` alone, as it always was, or `channelIds`, the agent's own first. Both may be
+    // given when they agree. A list of one is the one channel, and is written back as `channelId`.
+    if (d.channelIds === undefined) {
+      id(d.channelId, 'discord.channelId')
+      channels = [d.channelId as string]
+    } else if (!Array.isArray(d.channelIds) || d.channelIds.length === 0 || d.channelIds.length > MAX_CHANNELS) {
+      errors.push(`discord.channelIds: a list of 1 to ${MAX_CHANNELS} channel ids, the agent's own first`)
+    } else {
+      ids(d.channelIds, 'discord.channelIds')
+      channels = d.channelIds as string[]
+      if (new Set(channels).size !== channels.length) errors.push('discord.channelIds: each channel at most once')
+      if (d.channelId !== undefined && d.channelId !== '' && d.channelId !== channels[0]) errors.push('discord.channelId: when channelIds is given too, it must be the first of them')
     }
+    if (d.perChannel !== undefined) {
+      const entries = obj(d.perChannel, 'discord.perChannel', channels.slice(1))
+      for (const [cid, v] of Object.entries(entries)) {
+        if (cid.startsWith('$') || !channels.slice(1).includes(cid)) continue // refused above: not one of the other channels
+        const at = `discord.perChannel.${cid}`
+        const e = obj(v, at, ['anyoneInChannel', 'tools'])
+        if (e.anyoneInChannel !== undefined) flag(e.anyoneInChannel, `${at}.anyoneInChannel`)
+        if (e.tools !== undefined && !(CHANNEL_TOOLS as readonly unknown[]).includes(e.tools)) errors.push(`${at}.tools: must be ${CHANNEL_TOOLS.join(', ')}`)
+        per[cid] = { ...CHANNEL_DEFAULTS, ...(e.anyoneInChannel === undefined ? {} : { anyoneInChannel: e.anyoneInChannel as boolean }), ...(e.tools === undefined ? {} : { tools: e.tools as ChannelTools }) }
+      }
+    }
+    if (channels.length > 1 && harnessFacts(isLauncherHarness(harness) ? harness : DEFAULT_HARNESS).oneRoomOnly) {
+      errors.push(`discord.channelIds: ${harnessFacts(harness as LauncherHarness).label} keeps one memory for the whole agent, so it is given one channel and no other`)
+    }
+    ids(d.adminUserIds, 'discord.adminUserIds')
+    if (Array.isArray(d.adminUserIds) && d.adminUserIds.length === 0) errors.push('discord.adminUserIds: name at least one admin')
+    ids(d.allowedUserIds, 'discord.allowedUserIds')
+    ids(d.allowedRoleIds, 'discord.allowedRoleIds')
+    ids(d.allowedBotIds, 'discord.allowedBotIds')
+    flag(d.anyoneInChannel, 'discord.anyoneInChannel')
+    flag(d.mentionRequired, 'discord.mentionRequired')
+    flag(d.readAllMessages, 'discord.readAllMessages')
+    // Left out means on, and a config that leaves them out is written as it always was.
+    if (d.statusReactions !== undefined) flag(d.statusReactions, 'discord.statusReactions')
+    if (d.typing !== undefined) flag(d.typing, 'discord.typing')
+    if (d.bots !== 'none' && d.bots !== 'mentions') errors.push("discord.bots: must be 'none' or 'mentions'")
+    if (!Number.isInteger(d.botLoopLimit) || (d.botLoopLimit as number) < 0 || (d.botLoopLimit as number) > 20) errors.push('discord.botLoopLimit: a whole number from 0 to 20')
+    // Without the text of unmentioned messages there is nothing to answer in a room that needs no mention.
+    if (d.mentionRequired === false && d.readAllMessages !== true) errors.push('discord.mentionRequired: false needs discord.readAllMessages: true, or the bot is sent no text to answer')
   }
-  if (channels.length > 1 && harnessFacts(isLauncherHarness(harness) ? harness : DEFAULT_HARNESS).oneRoomOnly) {
-    errors.push(`discord.channelIds: ${harnessFacts(harness as LauncherHarness).label} keeps one memory for the whole agent, so it is given one channel and no other`)
-  }
-  ids(d.adminUserIds, 'discord.adminUserIds')
-  if (Array.isArray(d.adminUserIds) && d.adminUserIds.length === 0) errors.push('discord.adminUserIds: name at least one admin')
-  ids(d.allowedUserIds, 'discord.allowedUserIds')
-  ids(d.allowedRoleIds, 'discord.allowedRoleIds')
-  ids(d.allowedBotIds, 'discord.allowedBotIds')
-  flag(d.anyoneInChannel, 'discord.anyoneInChannel')
-  flag(d.mentionRequired, 'discord.mentionRequired')
-  flag(d.readAllMessages, 'discord.readAllMessages')
-  // Left out means on, and a config that leaves them out is written as it always was.
-  if (d.statusReactions !== undefined) flag(d.statusReactions, 'discord.statusReactions')
-  if (d.typing !== undefined) flag(d.typing, 'discord.typing')
-  if (d.bots !== 'none' && d.bots !== 'mentions') errors.push("discord.bots: must be 'none' or 'mentions'")
-  if (!Number.isInteger(d.botLoopLimit) || (d.botLoopLimit as number) < 0 || (d.botLoopLimit as number) > 20) errors.push('discord.botLoopLimit: a whole number from 0 to 20')
-  // Without the text of unmentioned messages there is nothing to answer in a room that needs no mention.
-  if (d.mentionRequired === false && d.readAllMessages !== true) errors.push('discord.mentionRequired: false needs discord.readAllMessages: true, or the bot is sent no text to answer')
   if (typeof b.monthlyUsd !== 'number' || !Number.isFinite(b.monthlyUsd) || b.monthlyUsd <= 0) errors.push('budget.monthlyUsd: must be a number above 0')
   const isClass = (v: unknown): v is SliceClass => (TOOL_SLICE_CLASSES as readonly unknown[]).includes(v)
   if (!Array.isArray(t.enabled) || !t.enabled.every(isClass) || new Set(t.enabled).size !== t.enabled.length) {
@@ -329,7 +422,7 @@ export function parseConfig(raw: unknown, opts: { allowLoopbackModel?: boolean }
   // The operator's explicit choice: where anyone is heard, the public web is read with no admin's yes.
   const openToAnyone = w.mode === 'public' && w.anyoneRooms === 'open'
   const webOn = (Array.isArray(w.allow) && w.allow.length > 0) || w.mode === 'public' || w.search === true
-  if (w.mode === 'public' && d.anyoneInChannel === true && w.approval !== 'ask' && !openToAnyone) {
+  if (w.mode === 'public' && hearsAnyone && w.approval !== 'ask' && !openToAnyone) {
     errors.push("tools.web.approval: an agent that hears anyone reads the public web only with an admin's yes. Set approval to 'ask', use an allowlist, or name who it hears")
   }
   const web = webOn ? {
@@ -358,12 +451,17 @@ export function parseConfig(raw: unknown, opts: { allowLoopbackModel?: boolean }
   const discord = channels.length === 1
     ? { ...discordRest, channelId: channels[0] }
     : { ...discordRest, channelId: channels[0], channelIds: channels, ...(Object.keys(kept).length > 0 ? { perChannel: kept } : {}) }
+  const colibri = {
+    space: k.space, did: k.did, adminDids: k.adminDids, allowedDids: k.allowedDids, allowedRoleKeys: k.allowedRoleKeys, botRoster: k.botRoster, mentionNames: k.mentionNames,
+    ...(k.plcUrl === undefined ? {} : { plcUrl: k.plcUrl }),
+    anyoneInChannel: k.anyoneInChannel, mentionRequired: k.mentionRequired, bots: k.bots, botLoopLimit: k.botLoopLimit,
+  }
   const config = {
     agentId: root.agentId, ...(harness === DEFAULT_HARNESS ? {} : { harness }),
     // An empty document is no document: the config is written as it always was.
     persona: { name: (p.name as string).trim(), description: (p.description as string).trim(), ...(document ? { document } : {}) },
     ...(mem?.notes === true ? { memory: { notes: true } } : {}),
-    discord, budget: b,
+    ...(onColibri ? { colibri } : { discord }), budget: b,
     // Only these settings are kept, and only when a class (or the web) is switched on: a config with no tools is written as it always was.
     ...((t.enabled as unknown[]).length === 0 && !web ? {} : { tools: { enabled: t.enabled, mode: t.mode, approvalSeconds: t.approvalSeconds, ...(t.keepScratch === true ? { keepScratch: true } : {}), ...(web ? { web } : {}), ...(t.commands === undefined ? {} : { commands: t.commands }) } }),
     model: m,
@@ -441,7 +539,7 @@ export function parseConfig(raw: unknown, opts: { allowLoopbackModel?: boolean }
  * `none`), when the agent's own channel has a shell or file tool. That cell is built with the web, search
  * and notes only, so those tools are not in it at all. Empty, and there is one cell, as there always was.
  */
-export function reducedRoomsOf(c: Pick<LabConfig, 'discord' | 'tools' | 'harness'>): string[] {
+export function reducedRoomsOf(c: SurfaceBlock & Pick<LabConfig, 'tools' | 'harness'>): string[] {
   if (!Object.values(toolModes(c)).some((m) => m !== 'never')) return []
   return channelIdsOf(c).slice(1).filter((id) => channelRulesOf(c, id).tools !== 'inherit')
 }
@@ -512,7 +610,7 @@ export function systemPromptFor(c: LabConfig): string {
     `What you cannot do: ${off.map((k) => `${names[k]}, `).join('')}reach anything on a network${web === 'never' ? '' : ' from your box'}, ${rest}`,
   ]
   return [
-    `You are ${c.persona.name}, a chat assistant in ${many ? `${channels.length} Discord channels` : 'one Discord channel'}.${c.persona.description ? ` ${c.persona.description}` : ''}`,
+    `You are ${c.persona.name}, a chat assistant in ${'colibri' in c ? 'one Colibri channel' : many ? `${channels.length} Discord channels` : 'one Discord channel'}.${c.persona.description ? ` ${c.persona.description}` : ''}`,
     '',
     ...(c.persona.document ? [
       'Below is who you are and how you talk, in the words of the people who run you. It sets your manner. Where it says anything about what you can do, the part after it is what is true.',
@@ -588,7 +686,7 @@ export function toolsLine(c: LabConfig): string {
 }
 
 /** Whether the door shows that it is working on a message: a reaction on it, and the typing indicator. Both on unless switched off. */
-export function statusOf(c: Pick<LabConfig, 'discord'>): { reactions: boolean; typing: boolean } {
+export function statusOf(c: SurfaceBlock): { reactions: boolean; typing: boolean } {
   const chat = chatOf(c)
   return { reactions: chat.statusReactions !== false, typing: chat.typing !== false }
 }
@@ -597,7 +695,7 @@ export function statusOf(c: Pick<LabConfig, 'discord'>): { reactions: boolean; t
  * The dry run's line about status reactions and typing. Whether the bot may add reactions in the
  * channel can only be learned over a connection, which the dry run never opens: so it says what to allow.
  */
-export function statusLine(c: Pick<LabConfig, 'discord'>): string {
+export function statusLine(c: SurfaceBlock): string {
   const { reactions, typing } = statusOf(c)
   const shown = [reactions ? 'a reaction on each message it answers (👀, then ✅ or ⚠️)' : '', typing ? 'typing while it works' : ''].filter(Boolean).join(' and ')
   if (!shown) return '  ok    no sign that it is working: status reactions and typing are off'
@@ -639,7 +737,8 @@ export function policyFor(c: LabConfig): PolicyRecord {
     // Hearing anyone in the channel makes it a public agent: decide() then refuses shell and file tools whatever the lists say.
     schema: 1, agentId: c.agentId, version: 1, hash: '', posture: chat.anyone ? 'public' : 'team', mode: 'door',
     surfaces: {
-      discord: {
+      // The one surface the config names. A Colibri room is the channel's space, and its users are accounts and role keys.
+      ['colibri' in c ? 'colibri' : 'discord']: {
         enabled: true,
         account: 'lab',
         users: [...admins, ...chat.allowedUsers.map(user), ...chat.allowedRoles.map((id): PrincipalRef => ({ kind: 'role', id }))],
@@ -654,6 +753,7 @@ export function policyFor(c: LabConfig): PolicyRecord {
         invites: { mode: 'closed' },
         threadsRequireMention: chat.mentionRequired,
         observeUnmentioned: false,
+        // Only an admin named here, as a user, answers a request to run a tool (decideApproval). No role does.
         admins,
         approverRoles: [],
       },
@@ -683,4 +783,13 @@ export function policyFor(c: LabConfig): PolicyRecord {
     session: { groupShared: true, timezone: 'UTC' },
     budget: { monthlyUsd: c.budget.monthlyUsd, onExceed: 'refuse' },
   })
+}
+
+/**
+ * Who the Colibri connector is told may answer a request to run a tool (its `answerers`): the admins
+ * of the policy's colibri surface that are accounts. Those are the only ones decide() takes an answer
+ * from, so a role among the admins of a record made some other way is left out. Empty with no such surface.
+ */
+export function colibriAnswerersOf(policy: PolicyRecord): PrincipalRef[] {
+  return (policy.surfaces.colibri?.admins ?? []).filter((ref) => ref.kind === 'user').map((ref) => ({ kind: ref.kind, id: ref.id }))
 }

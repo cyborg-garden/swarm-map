@@ -1,7 +1,10 @@
 // The channels one agent is in: its own, and up to nine more beside it, each with what is
 // different there. Plain data and functions, with no import that touches a disk or the network,
 // so the dashboard's pages can use them as the launcher does.
-import type { LabConfig } from './config.ts'
+import type { ColibriLabConfig, DiscordLabConfig } from './config.ts'
+
+/** The part of a config that says which surface the agent is on, and its settings there. */
+export type SurfaceBlock = Pick<DiscordLabConfig, 'discord'> | Pick<ColibriLabConfig, 'colibri'>
 
 export type ChannelTools = 'inherit' | 'web-only' | 'none'
 export const CHANNEL_TOOLS: readonly ChannelTools[] = ['inherit', 'web-only', 'none']
@@ -25,15 +28,23 @@ export interface ChatRules {
   anyone: boolean
   mentionRequired: boolean
   bots: 'none' | 'mentions'
-  /** The only bots that are heard, when any is named. */
+  /** The only bots that are heard, when any is named. A Colibri config names none. */
   allowedBots: string[]
   botLoopLimit: number
-  /** Left out, on. */
+  /** Left out, on. Off on Colibri. */
   statusReactions?: boolean
-  /** Left out, on. */
+  /** Left out, on. Off on Colibri. */
   typing?: boolean
 }
-export function chatOf(c: Pick<LabConfig, 'discord'>): ChatRules {
+export function chatOf(c: SurfaceBlock): ChatRules {
+  if ('colibri' in c) {
+    const k = c.colibri
+    return {
+      room: k.space, admins: k.adminDids, allowedUsers: k.allowedDids, allowedRoles: k.allowedRoleKeys,
+      anyone: k.anyoneInChannel, mentionRequired: k.mentionRequired, bots: k.bots, allowedBots: [], botLoopLimit: k.botLoopLimit,
+      statusReactions: false, typing: false,
+    }
+  }
   const d = c.discord
   return {
     room: d.channelId, admins: d.adminUserIds, allowedUsers: d.allowedUserIds, allowedRoles: d.allowedRoleIds,
@@ -42,8 +53,9 @@ export function chatOf(c: Pick<LabConfig, 'discord'>): ChatRules {
   }
 }
 
-/** Every channel the agent is in, its own first. */
-export function channelIdsOf(c: Pick<LabConfig, 'discord'>): string[] {
+/** Every channel the agent is in, its own first. On Colibri there is the one. */
+export function channelIdsOf(c: SurfaceBlock): string[] {
+  if ('colibri' in c) return [c.colibri.space]
   const d = c.discord
   return d.channelIds !== undefined && d.channelIds.length > 0 ? [...d.channelIds] : [chatOf(c).room]
 }
@@ -52,17 +64,17 @@ export function channelIdsOf(c: Pick<LabConfig, 'discord'>): string[] {
  * `perChannel`, or the defaults. An agent that hears anyone hears anyone in every channel, whatever
  * an entry says: that is `discord.anyoneInChannel`, read beside this.
  */
-export function channelRulesOf(c: Pick<LabConfig, 'discord'>, channelId: string): ChannelRules {
+export function channelRulesOf(c: SurfaceBlock, channelId: string): ChannelRules {
   const chat = chatOf(c)
   if (channelId === chat.room) return { anyoneInChannel: chat.anyone, tools: 'inherit' }
-  return { ...CHANNEL_DEFAULTS, ...c.discord.perChannel?.[channelId] }
+  return { ...CHANNEL_DEFAULTS, ...('colibri' in c ? {} : c.discord.perChannel?.[channelId]) }
 }
 /**
  * The discord settings with the channel list replaced: one channel is written as `channelId`
  * alone, as it always was; more add `channelIds` and the entries of `perChannel` that differ.
  * For the dashboard's form, so that what it sends is what the parser keeps.
  */
-export function withChannels<D extends LabConfig['discord']>(d: D, own: string, others: Array<{ id: string } & Partial<ChannelRules>>): D {
+export function withChannels<D extends DiscordLabConfig['discord']>(d: D, own: string, others: Array<{ id: string } & Partial<ChannelRules>>): D {
   const { channelIds: _ids, perChannel: _per, ...rest } = d
   void _ids; void _per
   if (others.length === 0) return { ...rest, channelId: own } as D
