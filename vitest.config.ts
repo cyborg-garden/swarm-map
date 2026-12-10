@@ -7,7 +7,10 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     globals: true,
+    // A scratch home directory for every test file (vitest.setup.ts), and a
+    // check after the run that the real one gained no agent folder.
     setupFiles: ['./vitest.setup.ts'],
+    globalSetup: ['./vitest.global-setup.ts'],
     // Nested git worktrees (`.wt-<topic>/`) are full checkouts of this repo
     // living inside it. Vitest's default include globs scoop up their test
     // files, so a run on THIS branch reports other branches' failures as its
