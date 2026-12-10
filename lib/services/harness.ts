@@ -1179,7 +1179,8 @@ export class HarnessService {
       }
     }
 
-    // Batch stats for ALL containers in one Docker call (~2s total, not 10s per container)
+    // Stats for all containers, from one Docker call made in the background:
+    // this returns the last numbers at once, or none before the first read.
     const allStats = this.docker.getAllContainerStats()
 
     const harnesses: Harness[] = []

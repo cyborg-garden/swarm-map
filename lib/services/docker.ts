@@ -59,6 +59,15 @@ export const READ_SNAPSHOT_TTL_MS = 2000
  */
 export const READ_SNAPSHOT_MAX_STALE_MS = 10_000
 
+/**
+ * The oldest container stats a reader is ever given. Past this age a reader
+ * gets none until the background read returns.
+ */
+export const STATS_MAX_STALE_MS = 60_000
+
+/** Limit on one `docker stats` read; past it the read has failed. */
+export const STATS_READ_TIMEOUT_MS = 15_000
+
 /** How many `docker` processes one background refresh runs at a time. */
 export const READ_REFRESH_CONCURRENCY = 4
 
@@ -215,6 +224,40 @@ function projectContainersRead(projectName: string): DockerRead<ContainerDetails
     },
     failed: () => [],
   }
+}
+
+const statsRead: DockerRead<Record<string, ContainerStats>> = {
+  args: ['stats', '--no-stream', '--format', '{{json .}}'],
+  timeoutMs: STATS_READ_TIMEOUT_MS,
+  parse: (output) => {
+    const result: Record<string, ContainerStats> = {}
+    for (const line of output.trim().split('\n').filter((l) => l.trim())) {
+      try {
+        const parsed = JSON.parse(line)
+        const name: string = parsed.Name ?? ''
+        const cpuStr: string = parsed.CPUPerc ?? '0%'
+        const memStr: string = parsed.MemUsage ?? '0MiB / 0GiB'
+
+        const cpu = parseFloat(cpuStr.replace('%', '')) || 0
+        const memMatch = memStr.match(/^([\d.]+)(\w+)/)
+        let memMiB = 0
+        if (memMatch) {
+          const val = parseFloat(memMatch[1])
+          const unit = memMatch[2].toUpperCase()
+          if (unit === 'GIB') memMiB = val * 1024
+          else if (unit === 'MIB') memMiB = val
+          else if (unit === 'KIB') memMiB = val / 1024
+          else memMiB = val
+        }
+
+        result[name] = { cpu, memMiB: Math.round(memMiB) }
+      } catch {
+        // skip unparseable lines
+      }
+    }
+    return result
+  },
+  failed: () => ({}),
 }
 
 type SnapshotEntry = {
@@ -424,59 +467,63 @@ export class DockerService {
     return this.snapshotRead(`inspectContainers\0${projectName}`, projectContainersRead(projectName))
   }
 
-  // Short-TTL cache for batch stats. `docker stats` fans out one API request
-  // per container inside the VM; with the dashboard polling /api/harnesses
-  // every 5s per open tab, uncached calls hammered dockerd hard enough to
-  // wedge the container engine's VM (Docker Desktop; fleet outage
-  // 2026-08-20 → 2026-08-24).
-  // Failures are cached too — a dead daemon must not be re-probed by a 15s
-  // blocking exec on every poll.
+  // CPU and memory for every running container, from one `docker stats`.
+  // The numbers are for display only, and the call is slow (about two
+  // seconds for a small fleet), so no reader ever waits for it: the read
+  // always runs in the background, without blocking the event loop.
+  //
+  // `docker stats` fans out one API request per container inside the VM; with
+  // the dashboard polling /api/harnesses every 5s per open tab, uncached
+  // calls hammered dockerd hard enough to wedge the container engine's VM
+  // (Docker Desktop; fleet outage 2026-08-20 → 2026-08-24). So Docker is
+  // asked at most once per STATS_CACHE_TTL_MS, and one read runs at a time.
+  // A failed read is held for the TTL like any other, as an empty answer: a
+  // dead daemon is not re-probed on every poll.
+  //
+  // What a reader gets depends on the age of the held numbers:
+  //   - younger than STATS_CACHE_TTL_MS: the held numbers.
+  //   - between that and STATS_MAX_STALE_MS: the held numbers at once, and a
+  //     background read starts.
+  //   - none held (the first call of the process), or older than that: no
+  //     numbers, and a background read starts. harness.ts shows a container
+  //     with no numbers as 0% and 0 MiB.
+  //
+  // Each read replaces the whole answer, so a container that has stopped or
+  // been removed is gone from it at the next read. invalidateReads() leaves
+  // the numbers alone: a restart or stop does not make them wrong enough to
+  // act on (nothing acts on them), and re-reading on every state change
+  // would take away the rate limit above.
+  //
+  // Age of what is shown: a reader that polls every P ms sees numbers at most
+  // about STATS_CACHE_TTL_MS + P old while reads succeed, and never numbers
+  // older than STATS_MAX_STALE_MS. A read that hangs is over at its
+  // STATS_READ_TIMEOUT_MS limit and leaves the empty answer.
   private statsCache: { ts: number; data: Record<string, ContainerStats> } | null = null
+  private statsRefreshing = false
   private static readonly STATS_CACHE_TTL_MS = 10_000
 
-  // Get stats for ALL containers in one call (avoids per-container 10s penalty)
+  /** Stats for every running container, by container name. Never blocks; see statsCache. */
   getAllContainerStats(): Record<string, ContainerStats> {
-    if (this.statsCache && Date.now() - this.statsCache.ts < DockerService.STATS_CACHE_TTL_MS) {
-      return this.statsCache.data
-    }
-    try {
-      const output = execFileSync(
-        'docker',
-        ['stats', '--no-stream', '--format', '{{json .}}'],
-        { stdio: 'pipe', timeout: 15000 }
-      ).toString().trim()
+    const held = this.statsCache
+    const age = held ? Date.now() - held.ts : -1
+    if (held && age >= 0 && age < DockerService.STATS_CACHE_TTL_MS) return held.data
+    this.refreshStatsInBackground()
+    return held && age >= 0 && age < STATS_MAX_STALE_MS ? held.data : {}
+  }
 
-      const result: Record<string, ContainerStats> = {}
-      for (const line of output.split('\n').filter((l) => l.trim())) {
-        try {
-          const parsed = JSON.parse(line)
-          const name: string = parsed.Name ?? ''
-          const cpuStr: string = parsed.CPUPerc ?? '0%'
-          const memStr: string = parsed.MemUsage ?? '0MiB / 0GiB'
-
-          const cpu = parseFloat(cpuStr.replace('%', '')) || 0
-          const memMatch = memStr.match(/^([\d.]+)(\w+)/)
-          let memMiB = 0
-          if (memMatch) {
-            const val = parseFloat(memMatch[1])
-            const unit = memMatch[2].toUpperCase()
-            if (unit === 'GIB') memMiB = val * 1024
-            else if (unit === 'MIB') memMiB = val
-            else if (unit === 'KIB') memMiB = val / 1024
-            else memMiB = val
-          }
-
-          result[name] = { cpu, memMiB: Math.round(memMiB) }
-        } catch {
-          // skip unparseable lines
-        }
-      }
-      this.statsCache = { ts: Date.now(), data: result }
-      return result
-    } catch {
-      this.statsCache = { ts: Date.now(), data: {} }
-      return {}
-    }
+  private refreshStatsInBackground(): void {
+    if (this.statsRefreshing) return
+    this.statsRefreshing = true
+    // readAsync() cannot reject by construction; the catch keeps a defect in
+    // it from ever becoming an unhandled rejection.
+    void readAsync(statsRead)
+      .then((data) => {
+        this.statsCache = { ts: Date.now(), data }
+      })
+      .catch(() => {})
+      .then(() => {
+        this.statsRefreshing = false
+      })
   }
 
   /**
