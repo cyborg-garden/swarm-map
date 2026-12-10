@@ -374,7 +374,7 @@ describe('Settings API — PUT reports the steps that failed', () => {
     expectSafe(data.warnings!)
   })
 
-  it('gives one warning when the missing compose file also makes the restart throw', async () => {
+  it('says the rest of the save may not be live, without restart advice, when the missing compose file also makes the restart throw', async () => {
     vi.mocked(services.harness.get).mockReturnValue({ id: 'h_test', name: 'test', runtime: 'hermes' } as never)
     for (const body of [{ ...BASE, resources: { memory: '2g' } }, { ...BASE, vpnEnabled: true }]) {
       vi.mocked(services.harness.restart).mockImplementationOnce(() => {
@@ -383,7 +383,11 @@ describe('Settings API — PUT reports the steps that failed', () => {
       const { res, data } = await save(body)
       expect(res.status).toBe(200)
       expect(data).toMatchObject({ success: true, restarted: false, unchanged: false })
-      expect(data.warnings).toEqual([expect.stringMatching(/compose file was not found, so the VPN or resource-limit change/)])
+      expect(data.warnings).toEqual([
+        expect.stringMatching(/compose file was not found, so the VPN or resource-limit change/),
+        expect.stringMatching(/restart reported an error, so the other settings in this save may not be live yet\.$/),
+      ])
+      expect(data.warnings!.join(' ')).not.toMatch(/restart it to apply/)
     }
   })
 
@@ -429,7 +433,7 @@ describe('Settings API — PUT reports the steps that failed', () => {
     expectSafe(data.warnings!)
   })
 
-  it('gives one warning when the link is cleared and the missing compose file makes the restart throw', async () => {
+  it('says the rest of the save may not be live when the link is cleared and the restart throws', async () => {
     vi.mocked(fs.readFileSync).mockReturnValue(
       'GITHUB_TOKEN=sekrit-value\nVPN_ENABLED=true\nVNC_EXTERNAL_URL=http://127.0.0.1:10642\n' as never)
     vi.mocked(services.harness.get).mockReturnValue({ id: 'h_test', name: 'test', runtime: 'hermes' } as never)
@@ -438,7 +442,10 @@ describe('Settings API — PUT reports the steps that failed', () => {
     })
     const { data } = await save({ ...BASE, vpnEnabled: true })
     expect(data).toMatchObject({ success: true, restarted: false })
-    expect(data.warnings).toEqual([expect.stringMatching(/remote browser link sent for CAPTCHA help was cleared/)])
+    expect(data.warnings).toEqual([
+      expect.stringMatching(/remote browser link sent for CAPTCHA help was cleared/),
+      expect.stringMatching(/restart reported an error, so the other settings in this save may not be live yet\.$/),
+    ])
   })
 
   it('does not warn about the remote browser link when the VPN stays on and none was stored', async () => {
@@ -464,6 +471,12 @@ describe('Settings API — PUT reports the steps that failed', () => {
     expect(warning).toMatch(/The lookup is repeated on later saves that include this allowlist\.$/)
     expect(warning).not.toMatch(/will not|go unanswered|recognise/)
   }
+
+  it('counts an entry sent more than once as one', async () => {
+    vi.mocked(expandTelegramAllowlist).mockImplementationOnce(leaveUnresolved('@alice-handle', '@alice-handle', ' @alice-handle '))
+    const { data } = await save({ ...BASE, surfaces: { telegram: surface(['@alice-handle', '@alice-handle', ' @alice-handle ']) } })
+    expect(data.warnings).toEqual([expect.stringMatching(/^1 entry added to the Telegram allowlist /)])
+  })
 
   it('warns with a count, not the entry, about a Telegram username this save adds that found no match', async () => {
     vi.mocked(expandTelegramAllowlist).mockImplementationOnce(leaveUnresolved('@alice-handle'))

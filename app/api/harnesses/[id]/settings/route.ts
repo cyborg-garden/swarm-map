@@ -634,7 +634,7 @@ export async function PUT(
     // saves, and both screens send every platform's stored allowlist back, so
     // only an entry this save adds is reported.
     const stored = new Set((existingEnv[vars.users] || '').split(',').map(u => u.trim()))
-    const added = (unresolved: string[]) => unresolved.filter(u => !stored.has(u)).length
+    const added = (unresolved: string[]) => new Set(unresolved.map(u => u.trim()).filter(u => !stored.has(u))).size
     if (platform === 'signal' && allowedUsers.length > 0) {
       const unresolved: string[] = []
       allowedUsers = await expandSignalAllowlist(id, allowedUsers, unresolved)
@@ -1276,7 +1276,7 @@ export async function PUT(
       composeSkipped = true
       warnings.push("This agent's compose file was not found, so the VPN or resource-limit change is saved but not "
         + 'applied to its container. It stays unapplied until the compose file is back (the agent deployed or '
-        + 'discoverable) and that setting is changed again.')
+        + 'discoverable) and a VPN or resource-limit setting is changed again.')
     }
   } else if (sharedNextCompose !== null && sharedHarness?.composeFile) {
     fs.writeFileSync(sharedHarness.composeFile, sharedNextCompose, 'utf-8')
@@ -1338,13 +1338,16 @@ export async function PUT(
       restarted = true
     } catch {
       // A shared-VPN change returns 502 just below; its message covers this.
-      // A missing compose file makes the restart throw too, and the warning
-      // already given for it covers this.
-      if (!sharedVpnChanged && !composeSkipped && !vncUrlLost) {
-        // The restart can throw after the recreate is spawned, so this asks
-        // for a look at the agent before a second restart.
-        warnings.push('The restart reported an error, so the saved settings may not be live yet. '
-          + 'Check the agent: if it is not already restarting, restart it to apply them.')
+      if (!sharedVpnChanged) {
+        // Everything this save wrote waits on the restart, so the operator is
+        // always told. A missing compose file makes the restart throw too, and
+        // a manual restart cannot work until it is back, so that case gets no
+        // advice to restart. The restart can also throw after the recreate is
+        // spawned, so the advice asks for a look at the agent first.
+        warnings.push(composeSkipped || vncUrlLost
+          ? 'The restart reported an error, so the other settings in this save may not be live yet.'
+          : 'The restart reported an error, so the saved settings may not be live yet. '
+            + 'Check the agent: if it is not already restarting, restart it to apply them.')
       }
     }
   }
