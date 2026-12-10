@@ -17,6 +17,7 @@
 //     one fixed line (announceLine) and reads again.
 //   - What the connector knows is written to the state folder for `status`.
 //   - Closing it, however the run ends, lets go of the lock and keeps the grant.
+import { rmSync } from 'node:fs'
 import path from 'node:path'
 import type { SurfaceId } from '../../core/policy/types.ts'
 import type { SurfaceConnector, SurfaceCreds } from '../../door/connector.ts'
@@ -25,7 +26,7 @@ import { createColibriHttpTransport, type Resolver } from '../../door/connectors
 import { createColibriConnector, type ColibriOptions, type ColibriStatus, type ColibriTransport } from '../../door/connectors/colibri.ts'
 import { createDiscordConnector } from '../../door/connectors/discord.ts'
 import type { ReceiptLog } from '../../door/receipts.ts'
-import { createCursorStore, DPOP_FILE_ENV, GRANT_FILE_ENV, grantFileProblem, openGrantStore, readDpopKey, startStatusWriter, storedGrantProblem, surfaceStatusOf } from './colibri.ts'
+import { createCursorStore, DPOP_FILE_ENV, GRANT_FILE_ENV, grantFileProblem, openGrantStore, readDpopKey, refusalOf, refusedStatus, StartRefused, startStatusWriter, storedGrantProblem, surfaceStatusFile, surfaceStatusOf, withCode, writeSurfaceStatus, type GrantStore, type StartRefusal, type StartWarning, type SurfaceStatus } from './colibri.ts'
 import { approvalSecondsOf, channelIdsOf, colibriAnswerersOf, policyFor, type ColibriLabConfig, type LabConfig } from './config.ts'
 import type { StartOptions } from './launch.ts'
 import { secretFilePlaceProblem, secretFolderProblem } from './secrets.ts'
@@ -80,10 +81,23 @@ type Env = Record<string, string | undefined>
  * locked and no server is asked.
  */
 export function startProblem(config: LabConfig, env: Env = process.env): string | undefined {
+  return startRefusal(config, env)?.message
+}
+
+/** `startProblem`, as the refusal a start throws: the same sentence, with its word (START_REFUSALS). */
+export function startRefusal(config: LabConfig, env: Env = process.env): StartRefused | undefined {
   if (!('colibri' in config)) return undefined
-  const misplaced = secretFolderProblem(GRANT_FILE_ENV, env) ?? grantFileProblem(env, REPO) ?? secretFilePlaceProblem(DPOP_FILE_ENV, env, REPO)
-  if (misplaced) return misplaced.endsWith('is not there') ? `${misplaced}. Run consent to get the grant and its key` : misplaced
-  try { return storedGrantProblem(env, REPO, config.colibri.space) } catch (err) { return (err as Error).message }
+  const folder = secretFolderProblem(GRANT_FILE_ENV, env)
+  if (folder) return new StartRefused('secret-files', folder)
+  // A file that is not there is told apart by looking, not by what the sentence about it says.
+  for (const name of [GRANT_FILE_ENV, DPOP_FILE_ENV]) {
+    const problem = name === GRANT_FILE_ENV ? grantFileProblem(env, REPO) : secretFilePlaceProblem(name, env, REPO)
+    if (!problem) continue
+    return problem.endsWith('is not there') ? new StartRefused('no-grant', `${problem}. Run consent to get the grant and its key`) : new StartRefused('secret-files', problem)
+  }
+  let unfit: string | undefined
+  try { unfit = storedGrantProblem(env, REPO, config.colibri.space) } catch (err) { return new StartRefused('key-unreadable', (err as Error).message) }
+  return unfit === undefined ? undefined : new StartRefused('old-client', unfit)
 }
 
 /** How many times the room is read again after the one line is posted, half a second apart at most. */
@@ -106,9 +120,11 @@ export type Announced = 'off' | { reads: number } | { error: string }
  * `asks` is whether any class of tool waits for an admin's yes; `admins` is how many accounts may
  * give one; `announced` is what the start did where the room did not list the agent. A refusal is
  * for a start that would leave the agent asking for a yes nobody can give. A warning names counts only.
+ * Each has its word beside it: `code` for the refusal, and `warned` in step with `warn`.
  */
-export function roomGuard(s: Pick<ColibriStatus, 'listed' | 'unheard'>, o: { asks: boolean; admins: number; waitedMs: number; announced?: Announced }): { refuse?: string; warn: string[] } {
+export function roomGuard(s: Pick<ColibriStatus, 'listed' | 'unheard'>, o: { asks: boolean; admins: number; waitedMs: number; announced?: Announced }): { refuse?: string; code?: StartRefusal; warn: string[]; warned: StartWarning[] } {
   const warn: string[] = []
+  const warned: StartWarning[] = []
   if (!s.listed) {
     const why = 'the room does not list the agent\'s account as a writer, so no request the agent posts there can be answered'
     const tried = o.announced ?? 'off'
@@ -117,8 +133,9 @@ export function roomGuard(s: Pick<ColibriStatus, 'listed' | 'unheard'>, o: { ask
         : `The start posted one line as the agent and read the room ${tried.reads} more time(s), and the room still does not list it`
     const fix = tried === 'off' ? 'Nothing but a start can post as the agent: set colibri.announce to true for one start'
       : 'Check that the agent\'s account may write in the room, and start again'
-    if (o.asks) return { refuse: `${why}, and a tool that waits for an admin would never run. ${did}. ${fix}`, warn }
+    if (o.asks) return { refuse: `${why}, and a tool that waits for an admin would never run. ${did}. ${fix}`, code: 'not-listed', warn, warned }
     warn.push(`${why}. ${did}. No tool waits for an admin, so the agent is started all the same`)
+    warned.push('warn-not-listed')
   }
   const u = s.unheard
   // An admin whose account could not be looked up is not heard now, and may be on a later try.
@@ -126,20 +143,23 @@ export function roomGuard(s: Pick<ColibriStatus, 'listed' | 'unheard'>, o: { ask
   const passing = lost === 0 ? '' : `. ${lost} of the accounts that cannot be heard could not be looked up just now: no answer from the account's server in time, or an account that does not resolve. That may pass, so try again`
   if (!u) {
     const why = `who can be heard in the room is not known: the community's member records were not read to their end in ${Math.round(o.waitedMs / 1000)} seconds`
-    if (o.asks) return { refuse: `${why}, so it cannot be told whether any admin's yes would be heard. Start again; if it says the same, the member records cannot be read with this grant`, warn }
+    if (o.asks) return { refuse: `${why}, so it cannot be told whether any admin's yes would be heard. Start again; if it says the same, the member records cannot be read with this grant`, code: 'members-unread', warn, warned }
     warn.push(`${why}. No tool waits for an admin, so the agent is started all the same`)
-    return { warn }
+    warned.push('warn-members-unread')
+    return { warn, warned }
   }
   if (o.admins > 0 && u.mayAnswer >= o.admins) {
     const why = `none of the ${o.admins} admin(s) can be heard in the room`
-    if (o.asks) return { refuse: `${why}, so nobody could say yes to a tool. An admin must post once in the channel, which lists the account as a writer; if one has, that admin's account is on a server the agent cannot read. Start again once an admin can be heard${passing}`, warn }
+    if (o.asks) return { refuse: `${why}, so nobody could say yes to a tool. An admin must post once in the channel, which lists the account as a writer; if one has, that admin's account is on a server the agent cannot read. Start again once an admin can be heard${passing}`, code: 'no-approver-heard', warn, warned }
     warn.push(`${why}. No tool waits for an admin, so the agent is started all the same${passing}`)
+    warned.push('warn-no-approver-heard')
   } else if (u.mayAnswer > 0) {
     warn.push(`${u.mayAnswer} of the ${o.admins} admin(s) cannot be heard in the room, and cannot say yes to a tool until they have posted once in the channel${passing}`)
+    warned.push('warn-approvers-unheard')
   }
-  if (u.partial) warn.push(`roles are withheld until the member records are read whole; ${u.count} member(s) could not be heard when they were last read to their end`)
-  if (u.stale) warn.push(`the member records could not be read for a while; ${u.count} member(s) could not be heard when they last were`)
-  return { warn }
+  if (u.partial) { warn.push(`roles are withheld until the member records are read whole; ${u.count} member(s) could not be heard when they were last read to their end`); warned.push('warn-roles-withheld') }
+  if (u.stale) { warn.push(`the member records could not be read for a while; ${u.count} member(s) could not be heard when they last were`); warned.push('warn-members-stale') }
+  return { warn, warned }
 }
 
 type SurfaceOptions = Pick<StartOptions, 'config' | 'secrets' | 'log' | 'discord' | 'onFatal'> & Partial<Pick<StartOptions, 'stateDir' | 'colibri' | 'env'>> & {
@@ -149,20 +169,33 @@ type SurfaceOptions = Pick<StartOptions, 'config' | 'secrets' | 'log' | 'discord
   receipts?: ReceiptLog
 }
 
-/** What to do about a sign-in the connector would not use, said after its reason. */
-function signInAdvice(message: string): string {
-  if (/^colibri: the sign-in was refused/.test(message)) return `${message}. The stored grant is spent, ended or not this account's. Run consent --replace to get a new one`
-  if (/^colibri: the session /.test(message)) return `${message}. The grant is not one this agent can run on. Run consent --replace to end it and get a new one`
-  return message
+/** A sign-in the connector would not use, as the refusal of the start: its reason, what to do about it, and its word. */
+function signInRefusal(message: string): StartRefused {
+  if (/^colibri: the sign-in was refused/.test(message)) return new StartRefused('sign-in-refused', `${message}. The stored grant is spent, ended or not this account's. Run consent --replace to get a new one`)
+  if (/^colibri: the session /.test(message)) return new StartRefused('scope', `${message}. The grant is not one this agent can run on. Run consent --replace to end it and get a new one`)
+  return new StartRefused('sign-in-failed', message)
 }
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms) })
 
-/** The Colibri connector for a start, with its grant, its stores and its guards. Not yet connected. */
+/**
+ * The Colibri connector for a start, with its grant, its stores and its guards. Not yet connected.
+ * What the last start left in the status file is removed first, and a start that is refused here,
+ * before there is a connector, writes why in its place.
+ */
 function colibriSurface(o: SurfaceOptions & { config: ColibriLabConfig }): StartSurface {
-  const { colibri } = o.config
   if (!o.stateDir) throw new Error('a Colibri start needs the run\'s state folder')
   const stateDir = o.stateDir
+  rmSync(surfaceStatusFile(stateDir), { force: true })
+  try { return colibriSurfaceIn(o, stateDir) } catch (err) {
+    const refused = err instanceof StartRefused ? err : new StartRefused('failed', (err as Error).message)
+    writeSurfaceStatus(stateDir, refusedStatus(refused.code))
+    throw refused
+  }
+}
+
+function colibriSurfaceIn(o: SurfaceOptions & { config: ColibriLabConfig }, stateDir: string): StartSurface {
+  const { colibri } = o.config
   const env = o.env ?? process.env
   const knobs = o.colibri ?? {}
   const policy = policyFor(o.config)
@@ -176,14 +209,17 @@ function colibriSurface(o: SurfaceOptions & { config: ColibriLabConfig }): Start
   const clean = (line: string): string => held.reduce((text, secret) => text.split(secret).join('[redacted]'), line)
   const log = (line: string): void => { o.log(clean(line)) }
 
-  const unfit = startProblem(o.config, env)
-  if (unfit) throw new Error(unfit)
+  const unfit = startRefusal(o.config, env)
+  if (unfit) throw unfit
   // The lock is taken here. A second process on the same grant is refused by name.
-  const store = openGrantStore({ env, repoRoot: REPO, hold, log })
+  let store: GrantStore
+  try { store = openGrantStore({ env, repoRoot: REPO, hold, log }) } catch (err) { throw new StartRefused('locked', (err as Error).message) }
   let grantStored = true
   let started = false
   let announced = false
   let failedPosts = 0
+  let refused: StartRefusal | undefined
+  let warned: StartWarning[] = []
   /** Sign-ins that are under way. Each may bring a new grant, and the one it was sent with is spent by then. */
   const signingIn = new Set<Promise<unknown>>()
   let kept: string | undefined
@@ -238,6 +274,11 @@ function colibriSurface(o: SurfaceOptions & { config: ColibriLabConfig }): Start
   }
 
   let writer: ReturnType<typeof startStatusWriter> | undefined
+  /** What the status file holds: what the connector knows, and what this start did and found. */
+  const known = (): Omit<SurfaceStatus, 'at'> => ({
+    ...surfaceStatusOf(inner.status()), ...(announced ? { announced: true as const } : {}), ...(failedPosts > 0 ? { failedPosts } : {}), ...(grantStored ? {} : { grantStored: false as const }),
+    ...(refused ? { refused } : {}), ...(warned.length > 0 ? { warned } : {}),
+  })
   // One close, however often it is asked for. Whoever asks again waits for the same one, so nobody goes on
   // (or ends the process) while a sign-in is still being waited for.
   let closing: Promise<void> | undefined
@@ -258,12 +299,9 @@ function colibriSurface(o: SurfaceOptions & { config: ColibriLabConfig }): Start
     async connect(creds) {
       try {
         // A connector that was closed has let go of the lock. It does not sign in again.
-        if (closing) throw new Error('Colibri: stopped before the agent was started')
-        try { await inner.connect(creds) } catch (err) { throw new Error(signInAdvice((err as Error).message)) }
-        writer = startStatusWriter({
-          stateDir, log, everyMs: knobs.statusEveryMs, lookMs: knobs.statusLookMs,
-          read: () => ({ ...surfaceStatusOf(inner.status()), ...(announced ? { announced: true as const } : {}), ...(failedPosts > 0 ? { failedPosts } : {}), ...(grantStored ? {} : { grantStored: false as const }) }),
-        })
+        if (closing) throw new StartRefused('stopped-early', 'Colibri: stopped before the agent was started')
+        try { await inner.connect(creds) } catch (err) { throw signInRefusal((err as Error).message) }
+        writer = startStatusWriter({ stateDir, log, everyMs: knobs.statusEveryMs, lookMs: knobs.statusLookMs, read: known })
         // Nobody listens yet, so nothing the room says has reached the agent. The room and the member
         // records are read to their end first, and the start is refused where a yes could not be heard.
         const waitMs = knobs.guardWaitMs ?? 30_000
@@ -273,7 +311,7 @@ function colibriSurface(o: SurfaceOptions & { config: ColibriLabConfig }): Start
           await inner.pollNow()
         }
         let now = inner.status()
-        if (now.state !== 'live') throw new Error(`Colibri: ${now.why ?? 'the connector stopped before the room was read'}`)
+        if (now.state !== 'live') throw new StartRefused('stopped-early', `Colibri: ${now.why ?? 'the connector stopped before the room was read'}`)
         // Once in a start, and only where the room does not list the agent: one fixed line, sent as
         // any message is, so the room, the scope and the limits on sending hold for it too.
         let tried: Announced = 'off'
@@ -300,17 +338,21 @@ function colibriSurface(o: SurfaceOptions & { config: ColibriLabConfig }): Start
             tried = { error: (err as Error).message.replace(/^colibri: /, '') }
           }
           now = inner.status()
-          if (now.state !== 'live') throw new Error(`Colibri: ${now.why ?? 'the connector stopped before the room was read'}`)
+          if (now.state !== 'live') throw new StartRefused('stopped-early', `Colibri: ${now.why ?? 'the connector stopped before the room was read'}`)
         }
-        const { refuse, warn } = roomGuard(now, { asks: approvalSecondsOf(o.config) !== undefined, admins: admins.length, waitedMs: waitMs, announced: tried })
-        for (const line of warn) log(`colibri: WARNING: ${line}`)
-        if (refuse) throw new Error(`Colibri: ${refuse}`)
+        const judged = roomGuard(now, { asks: approvalSecondsOf(o.config) !== undefined, admins: admins.length, waitedMs: waitMs, announced: tried })
+        judged.warn.forEach((line, i) => log(withCode(`colibri: WARNING: ${line}`, judged.warned[i])))
+        warned = judged.warned
+        if (judged.refuse) throw new StartRefused(judged.code ?? 'failed', `Colibri: ${judged.refuse}`)
         started = true
         // What the room was judged on is what `status` shows from the first moment.
         writer.flush()
       } catch (err) {
+        // Why, as one word, is in the status file before the lock is let go of: with the connector's last word where there was one.
+        refused = refusalOf(err) ?? 'failed'
         await close()
-        throw new Error(clean((err as Error).message))
+        if (!writer) writeSurfaceStatus(stateDir, refusedStatus(refused))
+        throw new StartRefused(refused, clean((err as Error).message))
       }
     },
     onEvent: (cb) => inner.onEvent(cb),

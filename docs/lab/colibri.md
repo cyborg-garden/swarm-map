@@ -321,6 +321,42 @@ either case. A warning gives counts and names no account.
 
 The room is judged once, at the start. What changes later is in the log and in `status`.
 
+### A word for each refusal
+
+Every refusal of a Colibri start, and every warning, has one word beside its sentence. The
+sentence is for a person and may be reworded; the word stays. A program reads the word and
+never the sentence.
+
+- **Where it is.** The line the command prints ends with `code=<word>`: the `start:` line of a
+  refusal, each `WARNING` line, and the `FAIL` line of a dry run that finds the stored grant
+  unfit. A start that got as far as making the surface also writes it to `surface-status.json`:
+  `refused` holds the one word of a refusal, `warned` the words of the warnings. A start removes
+  the file the start before left, so the words are this start's.
+- **Refusals** (`START_REFUSALS` in `lib/lab/pi-discord/colibri.ts`):
+
+| Word | What it says |
+|---|---|
+| `no-grant` | The grant file or the key file is not there: nobody has signed in as the agent |
+| `secret-files` | One of the two files, or their folder, is not a fit place for a secret |
+| `key-unreadable` | The key file does not read as a key |
+| `old-client` | The stored grant was issued under another name than this config makes: another room, or a grant from before the actions were named |
+| `locked` | Another process holds the grant, or the lock beside it cannot be read |
+| `sign-in-refused` | The account's server refused the sign-in |
+| `scope` | The session is not one the agent can run on: more, less, or unbound |
+| `sign-in-failed` | The sign-in or the first read failed some other way, as a server that does not answer |
+| `stopped-early` | The connector stopped, or the start was stopped, before the room was judged |
+| `not-listed` | A tool waits for an admin, and the room does not list the agent |
+| `no-approver-heard` | A tool waits for an admin, and no admin can be heard |
+| `members-unread` | A tool waits for an admin, and the member records were not read to their end |
+| `failed` | Anything else that ended the start once the surface was being made |
+
+- **Warnings** (`START_WARNINGS`): `warn-not-listed`, `warn-no-approver-heard` and
+  `warn-members-unread` are the last three refusals where no tool waits for an admin;
+  `warn-approvers-unheard` (some admins), `warn-roles-withheld` (`partial`) and
+  `warn-members-stale` (`stale`) never refuse.
+- **A word the reader does not know** is not handed on: `readSurfaceStatus` gives `failed` for
+  such a refusal and leaves such a warning out.
+
 ### What `status` shows
 
 While it runs, the door process writes what the connector knows to `surface-status.json` in the
@@ -339,6 +375,7 @@ prints it under the door and cell lines:
 - how many of the agent's posts and reactions the room did not take, when any; the log has a
   line for each, with the reason;
 - that the newest grant could not be written to its file, when that is so.
+- that the start was refused or what it warned of, as words (see A word for each refusal).
 
 It holds counts and reasons and no account, as the rest of what `status` prints holds none.
 
@@ -552,7 +589,7 @@ file, and the cursor store.
 `lib/lab/pi-discord/__tests__/colibri-start.test.ts` covers a start as far as it goes without
 Docker: the launcher's surface for a Colibri config, on the fake, behind a real door with an
 echo in the cell's place. A message reaches the agent and the reply is posted; the one line of a first start, and each case
-where none is posted; each refusal and each warning; the answerers; a new grant written and redacted; a second process refused; a stop
+where none is posted; each refusal and each warning, and the word each carries; the answerers; a new grant written and redacted; a second process refused; a stop
 that lets go of the lock and keeps the grant; and the status file.
 
 `lib/door/__tests__/colibri-http.stack.test.ts` runs the connector and the HTTP transport

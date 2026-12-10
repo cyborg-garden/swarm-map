@@ -341,7 +341,7 @@ describe('the command, given a Colibri config', () => {
   it('[U:colibri-start] start says which file is missing before a state folder is made', () => {
     const r = run('start', '--config', example)
     expect(r.status).toBe(1)
-    expect(r.stderr.trim()).toBe(`start: ${GRANT_FILE_ENV} is not set. Point it at the file to keep the secret in`)
+    expect(r.stderr.trim()).toBe(`start: ${GRANT_FILE_ENV} is not set. Point it at the file to keep the secret in code=secret-files`)
     expect(r.stdout).toBe('')
     expect(readdirSync(tmp)).toEqual([])
   })

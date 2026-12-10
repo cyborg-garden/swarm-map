@@ -25,7 +25,7 @@ import { DEFAULT_TOOL_LIMITS } from '../../core/tools/call.ts'
 import { cellDown, cellStopStart, cellUp, type CellRole, type ExpectedGate, REAL_GATE, KEPT_SCRATCH_FILE, KEPT_SCRATCH_RULES_FILE, keptScratchPlan, readScratch, writeScratch, docker, dockerProblems, findTargets, launcherImages, networksWritten, probeCell, renderCell, runningCellProblems, scratchProblems, sealProblems, type CellOptions } from './cell.ts'
 import { approvalSecondsOf, channelIdsOf, harnessOf, reducedRoomsOf, turnSecondsOf, policyFor, statusOf, systemPromptFor, toolModes, type LabConfig } from './config.ts'
 import { DEFAULT_HARNESS, harnessFacts, harnessPolicyProblems, isLauncherHarness, type LauncherHarness } from './harnesses.ts'
-import { startProblem, surfaceFor, type ColibriTestKnobs, type StartSurface } from './surfaces.ts'
+import { startRefusal, surfaceFor, type ColibriTestKnobs, type StartSurface } from './surfaces.ts'
 
 export const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', '..')
 
@@ -200,8 +200,8 @@ export function startSecrets(o: Pick<StartOptions, 'config' | 'secrets'>): strin
 
 export async function start(o: StartOptions): Promise<Running> {
   // What this machine holds for the surface is looked at first: before a folder, Docker, a cell or a door.
-  const unfit = startProblem(o.config, o.env)
-  if (unfit !== undefined) throw new Error(unfit)
+  const unfit = startRefusal(o.config, o.env)
+  if (unfit !== undefined) throw unfit
   // The rules the door is about to be handed, held to what the launcher gives this harness (harnesses.ts). The parser
   // refuses the same things. This is the second check, for rules that reached a start some other way: it comes before
   // a folder is made, before Docker is asked anything, and long before a cell or a door exists.

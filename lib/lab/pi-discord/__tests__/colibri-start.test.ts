@@ -21,7 +21,7 @@ import { colibriBench, STAFF_ROLE, type ColibriBench } from '../../../door/testi
 import { startEchoShim, type EchoShim } from '../../../door/testing/echo-shim.ts'
 import { assertFakeColibri } from '../../../door/testing/fake-colibri.ts'
 import { browse, FAKE_AGENT, FAKE_ROOM, startConsentServer, type ConsentServer } from '../../../door/testing/fake-consent-server.ts'
-import { consentCommand, DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, startStatusWriter, surfaceStatusFile, surfaceStatusOf, type SurfaceStatus } from '../colibri.ts'
+import { consentCommand, DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, refusalOf, START_REFUSALS, START_WARNINGS, startStatusWriter, surfaceStatusFile, surfaceStatusLines, surfaceStatusOf, type SurfaceStatus } from '../colibri.ts'
 import { colibriAnswerersOf, parseConfig, policyFor, type ColibriLabConfig } from '../config.ts'
 import { onSignal, openDoor, startSecrets, STOPPED_EARLY } from '../launch.ts'
 import { announceLine, roomGuard, surfaceFor, type StartSurface } from '../surfaces.ts'
@@ -179,8 +179,8 @@ describe('what a Colibri start refuses, and what it only warns of', () => {
   const guard = (s: Parameters<typeof roomGuard>[0], asks: boolean, admins = 2) => roomGuard(s, { asks, admins, waitedMs: 30_000 })
 
   it('[U:colibri-start] a room that hears every admin and lists the agent: nothing to say', () => {
-    expect(guard(none, true)).toEqual({ warn: [] })
-    expect(guard(none, false)).toEqual({ warn: [] })
+    expect(guard(none, true)).toEqual({ warn: [], warned: [] })
+    expect(guard(none, false)).toEqual({ warn: [], warned: [] })
   })
 
   it('[U:colibri-start] the room does not list the agent: refused where a tool waits for an admin, a warning where none does, and each says what the start did about it', () => {
@@ -188,7 +188,7 @@ describe('what a Colibri start refuses, and what it only warns of', () => {
     const why = "the room does not list the agent's account as a writer, so no request the agent posts there can be answered"
     const off = 'A room lists an account once it has posted there. A start posts one line as the agent for that, and colibri.announce is false, so nothing was posted'
     expect(guard(s, true).refuse).toBe(`${why}, and a tool that waits for an admin would never run. ${off}. Nothing but a start can post as the agent: set colibri.announce to true for one start`)
-    expect(guard(s, false)).toEqual({ warn: [`${why}. ${off}. No tool waits for an admin, so the agent is started all the same`] })
+    expect(guard(s, false)).toEqual({ warn: [`${why}. ${off}. No tool waits for an admin, so the agent is started all the same`], warned: ['warn-not-listed'] })
     expect(roomGuard(s, { asks: true, admins: 2, waitedMs: 30_000, announced: { reads: 5 } }).refuse).toBe(`${why}, and a tool that waits for an admin would never run. The start posted one line as the agent and read the room 5 more time(s), and the room still does not list it. Check that the agent's account may write in the room, and start again`)
     expect(roomGuard(s, { asks: true, admins: 2, waitedMs: 30_000, announced: { error: 'status 403' } }).refuse).toBe(`${why}, and a tool that waits for an admin would never run. The start tried to post one line as the agent, which lists an account that may write, and the post failed (status 403). Check that the agent's account may write in the room, and start again`)
   })
@@ -196,13 +196,13 @@ describe('what a Colibri start refuses, and what it only warns of', () => {
   it('[U:colibri-start] no admin can be heard: refused where a tool waits for an admin, with what an admin must do; a warning where none does', () => {
     const s = { listed: true, unheard: { count: 5, mayAnswer: 2, members: [] } }
     expect(guard(s, true).refuse).toBe("none of the 2 admin(s) can be heard in the room, so nobody could say yes to a tool. An admin must post once in the channel, which lists the account as a writer; if one has, that admin's account is on a server the agent cannot read. Start again once an admin can be heard")
-    expect(guard(s, false)).toEqual({ warn: ['none of the 2 admin(s) can be heard in the room. No tool waits for an admin, so the agent is started all the same'] })
+    expect(guard(s, false)).toEqual({ warn: ['none of the 2 admin(s) can be heard in the room. No tool waits for an admin, so the agent is started all the same'], warned: ['warn-no-approver-heard'] })
   })
 
   it('[U:colibri-start] some admins unheard, roles withheld, or member records out of date: a warning with counts, and the start goes on', () => {
-    expect(guard({ listed: true, unheard: { count: 4, mayAnswer: 1, members: [{ did: 'did:plc:someone', why: 'not-listed' }] } }, true)).toEqual({ warn: ['1 of the 2 admin(s) cannot be heard in the room, and cannot say yes to a tool until they have posted once in the channel'] })
-    expect(guard({ listed: true, unheard: { count: 3, mayAnswer: 0, members: [], partial: true } }, true)).toEqual({ warn: ['roles are withheld until the member records are read whole; 3 member(s) could not be heard when they were last read to their end'] })
-    expect(guard({ listed: true, unheard: { count: 3, mayAnswer: 0, members: [], stale: true } }, true)).toEqual({ warn: ['the member records could not be read for a while; 3 member(s) could not be heard when they last were'] })
+    expect(guard({ listed: true, unheard: { count: 4, mayAnswer: 1, members: [{ did: 'did:plc:someone', why: 'not-listed' }] } }, true)).toEqual({ warn: ['1 of the 2 admin(s) cannot be heard in the room, and cannot say yes to a tool until they have posted once in the channel'], warned: ['warn-approvers-unheard'] })
+    expect(guard({ listed: true, unheard: { count: 3, mayAnswer: 0, members: [], partial: true } }, true)).toEqual({ warn: ['roles are withheld until the member records are read whole; 3 member(s) could not be heard when they were last read to their end'], warned: ['warn-roles-withheld'] })
+    expect(guard({ listed: true, unheard: { count: 3, mayAnswer: 0, members: [], stale: true } }, true)).toEqual({ warn: ['the member records could not be read for a while; 3 member(s) could not be heard when they last were'], warned: ['warn-members-stale'] })
     // No warning names an account.
     for (const s of [{ listed: false, unheard: { count: 4, mayAnswer: 1, members: [{ did: 'did:plc:someone', why: 'not-listed' as const }], partial: true as const, stale: true as const } }]) {
       expect(JSON.stringify(guard(s, false))).not.toMatch(/did:/)
@@ -212,6 +212,9 @@ describe('what a Colibri start refuses, and what it only warns of', () => {
   it('[U:colibri-start] member records that were not read to their end: refused where a tool waits for an admin, a warning where none does', () => {
     expect(guard({ listed: true }, true).refuse).toBe("who can be heard in the room is not known: the community's member records were not read to their end in 30 seconds, so it cannot be told whether any admin's yes would be heard. Start again; if it says the same, the member records cannot be read with this grant")
     expect(guard({ listed: true }, false).warn).toEqual(["who can be heard in the room is not known: the community's member records were not read to their end in 30 seconds. No tool waits for an admin, so the agent is started all the same"])
+    // Each refusal has its word, and each warning one in step with its line.
+    expect([guard({ listed: false, unheard: { count: 0, mayAnswer: 0, members: [] } }, true).code, guard({ listed: true, unheard: { count: 2, mayAnswer: 2, members: [] } }, true).code, guard({ listed: true }, true).code]).toEqual(['not-listed', 'no-approver-heard', 'members-unread'])
+    expect(guard({ listed: true }, false).warned).toEqual(['warn-members-unread'])
   })
 
   it('[U:colibri-start] a room that does not list the agent gets one fixed line posted as the agent, which lists it, and the start goes on; the next start posts nothing', async () => {
@@ -296,7 +299,7 @@ describe('what a Colibri start refuses, and what it only warns of', () => {
     const two = world(ASKS, { admins: (b) => [b.root, 'did:plc:strangerstrangerstrangerst'] })
     agentHasPosted(two)
     await two.up()
-    expect(two.lines.filter((l) => l.includes('WARNING'))).toEqual(['colibri: WARNING: 1 of the 2 admin(s) cannot be heard in the room, and cannot say yes to a tool until they have posted once in the channel'])
+    expect(two.lines.filter((l) => l.includes('WARNING'))).toEqual(['colibri: WARNING: 1 of the 2 admin(s) cannot be heard in the room, and cannot say yes to a tool until they have posted once in the channel code=warn-approvers-unheard'])
   })
 
   it('[U:colibri-start] with a tool that waits for an admin, a start whose only admin cannot be heard is refused; with one more who can, it warns and starts', async () => {
@@ -310,14 +313,14 @@ describe('what a Colibri start refuses, and what it only warns of', () => {
     const two = world(ASKS, { admins: (b) => [b.root, hosted(b, 'boss', [STAFF_ROLE])] })
     agentHasPosted(two)
     await two.up()
-    expect(two.lines.filter((l) => l.includes('WARNING'))).toEqual(['colibri: WARNING: 1 of the 2 admin(s) cannot be heard in the room, and cannot say yes to a tool until they have posted once in the channel'])
+    expect(two.lines.filter((l) => l.includes('WARNING'))).toEqual(['colibri: WARNING: 1 of the 2 admin(s) cannot be heard in the room, and cannot say yes to a tool until they have posted once in the channel code=warn-approvers-unheard'])
   })
 
   it('[U:colibri-start] with no tool that waits for an admin, the same room is started with a warning', async () => {
     const w = world({}, { admins: (b) => [hosted(b, 'boss', [STAFF_ROLE])] })
     await w.up()
     expect(w.lines.filter((l) => l.includes('WARNING'))).toEqual([
-      'colibri: WARNING: none of the 1 admin(s) can be heard in the room. No tool waits for an admin, so the agent is started all the same',
+      'colibri: WARNING: none of the 1 admin(s) can be heard in the room. No tool waits for an admin, so the agent is started all the same code=warn-no-approver-heard',
     ])
   })
 
@@ -336,7 +339,7 @@ describe('what a Colibri start refuses, and what it only warns of', () => {
     two.bench.fake.say(two.bench.alice, two.bench.room, 'an admin who can be heard')
     two.bench.fake.noKeyHosts.add(two.bench.root)
     await two.up()
-    expect(two.lines.filter((l) => l.includes('WARNING'))).toEqual(['colibri: WARNING: 1 of the 2 admin(s) cannot be heard in the room, and cannot say yes to a tool until they have posted once in the channel'])
+    expect(two.lines.filter((l) => l.includes('WARNING'))).toEqual(['colibri: WARNING: 1 of the 2 admin(s) cannot be heard in the room, and cannot say yes to a tool until they have posted once in the channel code=warn-approvers-unheard'])
   })
 
   it('[U:colibri-start] the start waits for the member records to be read to their end: a first read that fails is tried again, and the room is judged on the read that got through', async () => {
@@ -441,7 +444,7 @@ describe('what a Colibri start refuses, and what it only warns of', () => {
     two.bench.fake.say(two.bench.alice, two.bench.room, 'an admin who can be heard')
     two.bench.fake.downHosts.add(two.bench.root)
     await two.up()
-    expect(two.lines.filter((l) => l.includes('WARNING'))).toEqual(["colibri: WARNING: 1 of the 2 admin(s) cannot be heard in the room, and cannot say yes to a tool until they have posted once in the channel. 1 of the accounts that cannot be heard could not be looked up just now: no answer from the account's server in time, or an account that does not resolve. That may pass, so try again"])
+    expect(two.lines.filter((l) => l.includes('WARNING'))).toEqual(["colibri: WARNING: 1 of the 2 admin(s) cannot be heard in the room, and cannot say yes to a tool until they have posted once in the channel. 1 of the accounts that cannot be heard could not be looked up just now: no answer from the account's server in time, or an account that does not resolve. That may pass, so try again code=warn-approvers-unheard"])
   })
 
   it('[U:colibri-start] an admin the room does not list is not looked up: it is not listed, and nothing is asked about its account', async () => {
@@ -719,6 +722,108 @@ describe('the grant of a running Colibri agent', () => {
       expect(readSurfaceStatus(w.stateDir)).toMatchObject({ state: 'live', grantStored: false })
       expect(grantNow(w)).toBe(w.bench.token)
     } finally { chmodSync(path.dirname(w.env[GRANT_FILE_ENV]), 0o700) }
+  })
+})
+
+describe('why a Colibri start was refused or what it warned of, as one word', () => {
+  /** The word on the error, and the one the status file holds: the same. */
+  const wordOf = async (w: World, over?: Parameters<World['up']>[0]): Promise<string | undefined> => {
+    const err = await thrown(w.up(over))
+    expect([err.message, readSurfaceStatus(w.stateDir)?.refused]).toEqual([err.message, refusalOf(err)])
+    return refusalOf(err)
+  }
+  const membersUnread = (w: World): ColibriTransport => transportWith(w, (nsid, res, req) => (req.params?.space !== undefined && req.params.space !== w.bench.room && /listRepoOps|getLatestCommit/.test(nsid) ? { ok: false, status: 503, body: {} } : res))
+  const seen = new Set<string>()
+  const cases: [string, () => Promise<string | undefined>][] = [
+    ['no-grant', () => { const w = world(); rmSync(w.env[GRANT_FILE_ENV]); return wordOf(w) }],
+    ['secret-files', () => { const w = world(); chmodSync(path.dirname(w.env[GRANT_FILE_ENV]), 0o777); return wordOf(w) }],
+    ['key-unreadable', () => { const w = world(); writeFileSync(w.env[DPOP_FILE_ENV], 'not-a-key-at-all\n', { mode: 0o600 }); return wordOf(w) }],
+    ['old-client', () => { const w = world(); writeFileSync(w.env[DPOP_FILE_ENV], `${JSON.stringify(FAKE_JWK)}\n`, { mode: 0o600 }); return wordOf(w) }],
+    ['locked', () => { const w = world(); writeFileSync(lockFile(w), 'who knows\n', { mode: 0o600 }); return wordOf(w) }],
+    ['sign-in-refused', () => { const w = world(); writeFileSync(w.env[GRANT_FILE_ENV], `${w.bench.token}-r-unknown\n`, { mode: 0o600 }); return wordOf(w) }],
+    ['scope', () => { const w = world(); writeFileSync(w.env[GRANT_FILE_ENV], `${w.bench.fake.grant(w.bench.agent, w.bench.scope.replace('&action=read&action=create&action=delete', '&action=read'))}\n`, { mode: 0o600 }); return wordOf(w) }],
+    ['sign-in-failed', () => { const w = world(); const t = w.bench.fake.transport(); return wordOf(w, { transport: { ...t, refresh: () => Promise.reject(new Error('colibri: no answer from the account\'s server')), credentialKey: () => t.credentialKey(), forget: () => t.forget(), xrpc: (req) => t.xrpc(req) } }) }],
+    ['stopped-early', async () => {
+      const w = world(ASKS)
+      agentHasPosted(w)
+      let looks = 0
+      const cutOff = transportWith(w, (nsid, res, req) => {
+        if (nsid === 'com.atproto.space.listWriters' && looks++ === 0) { w.bench.fake.removeMember(w.bench.room, w.bench.agent); w.bench.fake.revokeCredentials(w.bench.agent) }
+        return req.params?.space !== undefined && req.params.space !== w.bench.room && /listRepoOps|getLatestCommit/.test(nsid) ? { ok: false, status: 503, body: {} } : res
+      })
+      return wordOf(w, { transport: cutOff, guardWaitMs: 4000 })
+    }],
+    ['not-listed', () => wordOf(world(ASKS, { announce: false }))],
+    ['no-approver-heard', () => { const w = world(ASKS); agentHasPosted(w); w.bench.fake.downHosts.add(w.bench.root); return wordOf(w) }],
+    ['members-unread', () => { const w = world(ASKS); agentHasPosted(w); return wordOf(w, { transport: membersUnread(w) }) }],
+    // A start that ends for a reason the launcher has no word for still says so in the file.
+    ['failed', () => { const w = world(); w.sanitizer.hold = () => { throw new Error('the sanitizer could not be told') }; return wordOf(w) }],
+  ]
+  for (const [word, refusedStart] of cases) {
+    it(`[U:colibri-start] ${word}: the refusal carries the word, and so does the status file`, async () => {
+      expect(await refusedStart()).toBe(word)
+      seen.add(word)
+    })
+  }
+  it('[U:colibri-start] every word a refused start can carry has a start above that carries it', () => {
+    expect([...seen].sort()).toEqual([...START_REFUSALS].sort())
+  })
+
+  it('[U:colibri-start] a status file left by a refused start is gone once the next start goes through', async () => {
+    const w = world(ASKS)
+    agentHasPosted(w)
+    w.bench.fake.downHosts.add(w.bench.root)
+    expect(await wordOf(w)).toBe('no-approver-heard')
+    w.bench.fake.downHosts.delete(w.bench.root)
+    await w.up()
+    expect(readSurfaceStatus(w.stateDir)).toMatchObject({ state: 'live' })
+    expect(readSurfaceStatus(w.stateDir)).not.toHaveProperty('refused')
+  })
+
+  it('[U:colibri-start] what a start warned of is in the status file as words, in step with the lines, and each line ends with its word', async () => {
+    const quiet = world()
+    agentHasPosted(quiet)
+    quiet.bench.fake.downHosts.add(quiet.bench.root)
+    await quiet.up()
+    expect(readSurfaceStatus(quiet.stateDir)?.warned).toEqual(['warn-no-approver-heard'])
+    expect(quiet.lines.filter((l) => l.includes('WARNING')).map((l) => / code=([a-z-]+)$/.exec(l)?.[1])).toEqual(['warn-no-approver-heard'])
+
+    const unlisted = world({}, { announce: false })
+    await unlisted.up()
+    expect(readSurfaceStatus(unlisted.stateDir)?.warned).toEqual(['warn-not-listed'])
+
+    const unread = world()
+    agentHasPosted(unread)
+    await unread.up({ transport: membersUnread(unread) })
+    expect(readSurfaceStatus(unread.stateDir)?.warned).toEqual(['warn-members-unread'])
+
+    const clean = world()
+    agentHasPosted(clean)
+    await clean.up()
+    expect(readSurfaceStatus(clean.stateDir)).not.toHaveProperty('warned')
+  })
+
+  it('[U:colibri-start] every word a warning can carry is one the room guard gives', () => {
+    const guard = (s: Parameters<typeof roomGuard>[0]): string[] => roomGuard(s, { asks: false, admins: 2, waitedMs: 30_000 }).warned
+    const given = [
+      ...guard({ listed: false, unheard: { count: 0, mayAnswer: 0, members: [] } }),
+      ...guard({ listed: true }),
+      ...guard({ listed: true, unheard: { count: 2, mayAnswer: 2, members: [] } }),
+      ...guard({ listed: true, unheard: { count: 3, mayAnswer: 1, members: [], partial: true, stale: true } }),
+    ]
+    expect([...new Set(given)].sort()).toEqual([...START_WARNINGS].sort())
+  })
+
+  it('[U:colibri-start] a status file with a word this code does not know: the refusal reads as failed, and the warning is left out', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'smlab-colibri-status-'))
+    dirs.push(dir)
+    writeFileSync(surfaceStatusFile(dir), JSON.stringify({ surface: 'colibri', at: '2026-01-01T00:00:00.000Z', state: 'idle', listed: false, resync: 0, dropped: {}, refused: 'run rm -rf', warned: ['warn-not-listed', '<b>new</b>'] }))
+    expect(readSurfaceStatus(dir)).toMatchObject({ refused: 'failed', warned: ['warn-not-listed'] })
+    // `status` prints the words, for whoever reads the line by eye.
+    expect(surfaceStatusLines(readSurfaceStatus(dir)).slice(-2)).toEqual([
+      'start: refused (code=failed); the log has the line that says why',
+      'start: warned of 1 thing and went on (code=warn-not-listed); the log has a line for each',
+    ])
   })
 })
 

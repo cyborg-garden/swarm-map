@@ -26,8 +26,8 @@ import path from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { botsLine, channelIdsOf, channelRulesOf, chatOf, harnessLines, harnessOf, parseConfig, policyFor, reducedRoomsOf, statusLine, toolsLine, type LabConfig } from './config.ts'
 import { DEFAULT_HARNESS, isLauncherHarness, LAUNCHER_HARNESSES } from './harnesses.ts'
-import { startProblem } from './surfaces.ts'
-import { consentCommand, DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, revokeCommand, surfaceStatusLines, type GrantCommand } from './colibri.ts'
+import { startRefusal } from './surfaces.ts'
+import { consentCommand, DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, refusalOf, revokeCommand, surfaceStatusLines, withCode, type GrantCommand } from './colibri.ts'
 import { alive, onSignal, prepareStateDir, readRun, REPO_ROOT, sealChecks, start, stopRun, type Check } from './launch.ts'
 import { buildImages, dockerProblems, docker, launcherImages } from './cell.ts'
 import { MODEL_KEY_FILE_ENV, readSecretFile, SEARCH_KEY_FILE_ENV, secretFileProblem, TOKEN_FILE_ENV } from './secrets.ts'
@@ -94,8 +94,8 @@ async function dryRun(): Promise<void> {
     say(problem ? `  FAIL  ${problem}` : `  ok    ${name}: a file only you can read, outside the repo`)
   }
   // Whether the stored grant is one this config signs in with. The server is not asked.
-  const grantUnfit = onColibri && missing.length === 0 ? startProblem(config) : undefined
-  if (grantUnfit) { missing.push(grantUnfit); say(`  FAIL  ${grantUnfit}`) }
+  const grantUnfit = onColibri && missing.length === 0 ? startRefusal(config) : undefined
+  if (grantUnfit) { missing.push(grantUnfit.message); say(`  FAIL  ${withCode(grantUnfit.message, grantUnfit.code)}`) }
 
   say('docker')
   const dockerIssues = dockerProblems(launcherImages(harness), harness)
@@ -129,8 +129,9 @@ async function dryRun(): Promise<void> {
 async function run(): Promise<void> {
   const config = loadConfig()
   // What this machine holds for the surface, looked at before a folder is made: for Colibri, the grant and its key.
-  const unfit = startProblem(config)
-  if (unfit !== undefined) fail(`start: ${unfit}`)
+  // A refusal of a Colibri start ends with its word, `code=<word>`, for a program that reads the line.
+  const unfit = startRefusal(config)
+  if (unfit !== undefined) fail(withCode(`start: ${unfit.message}`, unfit.code))
   const stateDir = stateDirFor(config)
   const secrets: { discordToken: string; modelKey: string; searchKey?: string } = { discordToken: '', modelKey: '' }
   try {
@@ -163,7 +164,9 @@ async function run(): Promise<void> {
   try {
     running = await start({ config, secrets, stateDir, log, onFatal: (why) => { log(`${why}. Stopping.`); void stop(1) }, ...('colibri' in config ? { starting: (h: () => Promise<void>) => { halt = h } } : {}) })
   } catch (err) {
-    fail(`start: ${[secrets.discordToken, secrets.modelKey, secrets.searchKey ?? ''].filter((s) => s.length >= 8).reduce((m, s) => m.split(s).join('[redacted]'), (err as Error).message)}`)
+    const line = `start: ${[secrets.discordToken, secrets.modelKey, secrets.searchKey ?? ''].filter((s) => s.length >= 8).reduce((m, s) => m.split(s).join('[redacted]'), (err as Error).message)}`
+    const code = refusalOf(err)
+    fail(code ? withCode(line, code) : line)
   }
   log(`receipts: ${path.join(stateDir, 'receipts.jsonl')}`)
   log('to stop: run this command again with `stop`, or press Ctrl-C here')

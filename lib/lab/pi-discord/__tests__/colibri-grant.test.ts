@@ -777,7 +777,7 @@ describe('the command line, with a Colibri grant in place', () => {
     stored()
     const r = run(['start', '--config', example], env)
     expect(r.status).toBe(1)
-    expect(r.stderr.trim()).toBe('start: the stored Colibri grant was given for something other than this config asks for: another room, or more in the room than the agent does (to read it, and to make and remove its own messages and reactions). It is not used. Run consent --replace to end it and get a new one')
+    expect(r.stderr.trim()).toBe('start: the stored Colibri grant was given for something other than this config asks for: another room, or more in the room than the agent does (to read it, and to make and remove its own messages and reactions). It is not used. Run consent --replace to end it and get a new one code=old-client')
     expect(r.stdout).toBe('')
     expect(readdirSync(dir).sort()).toEqual(['dpop.jwk', 'grant'])
     expect(readFileSync(env[GRANT_FILE_ENV], 'utf8')).toBe(`${OLD}\n`)
