@@ -153,11 +153,13 @@ const DISCORD_SNOWFLAKE_RE = SURFACES.discord.identity.nativePattern
  *   unchanged — no worse than before; resolution retries on the next write.
  *
  * Order is preserved and duplicates are removed — mirrors
- * expandSignalAllowlist.
+ * expandSignalAllowlist. A caller that passes `unresolved` gets each entry
+ * that needed a lookup and did not get one appended to it.
  */
 export async function expandDiscordAllowlist(
   harnessId: string,
-  identifiers: string[]
+  identifiers: string[],
+  unresolved?: string[]
 ): Promise<string[]> {
   const out: string[] = []
   const seen = new Set<string>()
@@ -176,6 +178,7 @@ export async function expandDiscordAllowlist(
     if (id === '*' || DISCORD_SNOWFLAKE_RE.test(id)) continue
     const resolved = await resolveDiscordUsername(harnessId, id)
     if (resolved?.nativeId) push(resolved.nativeId)
+    else unresolved?.push(id)
   }
 
   return out

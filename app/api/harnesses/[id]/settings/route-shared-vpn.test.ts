@@ -189,7 +189,7 @@ describe('Settings PUT — shared VPN', () => {
     expect(res.status).toBe(502)
     const data = await res.json()
     expect(data.error).toMatch(/OLD networking/)
-    expect(data.warnings).toEqual([expect.stringMatching(/Telegram admin list was not updated/)])
+    expect(data.warnings).toEqual([expect.stringMatching(/Telegram admin list may not match/)])
   })
 
   it('a move to a group without a key file refuses and leaves the agent on its current group', async () => {

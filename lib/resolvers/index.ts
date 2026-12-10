@@ -43,11 +43,14 @@ const isSignalUuid = (id: string) =>
  * - Phone numbers that fail to resolve pass through unchanged (no worse than
  *   before; resolution retries on the next write once the daemon can see them).
  *
- * Order is preserved and duplicates are removed.
+ * Order is preserved and duplicates are removed. A caller that passes
+ * `unresolved` gets each entry that needed a lookup and did not get one
+ * appended to it.
  */
 export async function expandSignalAllowlist(
   harnessId: string,
-  identifiers: string[]
+  identifiers: string[],
+  unresolved?: string[]
 ): Promise<string[]> {
   const out: string[] = []
   const seen = new Set<string>()
@@ -66,6 +69,7 @@ export async function expandSignalAllowlist(
     if (id === '*' || isSignalUuid(id) || !id.startsWith('+')) continue
     const resolved = await resolveSignalPhone(harnessId, id)
     if (resolved?.nativeId) push(resolved.nativeId)
+    else unresolved?.push(id)
   }
 
   return out
@@ -137,11 +141,14 @@ export async function resolveTelegramAdmins(
  * anyone. Best-effort: entries that fail to resolve pass through unchanged
  * (no worse than before; resolution retries on the next settings write).
  *
- * Order is preserved and duplicates are removed.
+ * Order is preserved and duplicates are removed. A caller that passes
+ * `unresolved` gets each entry that needed a lookup and did not get one
+ * appended to it.
  */
 export async function expandTelegramAllowlist(
   harnessId: string,
-  identifiers: string[]
+  identifiers: string[],
+  unresolved?: string[]
 ): Promise<string[]> {
   const out: string[] = []
   const seen = new Set<string>()
@@ -160,6 +167,7 @@ export async function expandTelegramAllowlist(
     if (id === '*' || TELEGRAM_NATIVE_RE.test(id)) continue
     const resolved = await resolveTelegramUsername(harnessId, id)
     if (resolved?.nativeId) push(resolved.nativeId)
+    else unresolved?.push(id)
   }
 
   return out

@@ -182,7 +182,7 @@ describe('Settings API — PUT', () => {
     }
     await PUT(makeRequest(body), makeParams('h_test'))
 
-    expect(expandSignalAllowlist).toHaveBeenCalledWith('h_test', ['+15550001234'])
+    expect(expandSignalAllowlist).toHaveBeenCalledWith('h_test', ['+15550001234'], [])
   })
 
   it('expands Telegram @usernames and syncs the policy-plane admin overlay', async () => {
@@ -209,7 +209,7 @@ describe('Settings API — PUT', () => {
     }
     await PUT(makeRequest(body), makeParams('h_test'))
 
-    expect(expandTelegramAllowlist).toHaveBeenCalledWith('h_test', ['@operator'])
+    expect(expandTelegramAllowlist).toHaveBeenCalledWith('h_test', ['@operator'], [])
     expect(services.surfaceAdmins.syncFromAllowlist).toHaveBeenCalledWith(
       'h_test', 'telegram', ['@operator', '424242'], { who: 'unknown' },
     )
@@ -248,8 +248,14 @@ describe('Settings API — PUT reports the steps that failed', () => {
     vi.spyOn(fs, 'statSync').mockReturnValue({ mtimeMs: 1111.0 } as unknown as fs.Stats)
     vi.spyOn(fs, 'readFileSync').mockReturnValue('GITHUB_TOKEN=sekrit-value\n' as never)
     vi.spyOn(fs, 'writeFileSync').mockImplementation(() => {})
+    // A discoverable agent: its compose file is on record and on disk.
+    vi.mocked(services.harness.get).mockReturnValue(
+      { id: 'h_test', name: 'test', runtime: 'hermes', composeFile: '/tmp/test.yml' } as never)
   })
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.mocked(services.harness.get).mockImplementation((id: string) => ({ id }) as never)
+  })
 
   const BASE = {
     dmPolicy: 'approved-only',
@@ -296,7 +302,7 @@ describe('Settings API — PUT reports the steps that failed', () => {
     expect(res.status).toBe(200)
     expect(data).toMatchObject({ success: true, restarted: true, unchanged: false })
     expect(data.warnings).toHaveLength(1)
-    expect(data.warnings![0]).toMatch(/Telegram admin list was not updated/)
+    expect(data.warnings![0]).toMatch(/Telegram admin list may not match/)
     expectSafe(data.warnings!)
   })
 
@@ -319,6 +325,8 @@ describe('Settings API — PUT reports the steps that failed', () => {
     expect(data).toMatchObject({ success: true, restarted: true, unchanged: false })
     expect(data.warnings).toHaveLength(1)
     expect(data.warnings![0]).toMatch(/^resolved-identities\.json was not written/)
+    // The agent reads the file too, to match a Signal phone to its UUID.
+    expect(data.warnings![0]).toMatch(/may not match a Signal sender to their saved profile/)
     expectSafe(data.warnings!)
   })
 
@@ -329,7 +337,10 @@ describe('Settings API — PUT reports the steps that failed', () => {
     expect(data).toMatchObject({ success: true, restarted: false, unchanged: false })
     expect(typeof data.version).toBe('string')
     expect(data.warnings).toHaveLength(1)
-    expect(data.warnings![0]).toMatch(/restart could not be started/)
+    expect(data.warnings![0]).toMatch(/restart reported an error/)
+    // The restart can fail after the recreate is under way, so the message
+    // asks for a look first instead of ordering a second restart.
+    expect(data.warnings![0]).toMatch(/if it is not already restarting/)
     expectSafe(data.warnings!)
   })
 
@@ -341,7 +352,122 @@ describe('Settings API — PUT reports the steps that failed', () => {
     expect(data.success).toBe(true)
     expect(data.warnings).toHaveLength(2)
     expect(data.warnings![0]).toMatch(/resource limits/)
-    expect(data.warnings![1]).toMatch(/restart could not be started/)
+    expect(data.warnings![1]).toMatch(/restart reported an error/)
+  })
+
+  it('warns when a resource-limit change finds no compose file to apply it to', async () => {
+    // The compose path is live Docker state: a harness that cannot be
+    // discovered for a moment has none.
+    vi.mocked(services.harness.get).mockReturnValue({ id: 'h_test', name: 'test', runtime: 'hermes' } as never)
+    const { res, data } = await save({ ...BASE, resources: { memory: '2g' } })
+    expect(res.status).toBe(200)
+    expect(data).toMatchObject({ success: true, restarted: true, unchanged: false })
+    expect(generateStandaloneCompose).not.toHaveBeenCalled()
+    expect(services.harness.updateConfig).toHaveBeenCalledWith('h_test', { resources: { memory: '2g' } })
+    expect(data.warnings).toHaveLength(1)
+    expect(data.warnings![0]).toMatch(/compose file was not found, so the VPN or resource-limit change was saved but is not applied/)
+    expectSafe(data.warnings!)
+  })
+
+  it('warns when a VPN change finds no compose file to apply it to', async () => {
+    vi.mocked(services.harness.get).mockReturnValue({ id: 'h_test', name: 'test', runtime: 'hermes' } as never)
+    const { res, data } = await save({ ...BASE, vpnEnabled: true })
+    expect(res.status).toBe(200)
+    expect(data).toMatchObject({ success: true, restarted: true, unchanged: false })
+    expect(generateStandaloneCompose).not.toHaveBeenCalled()
+    expect(data.warnings).toEqual([expect.stringMatching(/compose file was not found, so the VPN or resource-limit change/)])
+    expectSafe(data.warnings!)
+  })
+
+  it('warns when a compose file on record is gone from disk', async () => {
+    vi.mocked(services.harness.get).mockReturnValue(
+      { id: 'h_test', name: 'test', runtime: 'hermes', composeFile: '/tmp/gone.yml' } as never)
+    vi.mocked(fs.existsSync).mockImplementation((file) => String(file) !== '/tmp/gone.yml')
+    const { data } = await save({ ...BASE, resources: { cpus: '2' } })
+    expect(data.success).toBe(true)
+    expect(data.warnings).toEqual([expect.stringMatching(/compose file was not found/)])
+    expectSafe(data.warnings!)
+  })
+
+  it('a VPN or resource change that regenerates the compose has no warnings key', async () => {
+    vi.mocked(services.harness.get).mockReturnValue(
+      { id: 'h_test', name: 'test', runtime: 'hermes', composeFile: '/tmp/test.yml' } as never)
+    const { data } = await save({ ...BASE, vpnEnabled: true, resources: { memory: '2g' } })
+    expect(data.success).toBe(true)
+    expect(generateStandaloneCompose).toHaveBeenCalledTimes(1)
+    expect(data).not.toHaveProperty('warnings')
+  })
+
+  it('warns when the VPN stays on and its remote browser link is cleared for want of a compose file', async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue(
+      'GITHUB_TOKEN=sekrit-value\nVPN_ENABLED=true\nVNC_EXTERNAL_URL=http://127.0.0.1:10642\n' as never)
+    vi.mocked(services.harness.get).mockReturnValue({ id: 'h_test', name: 'test', runtime: 'hermes' } as never)
+    const { res, data } = await save({ ...BASE, vpnEnabled: true })
+    expect(res.status).toBe(200)
+    expect(data.success).toBe(true)
+    expect(data.warnings).toEqual([expect.stringMatching(/remote browser link sent for CAPTCHA help was cleared/)])
+    expect(data.warnings![0]).not.toContain('10642')
+    expectSafe(data.warnings!)
+  })
+
+  it('does not warn about the remote browser link when the VPN stays on and none was stored', async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue('GITHUB_TOKEN=sekrit-value\nVPN_ENABLED=true\n' as never)
+    vi.mocked(services.harness.get).mockReturnValue({ id: 'h_test', name: 'test', runtime: 'hermes' } as never)
+    const { data } = await save({ ...BASE, vpnEnabled: true })
+    expect(data.success).toBe(true)
+    expect(data).not.toHaveProperty('warnings')
+  })
+
+  const surface = (allowedUsers: string[]) => (
+    { allowedUsers, adminUsers: [], allowedGroups: [], allowAll: false, allowAllGroups: false })
+  // The real resolver appends to its third argument; this does the same.
+  const leaveUnresolved = (...names: string[]) => async (_id: string, users: string[], unresolved?: string[]) => {
+    unresolved?.push(...names)
+    return users
+  }
+
+  it('warns with a count, not the entry, when a Telegram username did not resolve', async () => {
+    vi.mocked(expandTelegramAllowlist).mockImplementationOnce(leaveUnresolved('@alice-handle'))
+    const { res, data } = await save({ ...BASE, surfaces: { telegram: surface(['@alice-handle', '424242']) } })
+    expect(res.status).toBe(200)
+    expect(data).toMatchObject({ success: true, restarted: true, unchanged: false })
+    expect(data.warnings).toEqual([expect.stringMatching(/^1 entry in the Telegram allowlist could not be matched to a user ID/)])
+    expect(data.warnings![0]).not.toContain('alice')
+    expectSafe(data.warnings!)
+  })
+
+  it('counts every Discord username that did not resolve', async () => {
+    vi.mocked(expandDiscordAllowlist).mockImplementationOnce(leaveUnresolved('bob-name', 'carol-name'))
+    const { data } = await save({ ...BASE, surfaces: { discord: surface(['bob-name', 'carol-name']) } })
+    expect(data.success).toBe(true)
+    expect(data.warnings).toEqual([expect.stringMatching(/^2 entries in the Discord allowlist could not be matched to a user ID/)])
+    expect(data.warnings![0]).not.toMatch(/bob|carol/)
+  })
+
+  it('warns about a Signal number this save adds that did not resolve', async () => {
+    vi.mocked(expandSignalAllowlist).mockImplementationOnce(leaveUnresolved('+15550009999'))
+    const { data } = await save({ ...BASE, surfaces: { signal: surface(['+15550009999']) } })
+    expect(data.success).toBe(true)
+    expect(data.warnings).toEqual([expect.stringMatching(/^1 entry added to the Signal allowlist could not be matched to a Signal account/)])
+    expect(data.warnings![0]).not.toContain('5550009999')
+  })
+
+  it('stays quiet about an unresolved Signal number that is already in the saved allowlist', async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue(
+      'GITHUB_TOKEN=sekrit-value\nSIGNAL_ALLOWED_USERS=+15550009999\n' as never)
+    vi.mocked(expandSignalAllowlist).mockImplementationOnce(leaveUnresolved('+15550009999'))
+    const { data } = await save({ ...BASE, surfaces: { signal: surface(['+15550009999']) } })
+    expect(data.success).toBe(true)
+    expect(data).not.toHaveProperty('warnings')
+  })
+
+  it('has no warnings key when every allowlist entry resolves', async () => {
+    const { data } = await save({
+      ...BASE,
+      surfaces: { telegram: surface(['424242']), discord: surface(['12345678901234567']), signal: surface(['+15550001234']) },
+    })
+    expect(data.success).toBe(true)
+    expect(data).not.toHaveProperty('warnings')
   })
 })
 
@@ -1382,7 +1508,7 @@ describe('Settings API — discord parity (username expansion + overlay-covered 
     }
     const res = await PUT(makeRequest(body), makeParams('h_test'))
     expect(res.status).toBe(200)
-    expect(expandDiscordAllowlist).toHaveBeenCalledWith('h_test', ['111', 'vincent'])
+    expect(expandDiscordAllowlist).toHaveBeenCalledWith('h_test', ['111', 'vincent'], [])
     const calls = (fs.writeFileSync as unknown as { mock: { calls: unknown[][] } }).mock.calls
     const envCall = calls.find(c => typeof c[0] === 'string' && (c[0] as string).endsWith('.env'))
     expect(envCall?.[1] as string).toMatch(/^DISCORD_ALLOWED_USERS=111,vincent,424242$/m)

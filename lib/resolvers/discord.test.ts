@@ -176,6 +176,13 @@ describe('expandDiscordAllowlist', () => {
       .toEqual(['ghostname'])
   })
 
+  it('reports the usernames it could not resolve, and not the snowflakes', async () => {
+    vi.stubGlobal('fetch', mockFetchSequence([{ id: 'g1' }], { g1: [] }))
+    const unresolved: string[] = []
+    await expandDiscordAllowlist('h_test', ['12345678901234567', 'ghostname', '*'], unresolved)
+    expect(unresolved).toEqual(['ghostname'])
+  })
+
   it('dedupes when the snowflake is already listed', async () => {
     vi.stubGlobal('fetch', mockFetchSequence(
       [{ id: 'g1' }],

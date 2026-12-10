@@ -598,6 +598,14 @@ export async function PUT(
   // nothing) and must not recreate the container (which kills in-flight work).
   const originalContent = content
 
+  // Steps below that fail without failing the save each add one line here, and
+  // the response carries them as `warnings`. Every message is fixed text: a
+  // caught error can quote .env lines or host paths, and an allowlist entry is
+  // an env value, so none is echoed. The key is present only when a step
+  // failed. The refusals (4xx, 502) between here and the write do not carry it.
+  const warnings: string[] = []
+  const entries = (n: number) => (n === 1 ? '1 entry' : `${n} entries`)
+
   // Telegram allowlist as written to the env — captured so the policy-plane
   // admin overlay (SurfaceAdminService) can be synced after the env write.
   let telegramAllowlist: string[] | undefined
@@ -616,7 +624,16 @@ export async function PUT(
     // allowlist silently rejects them (see expandSignalAllowlist).
     let allowedUsers = settings.allowedUsers
     if (platform === 'signal' && allowedUsers.length > 0) {
-      allowedUsers = await expandSignalAllowlist(id, allowedUsers)
+      const unresolved: string[] = []
+      allowedUsers = await expandSignalAllowlist(id, allowedUsers, unresolved)
+      // A number Signal does not know yet is an ordinary state and stays one
+      // across saves, so only a number this save adds is reported.
+      const stored = new Set((existingEnv[vars.users] || '').split(',').map(u => u.trim()))
+      const added = unresolved.filter(u => !stored.has(u)).length
+      if (added > 0) {
+        warnings.push(`${entries(added)} added to the Signal allowlist could not be matched to a Signal account, `
+          + 'so a direct message from that number may go unanswered. Save again once the number is on Signal.')
+      }
     }
     // For Discord, expand usernames to also include their resolved snowflake —
     // the runtime resolves usernames itself at on_ready, but the HSM policy
@@ -624,14 +641,24 @@ export async function PUT(
     // raw, so a username-only entry is an admin the policy plane can never
     // recognize (see expandDiscordAllowlist).
     if (platform === 'discord' && allowedUsers.length > 0) {
-      allowedUsers = await expandDiscordAllowlist(id, allowedUsers)
+      const unresolved: string[] = []
+      allowedUsers = await expandDiscordAllowlist(id, allowedUsers, unresolved)
+      if (unresolved.length > 0) {
+        warnings.push(`${entries(unresolved.length)} in the Discord allowlist could not be matched to a user ID, `
+          + 'so admin checks will not recognise that user. Check the spelling or use the numeric ID, then save again.')
+      }
     }
     // For Telegram, expand @usernames to also include their resolved numeric
     // ID — the gateway matches numeric sender IDs verbatim, so an
     // @username-only entry never matches anyone (see expandTelegramAllowlist).
     if (platform === 'telegram') {
       if (allowedUsers.length > 0) {
-        allowedUsers = await expandTelegramAllowlist(id, allowedUsers)
+        const unresolved: string[] = []
+        allowedUsers = await expandTelegramAllowlist(id, allowedUsers, unresolved)
+        if (unresolved.length > 0) {
+          warnings.push(`${entries(unresolved.length)} in the Telegram allowlist could not be matched to a user ID, `
+            + 'so the agent will not recognise that user. Check the spelling or use the numeric ID, then save again.')
+        }
       }
       // Only converge the admin overlay against a concrete allowlist. An
       // allow-all/empty policy writes '*' or '' here — syncing that would
@@ -823,6 +850,10 @@ export async function PUT(
   const vpnChanged = (body as any).vpnEnabled !== undefined
     && !!(body as any).vpnEnabled !== vpnWasEnabled
 
+  // Set when the VPN stays on but the port for its VNC URL cannot be read, so
+  // the URL already in the .env is blanked.
+  let vncUrlLost = false
+
   // VPN toggle + externally-reachable VNC URL for human CAPTCHA escalation
   if ((body as any).vpnEnabled !== undefined) {
     const vpnEnabled = !!(body as any).vpnEnabled
@@ -841,13 +872,16 @@ export async function PUT(
     const vncBindHost = services.config.getSettings().vncBindHost || '127.0.0.1'
     const harness = services.harness.get(id)
     let vncExternalUrl = ''
-    if (vpnEnabled && harness?.composeFile && fs.existsSync(harness.composeFile)) {
+    const composeFound = !!harness?.composeFile && fs.existsSync(harness.composeFile)
+    if (vpnEnabled && harness?.composeFile && composeFound) {
       const existingCompose = fs.readFileSync(harness.composeFile, 'utf-8')
       const portMatch = existingCompose.match(/published:\s*(\d+)/)
       const port = portMatch ? parseInt(portMatch[1], 10) : 8642
       vncExternalUrl = `http://${vncBindHost}:${port + 2000}`
     }
     const vncRegex = new RegExp(`^${VNC_EXTERNAL_URL_VAR}=.*$`, 'm')
+    vncUrlLost = vpnEnabled && !composeFound
+      && new RegExp(`^${VNC_EXTERNAL_URL_VAR}=.*\\S`, 'm').test(content)
     if (vncRegex.test(content)) {
       content = content.replace(vncRegex, `${VNC_EXTERNAL_URL_VAR}=${vncExternalUrl}`)
     } else if (vncExternalUrl) {
@@ -1117,12 +1151,6 @@ export async function PUT(
     }
   }
 
-  // Steps below that fail without failing the save each add one line here, and
-  // the response carries them as `warnings`. Every message is fixed text: a
-  // caught error can quote .env lines or host paths, so none is echoed. The key
-  // is present only when a step failed.
-  const warnings: string[] = []
-
   const envUnchanged = content === originalContent
   if (!envUnchanged) {
     // Pre-write recheck: the 409 at the top of the handler races the async
@@ -1152,7 +1180,8 @@ export async function PUT(
     try {
       services.surfaceAdmins.syncFromAllowlist(id, 'telegram', telegramAllowlist, { who: actorName(request) })
     } catch {
-      warnings.push('The Telegram admin list was not updated to match the saved allowlist. Save again to retry.')
+      // The sync can throw after its write, so this does not say it failed.
+      warnings.push('The Telegram admin list may not match the saved allowlist. Save again to retry.')
     }
   }
 
@@ -1176,6 +1205,7 @@ export async function PUT(
 
   // Regenerate the compose file when the VPN toggle OR the resource limits change.
   // Both are compose-level (not env), so the .env rewrite above doesn't cover them.
+  let composeSkipped = false
   if (vpnChanged || resourcesChanged) {
     const harness = services.harness.get(id)
     if (harness?.composeFile && fs.existsSync(harness.composeFile)) {
@@ -1238,9 +1268,20 @@ export async function PUT(
         sharedVpn: sharedVpnDesired,
       })
       fs.writeFileSync(harness.composeFile, compose, 'utf-8')
+    } else {
+      // The compose path is live Docker state, absent while the container
+      // cannot be discovered. The stored values now equal the request, so the
+      // same save sent again finds nothing changed and regenerates nothing.
+      composeSkipped = true
+      warnings.push("This agent's compose file was not found, so the VPN or resource-limit change was saved but is not "
+        + 'applied to its container. Once the agent shows as running, change that setting, save, then set it back and save again.')
     }
   } else if (sharedNextCompose !== null && sharedHarness?.composeFile) {
     fs.writeFileSync(sharedHarness.composeFile, sharedNextCompose, 'utf-8')
+  }
+  if (vncUrlLost && !composeSkipped) {
+    warnings.push("This agent's compose file was not found, so the remote browser link sent for CAPTCHA help was cleared. "
+      + 'Save again once the agent shows as running to restore it.')
   }
 
   // Resolve identifiers to native IDs (best-effort). Only when the body
@@ -1266,7 +1307,10 @@ export async function PUT(
     try {
       fs.writeFileSync(resolvedPath, JSON.stringify(resolvedMap, null, 2), { mode: 0o600 })
     } catch {
-      warnings.push(`${path.basename(resolvedPath)} was not written, so allowlist entries may show without their display names.`)
+      // Read here for display names and inside the agent to match a Signal
+      // phone to its UUID.
+      warnings.push(`${path.basename(resolvedPath)} was not written, so allowlist entries may show without their `
+        + 'display names and the agent may not match a Signal sender to their saved profile. Save again to retry.')
     }
   }
 
@@ -1292,7 +1336,10 @@ export async function PUT(
     } catch {
       // A shared-VPN change returns 502 just below; its message covers this.
       if (!sharedVpnChanged) {
-        warnings.push('The restart could not be started, so the saved settings may not be live yet. Restart the agent to apply them.')
+        // The restart can throw after the recreate is spawned, so this asks
+        // for a look at the agent before a second restart.
+        warnings.push('The restart reported an error, so the saved settings may not be live yet. '
+          + 'Check the agent: if it is not already restarting, restart it to apply them.')
       }
     }
   }
