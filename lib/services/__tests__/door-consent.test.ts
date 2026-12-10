@@ -329,6 +329,17 @@ describe('signing in as the bot, with a launcher that says what it is told to', 
     expect(calls.filter((c) => c !== 'dryRun')).toEqual([])
   })
 
+  it('a launcher that cannot be run at all leaves no sign-in behind: the next start is not refused as a second one', async () => {
+    const w = world()
+    await filled(w)
+    onStart = () => { throw new Error('spawn failed') }
+    const err = await refusal(() => w.svc.consentStart('h_pi_one'))
+    expect([err.status, err.message]).toEqual([500, 'Not started. The launcher could not be run'])
+    expect(w.svc.consentState('h_pi_one')).toEqual({ state: 'none', signedIn: false })
+    onStart = (child) => child.say({ event: 'url', url: CONSENT_PAGE })
+    expect((await w.svc.consentStart('h_pi_one')).state).toBe('waiting')
+  })
+
   it('a child that never gives an address is ended, and the start says so', async () => {
     const w = world(stubLauncher(), { startWaitMs: 30 })
     await filled(w)

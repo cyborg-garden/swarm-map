@@ -607,7 +607,12 @@ export class DoorAgentService implements DoorRuntimeAdapter {
         // The first word of how it ended stands: a grant that was stored stays stored whatever is said after.
         else if (event.event === 'failed' && job.said === undefined) job.said = { failed: event.code }
       }
-      const child = consent({ configPath: p.config, env: colibriSecretEnv(files), onEvent })
+      let child: GrantChild
+      try { child = consent({ configPath: p.config, env: colibriSecretEnv(files), onEvent }) } catch {
+        // No child was started, so there is no sign-in to wait for or to cancel.
+        this.consents.delete(id)
+        throw new DoorError(500, 'Not started. The launcher could not be run')
+      }
       job.child = child
       // An address that was refused before the child was in hand.
       if (job.badAddress) child.kill('SIGTERM')
