@@ -1394,13 +1394,17 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
    * as a writer has no repo the connector may ask for: it has written nothing here yet, or its
    * records are held for it by the community's server and not in a repo of its own. A listed writer
    * with no key to vouch for its repo is never sent a read. Neither is heard, so no answer of
-   * theirs counts. Those the door lets answer come first, then by account. The agent's own account
-   * is left out: `listed` speaks for it. Undefined while the member records are not read.
+   * theirs counts. An account the door lets answer by name (`answerers`) that the room does not
+   * list is counted the same way, whether or not the community has a member record for it: a yes
+   * from it would not be heard either. Those the door lets answer come first, then by account. The
+   * agent's own account is left out: `listed` speaks for it. Undefined while the member records
+   * are not read.
    */
   function unheardNow(): { did: string; why: 'not-listed' | 'no-key'; answers: boolean }[] | undefined {
     if (rolesReadAt === undefined) return undefined
     const why = new Map<string, 'not-listed' | 'no-key'>()
     for (const did of memberDids.values()) if (did !== self && !listed.has(did)) why.set(did, 'not-listed')
+    for (const a of opts.answerers ?? []) if (a.kind === 'user' && a.id !== self && !listed.has(a.id)) why.set(a.id, 'not-listed')
     for (const did of noKey) if (did !== self) why.set(did, 'no-key')
     return [...why].map(([did, w]) => ({ did, why: w, answers: mayAnswer(did) }))
       .sort((a, b) => (a.answers !== b.answers ? (a.answers ? -1 : 1) : a.did < b.did ? -1 : a.did > b.did ? 1 : 0))
