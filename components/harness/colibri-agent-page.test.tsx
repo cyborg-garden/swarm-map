@@ -18,7 +18,7 @@ import { parseConfig } from '@/lib/lab/pi-discord/config'
 import { START_REFUSALS, START_WARNINGS } from '@/lib/lab/pi-discord/colibri'
 import { COLIBRI_GUIDANCE, colibriPageGuidance, COLIBRI_OFF, CONSENT_GUIDANCE, LAUNCHER_REFUSED, REVOKE_GUIDANCE, CLEARED_NOT_ENDED } from '@/lib/services/door-colibri'
 import { DOOR_PAGE_HEADERS } from './add-door-agent-dialog'
-import { botAccountProblem, channelProblem, ColibriAgentPage, dryRunLine, EXAMPLE_ACCOUNT, EXAMPLE_CHANNEL, inOrder, SIGN_IN_POLL_MS } from './colibri-agent-page'
+import { botAccountProblem, channelProblem, ColibriAgentPage, dryRunLine, EXAMPLE_ACCOUNT, EXAMPLE_CHANNEL, inOrder, labelOf, SIGN_IN_POLL_MAX_MS, SIGN_IN_POLL_MS, signInAddress, signInPollMs } from './colibri-agent-page'
 
 const nav = vi.hoisted(() => ({ push: vi.fn() }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), loading: vi.fn() } }))
@@ -78,15 +78,24 @@ let asks: string[]
 let answers: Record<string, { status: number; body: unknown } | (() => { status: number; body: unknown })>
 let surfaces: string[]
 let opened: unknown[][]
+/** How long an answer takes, by `METHOD url`. */
+let delays: Record<string, number>
+/** How many requests are out at once, by `METHOD url`, at the most. */
+let atOnce: Record<string, number>
 const native = { prompt: vi.fn(), confirm: vi.fn(), alert: vi.fn() }
 
+const out: Record<string, number> = {}
+
 beforeEach(() => {
+  for (const k of Object.keys(out)) delete out[k]
   current = NEW()
   sent = []
   asks = []
   answers = {}
   surfaces = ['discord', 'colibri']
   opened = []
+  delays = {}
+  atOnce = {}
   nav.push.mockReset()
   for (const [name, spy] of Object.entries(native)) { spy.mockReset(); vi.stubGlobal(name, spy) }
   vi.stubGlobal('open', vi.fn((...args: unknown[]) => { opened.push(args); return null }))
@@ -98,6 +107,10 @@ beforeEach(() => {
     else sent.push({ url, method, headers: { ...(init?.headers as Record<string, string> | undefined) }, body: init?.body ? JSON.parse(String(init.body)) : undefined })
     let status = 200
     let body: unknown = {}
+    const key = `${method} ${url}`
+    out[key] = (out[key] ?? 0) + 1
+    atOnce[key] = Math.max(atOnce[key] ?? 0, out[key])
+    try { if (delays[key]) await new Promise((r) => setTimeout(r, delays[key])) } finally { out[key]-- }
     const fixed = answers[`${method} ${url}`]
     if (fixed) ({ status, body } = typeof fixed === 'function' ? fixed() : fixed)
     else if (url === '/api/harnesses') body = [ROW]
@@ -117,6 +130,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => false })
   vi.unstubAllGlobals()
   // Nothing here asks through the browser's own pop-ups.
   for (const spy of Object.values(native)) expect(spy).not.toHaveBeenCalled()
@@ -255,14 +269,41 @@ describe('the page of a door agent on Colibri', () => {
     expect(parseConfig({ ...body.rules, model: MODEL }, { colibri: true }).errors).toEqual([])
   })
 
-  it('shows every reason a save was refused, in one card', async () => {
+  it('a refused save is said by the labels of the fields, beside the field it belongs to, and never by the setting\'s own name', async () => {
+    current = READY({ colibri: { ...FILLED, adminDids: [BOT] } })
     await openPage()
-    answers[`PUT /api/harnesses/${ID}/door/rules`] = { status: 422, body: { error: 'Not saved. The rules were refused', details: ['colibri.adminDids[0]: the agent\'s own account cannot be its admin'] } }
-    fireEvent.change(field('colibri.did'), { target: { value: BOT } })
+    answers[`PUT /api/harnesses/${ID}/door/rules`] = { status: 422, body: { error: 'Not saved. The rules were refused', details: [
+      'colibri.adminDids[0]: the agent\'s own account cannot be its admin', 'colibri.space: must be the channel\'s space', 'colibri.did: must be a DID', 'model.baseUrl: must be an https URL', 'colibri.botRoster[0]: must be a DID',
+    ] } }
+    openMore()
+    openSection('Model and budget')
+    fireEvent.change(field('model.id'), { target: { value: 'other/model' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(card()).toHaveTextContent('Not saved. The rules were refused'))
-    expect(card()).toHaveTextContent('the agent\'s own account cannot be its admin')
+    await waitFor(() => expect(card()).toHaveTextContent('Check Who can approve, Channel, Bot account, Model base URL (under More), Named bots (under More), then save again.'))
     expect(screen.getAllByRole('alert')).toHaveLength(1)
+    // Each of the three fields says its own, worked out from what is in it.
+    expect(screen.getByText('The bot account is on this list. The bot cannot approve its own requests: take it off.')).toBeInTheDocument()
+    expect(screen.getByText(`The channel was not taken. Its reference is needed. It looks like ${EXAMPLE_CHANNEL}.`)).toBeInTheDocument()
+    expect(screen.getByText(`The bot account was not taken. Its account id is needed. It looks like ${EXAMPLE_ACCOUNT}.`)).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/adminDids|colibri\.(did|space|bot)|model\.baseUrl|botRoster|its admin|must be a DID|the channel's space/)
+    // A setting the page has no field for is still not named.
+    expect([labelOf('colibri.adminDids[3]'), labelOf('tools.shell.mode'), labelOf('something.new')]).toEqual([{ label: 'Who can approve', under: 'page' }, { label: 'Tools', under: 'more' }, { label: 'A setting', under: 'more' }])
+  })
+
+  it('what cannot be added to who can approve is not dropped without a word: the bot itself, and what is no account id', async () => {
+    current = READY()
+    await openPage()
+    const box = screen.getByText('Who can approve').closest('label')!.querySelector('input') as HTMLInputElement
+    const add = (value: string) => { fireEvent.change(box, { target: { value } }); fireEvent.keyDown(box, { key: 'Enter' }) }
+    add(BOT)
+    expect(screen.getByText('That is the bot account. The bot cannot approve its own requests.')).toBeInTheDocument()
+    add('someone.example.com')
+    expect(screen.getByText(`That is not an account id, so it was not added. It looks like ${EXAMPLE_ACCOUNT}.`)).toBeInTheDocument()
+    expect(screen.queryByText('did:plc:secondsecondsecondsecond')).toBeNull()
+    add('did:plc:secondsecondsecondsecond')
+    expect(screen.getByText('did:plc:secondsecondsecondsecond')).toBeInTheDocument()
+    expect(screen.queryByText(/so it was not added/)).toBeNull()
+    expect(screen.getByText(/The people whose yes counts/)).toBeInTheDocument()
   })
 
   it('saved, with the model still to choose: one card says so, and its button opens More at the model', async () => {
@@ -282,11 +323,11 @@ describe('the page of a door agent on Colibri', () => {
     await openPage()
     expect(status()).toBe('Saved. Next: sign in as the bot.')
     expect(primary()).toEqual(['Sign in as the bot'])
-    expect(screen.getByText('A new tab opens. Approve there as the bot account, not as yourself.')).toBeInTheDocument()
+    expect(screen.getByText('You then open a sign-in tab. Approve there as the bot account, not as yourself.')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
-  it('Sign in sends the page header, opens the address in a new tab with no way back, waits, and is signed in once the server says so', async () => {
+  it('Sign in sends the page header and opens nothing: the tab is a link the operator clicks, with no way back, and the page is signed in once the server says so', async () => {
     current = READY()
     await openPage()
     answers[`POST /api/harnesses/${ID}/door/consent`] = () => {
@@ -294,12 +335,12 @@ describe('the page of a door agent on Colibri', () => {
       return { status: 202, body: current.colibri.consent }
     }
     fireEvent.click(screen.getByRole('button', { name: 'Sign in as the bot' }))
-    await waitFor(() => expect(status()).toBe('Waiting for you to approve in the other tab…'))
+    await waitFor(() => expect(status()).toBe('Waiting for you to approve in the sign-in tab…'))
     expect(sent).toEqual([{ url: `/api/harnesses/${ID}/door/consent`, method: 'POST', headers: pageHeader, body: undefined }])
-    expect(opened).toEqual([[CONSENT_PAGE, '_blank', 'noopener,noreferrer']])
     expect(primary()).toEqual(['Cancel'])
-    const again = screen.getByRole('link', { name: 'Open the sign-in tab again' })
-    expect([again.getAttribute('href'), again.getAttribute('target'), again.getAttribute('rel')]).toEqual([CONSENT_PAGE, '_blank', 'noopener noreferrer'])
+    const tab = screen.getByRole('link', { name: 'Open the sign-in tab' })
+    expect([tab.getAttribute('href'), tab.getAttribute('target'), tab.getAttribute('rel')]).toEqual([CONSENT_PAGE, '_blank', 'noopener noreferrer'])
+    expect(screen.getAllByRole('link')).toHaveLength(1)
     // The address is where the link goes, and is not written on the page.
     expect(document.body.textContent).not.toContain('request_uri')
     current = SIGNED_IN({ consent: { state: 'stored', startedAt: '2026-11-16T12:00:00.000Z', endedAt: '2026-11-16T12:00:30.000Z' } })
@@ -309,12 +350,82 @@ describe('the page of a door agent on Colibri', () => {
     const asked = asks.filter((u) => u.endsWith('/door/consent')).length
     await wait(SIGN_IN_POLL_MS + 300)
     expect(asks.filter((u) => u.endsWith('/door/consent')).length).toBe(asked)
+    // Neither the answer to the click nor any answer to the asking opened a tab or moved this one.
+    expect(opened).toEqual([])
+    expect(window.location.href).not.toContain('pds.example.com')
+  })
+
+  it('an address for the sign-in tab that is not https is never a link: a plain card says so, and nothing is opened', async () => {
+    for (const url of ['javascript:alert(1)', 'http://pds.example.com/oauth/authorize', 'data:text/html,x', 'https://someone:secret@pds.example.com/', 'not an address', '']) expect(signInAddress(url), url).toBeUndefined()
+    expect(signInAddress(CONSENT_PAGE)).toBe(CONSENT_PAGE)
+    for (const url of ['javascript:alert(1)', 'http://pds.example.com/oauth/authorize']) {
+      cleanup()
+      current = READY({ consent: { state: 'waiting', url, startedAt: '2026-11-16T12:00:00.000Z' } })
+      await openPage()
+      expect(screen.queryByRole('link')).toBeNull()
+      expect(document.querySelector('a')).toBeNull()
+      expect(card()).toHaveTextContent('The sign-in tab cannot be opened')
+      expect(card()).toHaveTextContent('Cancel, then sign in again.')
+      expect(primary()).toEqual(['Cancel'])
+      expect(document.body.innerHTML).not.toContain('javascript:')
+    }
+    expect(opened).toEqual([])
+  })
+
+  it('the settled server state always wins, however long an answer takes: a sign-in that is gone again is not shown as signed in', async () => {
+    current = READY({ consent: { state: 'waiting', url: CONSENT_PAGE, startedAt: '2026-11-16T12:00:00.000Z' } })
+    delays[`GET /api/harnesses/${ID}/door/consent`] = 40
+    delays[`GET /api/harnesses/${ID}/door/colibri`] = 40
+    await openPage()
+    current = SIGNED_IN({ consent: { state: 'stored', startedAt: '2026-11-16T12:00:00.000Z', endedAt: '2026-11-16T12:00:30.000Z' } })
+    await waitFor(() => expect(status()).toBe('Signed in as the bot. Ready to start.'), { timeout: SIGN_IN_POLL_MS + 2000 })
+    // Signed out somewhere else: the page's next look at the server says so, and the page says what the server says.
+    current = READY()
+    await waitFor(() => expect(status()).toBe('Saved. Next: sign in as the bot.'), { timeout: 8000 })
+    expect(primary()).toEqual(['Sign in as the bot'])
+  })
+
+  it('asks about a waiting sign-in one request at a time, later after each answer that does not come, and not while the tab is hidden', async () => {
+    expect([0, 1, 2, 3, 4, 5, 9].map(signInPollMs)).toEqual([SIGN_IN_POLL_MS, 2 * SIGN_IN_POLL_MS, 4 * SIGN_IN_POLL_MS, 8 * SIGN_IN_POLL_MS, SIGN_IN_POLL_MAX_MS, SIGN_IN_POLL_MAX_MS, SIGN_IN_POLL_MAX_MS])
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const consentAsks = () => asks.filter((u) => u.endsWith('/door/consent')).length
+      current = READY({ consent: { state: 'waiting', url: CONSENT_PAGE, startedAt: '2026-11-16T12:00:00.000Z' } })
+      await openPage()
+      // An answer slower than the interval: the next is not asked for until it has come.
+      delays[`GET /api/harnesses/${ID}/door/consent`] = SIGN_IN_POLL_MS * 3
+      await act(async () => { await vi.advanceTimersByTimeAsync(SIGN_IN_POLL_MS * 9) })
+      expect(atOnce[`GET /api/harnesses/${ID}/door/consent`]).toBe(1)
+      expect(consentAsks()).toBeLessThanOrEqual(3)
+      delays = {}
+      await act(async () => { await vi.advanceTimersByTimeAsync(SIGN_IN_POLL_MS * 3) })
+
+      // Answers that fail: each wait is twice the one before.
+      answers[`GET /api/harnesses/${ID}/door/consent`] = { status: 500, body: { error: 'down' } }
+      const before = consentAsks()
+      await act(async () => { await vi.advanceTimersByTimeAsync(SIGN_IN_POLL_MS * 15) })
+      // 2s, then 4s, then 8s after the first failure: four asks in thirty seconds, where a steady 2s would be fifteen.
+      expect(consentAsks() - before).toBeLessThanOrEqual(5)
+      expect(consentAsks() - before).toBeGreaterThanOrEqual(3)
+      delete answers[`GET /api/harnesses/${ID}/door/consent`]
+      await act(async () => { await vi.advanceTimersByTimeAsync(SIGN_IN_POLL_MAX_MS + SIGN_IN_POLL_MS) })
+
+      // Hidden: nothing is asked. Seen again: asked at once.
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
+      await act(async () => { await vi.advanceTimersByTimeAsync(SIGN_IN_POLL_MAX_MS) })
+      const hidden = consentAsks()
+      await act(async () => { await vi.advanceTimersByTimeAsync(SIGN_IN_POLL_MS * 6) })
+      expect(consentAsks()).toBe(hidden)
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false })
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')); await vi.advanceTimersByTimeAsync(50) })
+      expect(consentAsks()).toBe(hidden + 1)
+    } finally { vi.useRealTimers() }
   })
 
   it('waiting: Cancel sends the page header, and a page that is left stops asking', async () => {
     current = READY({ consent: { state: 'waiting', url: CONSENT_PAGE, startedAt: '2026-11-16T12:00:00.000Z' } })
     const drawn = await openPage()
-    expect(status()).toBe('Waiting for you to approve in the other tab…')
+    expect(status()).toBe('Waiting for you to approve in the sign-in tab…')
     await waitFor(() => expect(asks.filter((u) => u.endsWith('/door/consent')).length).toBeGreaterThan(0), { timeout: SIGN_IN_POLL_MS + 2000 })
     answers[`DELETE /api/harnesses/${ID}/door/consent`] = () => {
       current = READY({ consent: { state: 'cancelled', startedAt: '2026-11-16T12:00:00.000Z' } })

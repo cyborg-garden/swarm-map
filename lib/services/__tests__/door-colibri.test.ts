@@ -670,6 +670,15 @@ describe('what the door wrote about the room, in the view of a Colibri agent', (
     expect(w.svc.colibriPage('h_pi_one').colibri.room).toMatchObject({ refused: { code: 'old-client', guidance: colibriPageGuidance('old-client') }, warned: [{ code: 'warn-not-listed', guidance: colibriPageGuidance('warn-not-listed') }] })
   })
 
+  it('the bot account is not saved as one of the people who can approve: the save is refused under the name of that setting, and nothing is stored', async () => {
+    const w = world()
+    const first = await filledColibri(w)
+    const refused = await refusal(() => w.svc.saveRules('h_pi_one', { rules: { ...COLIBRI_RULES, colibri: { ...COLIBRI, adminDids: [COLIBRI.did] } }, secrets: { modelKeyFile: modelKeyFile() }, version: first.record.version }))
+    expect(refused.status).toBe(422)
+    expect(refused.details?.some((line) => line.startsWith('colibri.adminDids[0]: '))).toBe(true)
+    expect(w.svc.colibriView('h_pi_one').record.rules.colibri.adminDids).toEqual(COLIBRI.adminDids)
+  })
+
   it('every word a route can return has a sentence of the page\'s own: each start refusal and warning, each failed sign-in, each failed sign-out', () => {
     expect(Object.keys(COLIBRI_PAGE_GUIDANCE).sort()).toEqual([...START_REFUSALS, ...START_WARNINGS].sort())
     expect(Object.keys(CONSENT_GUIDANCE).sort()).toEqual([...CONSENT_FAILURES].sort())

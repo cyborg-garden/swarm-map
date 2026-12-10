@@ -7,7 +7,7 @@ import { useApi } from '@/lib/hooks/use-api'
 import { StatusDot } from '@/components/shared/status-dot'
 import { RuntimeBadge } from '@/components/shared/runtime-badge'
 import { ConfirmDialog } from '@/components/shared/confirm-dialog'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { TagInput } from '@/components/ui/tag-input'
 import type { Harness } from '@/lib/types'
 import type { DoorAgentService } from '@/lib/services/door-agents'
@@ -99,6 +99,47 @@ export function channelProblem(value: string): string | undefined {
   if (v === '' || isColibriChannel(v)) return undefined
   if (/^https?:\/\//i.test(v)) return `A web link cannot be used yet. The channel's reference is needed. It looks like ${EXAMPLE_CHANNEL}.`
   return `That is not a channel reference. It looks like ${EXAMPLE_CHANNEL}.`
+}
+
+/**
+ * The address of the sign-in tab, where it is one this page makes a link of: an https address with
+ * no sign-in of its own in it. The service checks the same before it hands one on; this is the
+ * page's own look at it, so nothing else is ever a link here.
+ */
+export function signInAddress(url: unknown): string | undefined {
+  if (typeof url !== 'string' || url === '' || /[\u0000-\u0020\u007f]/.test(url)) return undefined
+  try {
+    const u = new URL(url)
+    return u.protocol === 'https:' && u.username === '' && u.password === '' ? url : undefined
+  } catch { return undefined }
+}
+
+/** How long until a sign-in is asked about again: longer after each answer in a row that did not come, up to a limit. */
+export const SIGN_IN_POLL_MAX_MS = 30_000
+export function signInPollMs(errorsInARow: number): number {
+  return Math.min(SIGN_IN_POLL_MS * 2 ** Math.min(Math.max(errorsInARow, 0), 5), SIGN_IN_POLL_MAX_MS)
+}
+
+/** The setting a line of the rules check names, or undefined for a sentence that names none. */
+function keyOf(line: string): string | undefined {
+  return /^[A-Za-z]+(?:\.[A-Za-z]+|\[\d+\])*(?=: )/.exec(line)?.[0]
+}
+
+/** What the page calls a setting under "More": the label of its field. */
+const LABELS: Record<string, string> = {
+  'colibri.allowedDids': 'Other people', 'colibri.allowedRoleKeys': 'Roles', 'colibri.mentionNames': 'Names it answers to', 'colibri.mentionRequired': 'Only when mentioned',
+  'colibri.anyoneInChannel': 'Anyone in the channel', 'colibri.announce': 'Say one line at the first start', 'colibri.bots': 'Other bots', 'colibri.botLoopLimit': 'Other bots', 'colibri.botRoster': 'Named bots',
+  'model.baseUrl': 'Model base URL', 'model.id': 'Model', 'model.usdPerMTokIn': 'USD per million tokens in', 'model.usdPerMTokOut': 'USD per million tokens out',
+  'budget.monthlyUsd': 'Monthly budget, USD', 'secrets.modelKeyFile': 'Model key file', 'persona': 'Persona', 'tools': 'Tools', 'memory': 'Tools',
+}
+const BASE_FIELDS: Record<string, 'Bot account' | 'Channel' | 'Who can approve'> = { 'colibri.did': 'Bot account', 'colibri.space': 'Channel', 'colibri.adminDids': 'Who can approve' }
+
+/** The label of the field a setting is filled in at, by the setting's name without any place in a list. Never the name itself. */
+export function labelOf(key: string): { label: string; under: 'page' | 'more' } {
+  const plain = key.replace(/\[\d+\]/g, '')
+  const base = BASE_FIELDS[plain]
+  if (base) return { label: base, under: 'page' }
+  return { label: LABELS[plain] ?? LABELS[plain.split('.')[0]] ?? 'A setting', under: 'more' }
 }
 
 /** Where under "More" a line of the rules check belongs, from the setting it names. Null for the three fields on the page itself. */
@@ -202,59 +243,106 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
     setDirty(false)
   }
   const [moreOpen, setMoreOpen] = useState(false)
-  // What the last answer about the sign-in said, until the page's own view has caught up with it.
-  const [asked, setAsked] = useState<ColibriConsentView | null>(null)
+  // The settings a save was last refused for, by name. Said beside their fields, in the page's own words.
+  const [refusedKeys, setRefusedKeys] = useState<string[]>([])
+  // Why what was last typed for "Who can approve" was not added.
+  const [notAdded, setNotAdded] = useState<string | null>(null)
 
   const r = draft.rules
   const k = r.colibri
   const set = (rules: Rules) => { setDraft({ ...draft, rules }); setDirty(true) }
-  const colibri = (patch: Partial<Rules['colibri']>) => set({ ...r, colibri: { ...k, ...patch } })
+  // What a refused save said of a field is about what was in it then.
+  const colibri = (patch: Partial<Rules['colibri']>) => { setRefusedKeys([]); set({ ...r, colibri: { ...k, ...patch } }) }
   const model = (patch: Partial<Rules['model']>) => set({ ...r, model: { ...r.model, ...patch } })
   const secret = (patch: Partial<Draft['secrets']>) => { setDraft({ ...draft, secrets: { ...draft.secrets, ...patch } }); setDirty(true) }
 
-  const consent = asked ?? view.colibri.consent
+  // How the sign-in stands is what the server last said, and nothing the page remembers of an older answer.
+  const consent = view.colibri.consent
   const waiting = consent.state === 'waiting'
-  const signedIn = asked ? asked.signedIn : view.colibri.signIn.stored
+  const signedIn = view.colibri.signIn.stored
+  const address = waiting ? signInAddress(consent.url) : undefined
   const running = view.status.state === 'running'
   const room = view.colibri.room
   const saved = view.record.rules.colibri
   const filled = saved.did !== '' && saved.space !== '' && saved.adminDids.length > 0
   const botProblem = botAccountProblem(k.did)
   const roomProblem = channelProblem(k.space)
+  const refusedAt = (label: string) => refusedKeys.some((key) => labelOf(key).label === label)
+  /** Why an account id cannot be one of the people who can approve, or undefined when it can. */
+  const approverProblem = (v: string): string | undefined =>
+    v !== '' && v === k.did ? 'That is the bot account. The bot cannot approve its own requests.'
+      : !COLIBRI_ACCOUNT.test(v) ? `That is not an account id, so it was not added. It looks like ${EXAMPLE_ACCOUNT}.`
+      : undefined
+  // Why the save was refused for a field of the page, worked out from what is in the field: the setting is named by the answer, never its sentence.
+  const botRefused = refusedAt('Bot account') ? `The bot account was not taken. Its account id is needed. It looks like ${EXAMPLE_ACCOUNT}.` : undefined
+  const roomRefused = refusedAt('Channel') ? `The channel was not taken. Its reference is needed. It looks like ${EXAMPLE_CHANNEL}.` : undefined
+  const approveRefused = !refusedAt('Who can approve') ? undefined
+    : k.adminDids.length === 0 ? 'Add at least one person who can approve.'
+    : k.adminDids.includes(k.did) ? 'The bot account is on this list. The bot cannot approve its own requests: take it off.'
+    : k.adminDids.some((d) => k.botRoster.includes(d)) ? 'An account under Named bots is on this list. A bot cannot approve: take it off one of the two.'
+    : `One of these was not taken. Each is an account id. It looks like ${EXAMPLE_ACCOUNT}.`
   // What is still to fill in under "More", by where it is. A key file with no path is the model's.
   const areas = [...new Set([...view.problems.rules.map(areaOf).filter((a): a is string => a !== null), ...(view.record.secrets.modelKeyFile === '' ? ['Model and budget'] : [])])]
   const ready = filled && areas.length === 0
 
-  // While a sign-in waits, ask how it stands. Asking ends when it is settled, and when the page is left.
+  // While a sign-in waits, ask how it stands: one request at a time, later after each that fails, and not at
+  // all while the tab is hidden. A settled answer makes the page read its view again, which is what it shows;
+  // nothing is opened and nothing is navigated from here. Asking ends when the view is settled, and when the page is left.
   useEffect(() => {
     if (!waiting) return
     let here = true
-    const timer = setInterval(async () => {
+    let out = false
+    let errors = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const later = () => { if (here) timer = setTimeout(turn, signInPollMs(errors)) }
+    const turn = async () => {
+      if (!here || out || document.hidden) return
+      out = true
       try {
         const res = await fetch(`/api/harnesses/${id}/door/consent`)
-        if (!res.ok || !here) return
-        const next = await res.json() as ColibriConsentView
-        if (!here) return
-        setAsked(next)
-        if (next.state !== 'waiting') { clearInterval(timer); await refetch(); if (here) setAsked(null) }
-      } catch { /* asked again at the next turn */ }
-    }, SIGN_IN_POLL_MS)
-    return () => { here = false; clearInterval(timer) }
+        if (!res.ok) errors++
+        else {
+          errors = 0
+          const next = await res.json() as ColibriConsentView
+          if (here && next.state !== 'waiting') await refetch()
+        }
+      } catch { errors++ } finally { out = false; later() }
+    }
+    const seen = () => { if (!document.hidden) { clearTimeout(timer); void turn() } }
+    document.addEventListener('visibilitychange', seen)
+    later()
+    return () => { here = false; clearTimeout(timer); document.removeEventListener('visibilitychange', seen) }
   }, [waiting, id, refetch])
 
   /** Send one request that changes something, and say how it went: the answer's body, or null where it was refused or never came. */
   async function send(what: Busy, url: string, init: RequestInit, failedAs: string): Promise<Record<string, unknown> | null> {
     setBusy(what)
     setRefusal(null)
+    setRefusedKeys([])
     try {
       const res = await fetch(url, init)
       const body = await answerOf(res)
       if (res.ok) return body
-      // A refused save carries the reasons the rules were refused, in the parser's words. A refused start carries
+      // A refused save carries the reasons, each under the name of a setting. The names are not shown: each is said
+      // by the label of its field, and for the three fields of the page beside the field. A refused start carries
       // the launcher's own lines, which are not shown here: the page route gives that refusal as words.
+      const lines = what === 'save' && Array.isArray(body.details) ? body.details.filter((d): d is string => typeof d === 'string') : []
+      const keys = lines.map(keyOf).filter((k): k is string => k !== undefined)
+      if (keys.length > 0) {
+        setRefusedKeys(keys)
+        const at = keys.map(labelOf)
+        const names = [...new Set(at.map((f) => (f.under === 'more' ? `${f.label} (under More)` : f.label)))]
+        const more = at.find((f) => f.under === 'more')
+        setRefusal({
+          title: failedAs, text: `Check ${names.join(', ')}, then save again.`,
+          details: lines.filter((l) => keyOf(l) === undefined),
+          ...(more ? { open: areaOf(`${keys[at.indexOf(more)]}:`) ?? 'More' } : {}),
+        })
+        return null
+      }
       setRefusal({
         title: failedAs, text: sentence(body, failedAs),
-        ...(what === 'save' && Array.isArray(body.details) ? { details: body.details.filter((d): d is string => typeof d === 'string') } : {}),
+        ...(lines.length > 0 ? { details: lines } : {}),
         ...(body.localClearing === true ? { clear: true } : {}),
       })
       return null
@@ -262,8 +350,9 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
       setRefusal({ title: failedAs, text: 'Swarm Map did not answer. Try again.' })
       return null
     } finally {
-      setBusy(null)
+      // The view is read again before the buttons come back, so they come back for what is true now.
       await refetch()
+      setBusy(null)
     }
   }
   const json = { 'Content-Type': 'application/json' }
@@ -275,17 +364,13 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
   }
 
   async function signIn() {
-    const body = await send('sign-in', `/api/harnesses/${id}/door/consent`, { method: 'POST', headers: DOOR_PAGE_HEADERS }, 'The sign-in did not start')
-    if (!body) return
-    const next = body as unknown as ColibriConsentView
-    setAsked(next)
-    // The new tab is given no way back to this page.
-    if (next.state === 'waiting' && typeof next.url === 'string') window.open(next.url, '_blank', 'noopener,noreferrer')
+    // Nothing is opened from here: an answer that comes later is not a click, and a browser may block a tab it
+    // opens. The view read after it carries the address, and the page makes a link of it for the one click.
+    await send('sign-in', `/api/harnesses/${id}/door/consent`, { method: 'POST', headers: DOOR_PAGE_HEADERS }, 'The sign-in did not start')
   }
 
   async function cancelSignIn() {
-    const body = await send('cancel', `/api/harnesses/${id}/door/consent`, { method: 'DELETE', headers: DOOR_PAGE_HEADERS }, 'The sign-in was not cancelled')
-    if (body) setAsked(body as unknown as ColibriConsentView)
+    await send('cancel', `/api/harnesses/${id}/door/consent`, { method: 'DELETE', headers: DOOR_PAGE_HEADERS }, 'The sign-in was not cancelled')
   }
 
   async function act(verb: 'start' | 'stop') {
@@ -296,7 +381,6 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
   async function signOut(local: boolean) {
     const body = await send(local ? 'clear' : 'sign-out', `/api/harnesses/${id}/door/revoke`, { method: 'POST', headers: { ...json, ...DOOR_PAGE_HEADERS }, body: JSON.stringify(local ? { local: true } : {}) }, 'The bot was not signed out')
     if (!body) return
-    setAsked(null)
     if (typeof body.note === 'string') setRefusal({ title: 'One more thing to do', text: body.note })
     else toast.success('Signed out')
   }
@@ -307,6 +391,7 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
   const notice: Notice | null =
     // What the last thing asked for came to. A refused start that left a dry run is said by the dry run, as words.
     refusal && !(refusal.title === 'It did not start' && dryRunLines.length > 0) ? refusal
+      : waiting && consent.url !== undefined && address === undefined ? { title: 'The sign-in tab cannot be opened', text: 'The address of the sign-in tab is not one this page opens. Cancel, then sign in again.', strong: true }
       : consent.state === 'failed' || consent.state === 'timed-out' ? {
         title: consent.code === 'wrong-account' ? 'That was another account, not the bot' : 'The sign-in did not go through',
         text: consent.guidance ?? 'Sign in again.', strong: consent.code === 'wrong-account',
@@ -322,7 +407,7 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
   const status =
     running && room?.waitingForAgent ? 'Starting. Waiting for the agent to join; it reads the channel once it has.'
       : running ? `Running since ${when(view.status.startedAt)}.`
-      : waiting ? 'Waiting for you to approve in the other tab…'
+      : waiting ? (consent.url === undefined ? 'Getting the sign-in ready…' : 'Waiting for you to approve in the sign-in tab…')
       : dirty ? 'You have changes that are not saved.'
       : !filled ? 'Not set up yet. Fill in the three things below, then save.'
       : areas.length > 0 ? 'Almost there. One more thing is needed under More.'
@@ -337,14 +422,18 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
 
       <div className="[&_label>span:last-child]:[overflow-wrap:anywhere]">
       <Card title="Set-up">
-        <Field label="Bot account" hint={botProblem ?? `The account the agent posts as. Its account id, not its handle. It looks like ${EXAMPLE_ACCOUNT}.`}>
+        <Field label="Bot account" hint={botProblem ?? botRefused ?? `The account the agent posts as. Its account id, not its handle. It looks like ${EXAMPLE_ACCOUNT}.`}>
           <Text name="colibri.did" value={k.did} onChange={(did) => colibri({ did: did.trim() })} placeholder="did:plc:…" />
         </Field>
-        <Field label="Channel" hint={roomProblem ?? `The one channel it is in, as its reference. A web link is not taken yet. It looks like ${EXAMPLE_CHANNEL}.`}>
+        <Field label="Channel" hint={roomProblem ?? roomRefused ?? `The one channel it is in, as its reference. A web link is not taken yet. It looks like ${EXAMPLE_CHANNEL}.`}>
           <Text name="colibri.space" value={k.space} onChange={(space) => colibri({ space: space.trim() })} placeholder="at:space/…" />
         </Field>
-        <Field label="Who can approve" hint="The people whose yes counts when the agent asks to use a tool. Add each one's account id. Each needs to have posted once in the channel.">
-          <TagInput values={k.adminDids} onChange={(adminDids) => colibri({ adminDids })} validate={(v) => COLIBRI_ACCOUNT.test(v) && v !== k.did} placeholder="did:plc:… then Enter" />
+        <Field label="Who can approve" hint={notAdded ?? approveRefused ?? "The people whose yes counts when the agent asks to use a tool. Add each one's account id. Each needs to have posted once in the channel."}>
+          {/* What cannot be added stays in the box, and why is said under it. */}
+          <TagInput
+            values={k.adminDids} onChange={(adminDids) => { setNotAdded(null); colibri({ adminDids }) }} placeholder="did:plc:… then Enter"
+            validate={(v) => { const why = approverProblem(v); setNotAdded(why ?? null); return why === undefined }}
+          />
         </Field>
       </Card>
       </div>
@@ -357,17 +446,16 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
         )}
         {step === 'sign-in' && (
           <>
-            <Button size="sm" disabled={busy !== null} onClick={signIn}>{busy === 'sign-in' ? 'Opening the sign-in…' : 'Sign in as the bot'}</Button>
-            <span className="text-xs text-muted-foreground">A new tab opens. Approve there as the bot account, not as yourself.</span>
+            <Button size="sm" disabled={busy !== null} onClick={signIn}>{busy === 'sign-in' ? 'Getting the sign-in ready…' : 'Sign in as the bot'}</Button>
+            <span className="text-xs text-muted-foreground">You then open a sign-in tab. Approve there as the bot account, not as yourself.</span>
           </>
         )}
         {step === 'waiting' && (
           <>
+            {/* A link the operator clicks: the tab is opened by that click and by nothing else, and is given no way back to this page. */}
+            {address && <a className={buttonVariants({ size: 'sm' })} href={address} target="_blank" rel="noopener noreferrer">Open the sign-in tab</a>}
             <Button size="sm" variant="outline" disabled={busy !== null} onClick={cancelSignIn}>{busy === 'cancel' ? 'Cancelling…' : 'Cancel'}</Button>
-            <span className="text-xs text-muted-foreground">
-              Approve as the bot account, not as yourself.
-              {consent.url && <> <a className="underline" href={consent.url} target="_blank" rel="noopener noreferrer">Open the sign-in tab again</a></>}
-            </span>
+            <span className="text-xs text-muted-foreground">Approve there as the bot account, not as yourself.</span>
           </>
         )}
         {step === 'start' && <Button size="sm" disabled={busy !== null} onClick={() => act('start')}>{busy === 'start' ? 'Checking the cell…' : 'Start'}</Button>}
