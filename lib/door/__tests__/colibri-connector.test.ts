@@ -1129,6 +1129,21 @@ describe('Colibri connector: reactions as answers', () => {
     expect([b.connector.status().listed, reactions(b)]).toEqual([true, []])
   })
 
+  it('[answers] status() says whether the room lists the agent from the first look, before anyone listens', async () => {
+    // Nobody listens yet: this is what a start reads before it lets the agent act.
+    const bench = colibriBench()
+    const connector = createColibriConnector({ transport: bench.fake.transport(), space: bench.room, did: bench.agent, botRoster: [], pollMs: 3_600_000, now: bench.fake.now })
+    open.push(connector)
+    await connector.connect({ token: bench.token })
+    // The agent has written nothing here, so the room does not list it.
+    expect(connector.status().listed).toBe(false)
+    bench.fake.say(bench.agent, bench.room, 'the agent account posts once')
+    await connector.pollNow()
+    expect(connector.status().listed).toBe(true)
+    // No member's repo was read for it.
+    expect(bench.fake.calls.filter((c) => c.nsid.endsWith('listRepoOps') && c.space === bench.room)).toEqual([])
+  })
+
   it('[answers] a reaction taken back while it waits is no answer', async () => {
     const bench = colibriBench()
     const inner = bench.fake.transport()

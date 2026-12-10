@@ -1597,14 +1597,15 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
       // Nothing is kept about the key of an account the room no longer lists.
       for (const repo of [...noKey]) if (!writers.has(repo)) noKey.delete(repo)
       sayUnheard()
+      // While the room does not list the agent as a writer, no post of its can be answered, now or later.
+      // Known from the first look, listener or not, so that whoever starts the agent can ask before it acts.
+      listedSelf = writers.has(self)
+      if (!listedSelf) sent.clear()
       // With nobody listening there is nobody to hand a message to. Nothing is read, and no place moves.
       if (listeners.length === 0) return
 
       // Listed writers only: a repo the room does not list is never asked for. Each is read on its own,
       // so one that fails or never answers costs the others nothing.
-      // While the room does not list the agent as a writer, no post of its can be answered, now or later.
-      listedSelf = writers.has(self)
-      if (!listedSelf) sent.clear()
       const moved = [...writers].filter(([repo, rev]) => revs.get(repo) !== rev || partial.has(repo) || resync.has(repo)|| arrived.has(repo) || inflight.has(repo)).map(([repo]) => repo)
       // What came back for a writer that is no longer listed, or for an earlier connect, is thrown away.
       for (const [repo, a] of arrived) if (a.my !== my || !writers.has(repo)) arrived.delete(repo)
