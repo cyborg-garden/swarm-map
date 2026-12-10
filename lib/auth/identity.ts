@@ -82,3 +82,12 @@ export function identityFromHeaders(headers: Headers): Identity | null {
 export function actorName(request: Request): string {
   return identityFromHeaders(request.headers)?.name ?? 'unknown'
 }
+
+/**
+ * The id of who a gated request is from: the account's id, which does not
+ * change when its name does, or `operator` for the shared token. For counting
+ * what one person does. The proxy sets it, and removes any a client sent.
+ */
+export function actorId(request: Request): string {
+  return identityFromHeaders(request.headers)?.id ?? 'unknown'
+}

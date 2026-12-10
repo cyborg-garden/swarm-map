@@ -13,8 +13,9 @@
 // aimed at a host name, on port 443, at one fixed path. Every request goes through the connector's
 // guarded sender (colibri-http.ts): https only, the name looked up here and every address it has
 // held to the public ones, no redirect followed, a time limit, and an answer counted as it arrives
-// and cut at a few thousand bytes. Each place is asked once. Only the directory, which is set by
-// whoever runs this, is not held to the public-address rule.
+// and cut at a few thousand bytes. Each place is asked once, and only on port 443: a `did:web`
+// that names a port is not read. Only the directory, which is set by whoever runs this, is not
+// held to the public-address rule.
 //
 // What comes back is the account id and the handle, or one word for why not. Nothing else that a
 // host, a name server or the directory sent is kept or handed on.
@@ -135,7 +136,8 @@ export async function lookUpHandle(typed: string, o: HandleLookupOptions = {}): 
   try {
     if (did.startsWith('did:plc:')) res = await get(`${(o.plcUrl ?? 'https://plc.directory').replace(/\/+$/, '')}/${did}`, DOCUMENT_BYTES, true)
     else {
-      const url = didWebUrl(did)
+      // A did:web may name a port. A look-up asks a host on its default port only, so one that does is not read.
+      const url = /%3A/i.test(did) ? undefined : didWebUrl(did)
       if (url === undefined) return { ok: false, why: 'not-read' }
       res = await get(url, DOCUMENT_BYTES)
     }

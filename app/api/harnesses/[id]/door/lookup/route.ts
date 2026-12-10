@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
 import { doorErrorResponse, requireDoorAgent } from '@/lib/harness-ref'
-import { actorName } from '@/lib/auth/identity'
+import { actorId } from '@/lib/auth/identity'
 import { refuseForeignRequest } from '@/lib/auth/own-page'
 
 /**
@@ -18,7 +18,8 @@ import { refuseForeignRequest } from '@/lib/auth/own-page'
  * nothing is saved.
  *
  * It is taken only from a Swarm Map page (lib/auth/own-page.ts), and each
- * signed-in person may make only so many in a row (429). With Colibri switched
+ * signed-in person may make only so many in a row (429), counted by the
+ * account's id as the session gate gives it. With Colibri switched
  * off, and for an agent on Discord, it answers 409.
  */
 export async function POST(
@@ -32,7 +33,7 @@ export async function POST(
   if (foreign) return foreign
   const body = await request.json().catch(() => null) as { handle?: unknown } | null
   try {
-    return NextResponse.json(await services.doorAgents.colibriLookUp(id, body?.handle, { who: actorName(request) }))
+    return NextResponse.json(await services.doorAgents.colibriLookUp(id, body?.handle, { actorId: actorId(request) }))
   } catch (err) {
     return doorErrorResponse(err)
   }

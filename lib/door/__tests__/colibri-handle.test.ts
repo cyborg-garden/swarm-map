@@ -123,6 +123,17 @@ describe('looking a handle up: finding the account', () => {
     expect(plc.hits).toEqual([])
   })
 
+  it('does not read a did:web account that names a port: only the default port of its host is ever asked', async () => {
+    for (const web of ['did:web:id.example.org%3A8443', 'did:web:id.example.org%3A22', 'did:web:id.example.org%3A443']) {
+      const host = await serve(text(web))
+      const own = await serve(json(doc(web)))
+      const send = via({ [HANDLE]: host.at, 'id.example.org': own.at, 'id.example.org:8443': own.at, 'id.example.org:22': own.at })
+      expect([web, await lookUpHandle(HANDLE, { ...noProxy, plcUrl: PLC, send, txt: txtOf([`did=${web}`]) })]).toEqual([web, { ok: false, why: 'not-read' }])
+      expect(send.asked).toEqual([`https://${HANDLE}/.well-known/atproto-did`])
+      expect(own.hits).toEqual([])
+    }
+  })
+
   it('asks nothing at all for what is not a handle', async () => {
     const send = via({})
     const txt = txtOf()

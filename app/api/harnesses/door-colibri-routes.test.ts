@@ -388,6 +388,20 @@ describe('looking a handle up', () => {
     expect((await lookUp('name.example.com', as('grace'))).status).toBe(200)
   })
 
+  it('counts by the account, not by the name it shows: two accounts with one name are counted apart, and one account under two names is counted once', async () => {
+    await filled()
+    const as = (id: string, name: string) => ({ ...SIGN_IN, 'x-sm-actor-id': id, 'x-sm-actor-name': name, 'x-sm-actor-role': 'admin' })
+    for (let i = 0; i < LOOK_UPS_AT_ONCE; i++) expect((await lookUp('name.example.com', as('acct_one', 'Ada'))).status).toBe(200)
+    expect((await lookUp('name.example.com', as('acct_one', 'Ada'))).status).toBe(429)
+    expect((await lookUp('name.example.com', as('acct_two', 'Ada'))).status).toBe(200)
+    // A new name does not give the first account a new allowance.
+    expect((await lookUp('name.example.com', as('acct_one', 'Grace'))).status).toBe(429)
+    // The shared operator token is one person, however many pages use it.
+    const operator = { ...SIGN_IN, 'x-sm-actor-id': 'operator', 'x-sm-actor-name': 'operator', 'x-sm-actor-role': 'owner' }
+    for (let i = 0; i < LOOK_UPS_AT_ONCE; i++) expect((await lookUp('name.example.com', operator)).status).toBe(200)
+    expect((await lookUp('name.example.com', operator)).status).toBe(429)
+  })
+
   it('is not for an agent whose id is not one, or is not listed', async () => {
     await filled()
     expect((await call(LOOKUP, 'POST', '../etc', { handle: 'name.example.com' })).status).toBe(400)
