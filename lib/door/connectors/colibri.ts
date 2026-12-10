@@ -315,13 +315,18 @@ export function parseRecordId(id: string, space: string): { did: string; collect
 /** The parts a space scope is made of, and the actions it can name. Anything else is refused. */
 const SCOPE_PARTS = ['authority', 'skey', 'collection', 'action']
 const SCOPE_ACTIONS = ['read_self', 'read', 'create', 'update', 'delete']
+/**
+ * What the connector does in its room: it reads, makes records of its own and removes them. It
+ * never changes a record, so a session for it names these actions and does not carry `update`.
+ */
+export const ROOM_ACTIONS: readonly string[] = ['read', 'create', 'delete']
 
 /**
  * Why a session's scope is not the room-pinned one this connector needs, or
  * undefined when it is. The scope must name this room and nothing wider: one
- * community, one channel key, and of its collections only messages and
- * reactions, named in the scope. A part or an action that is not known here
- * is refused. `readOnly` lists spaces the session may also
+ * community, one channel key, of its collections only messages and
+ * reactions, and of the actions only reading, making and removing, all named
+ * in the scope. A part or an action that is not known here is refused. `readOnly` lists spaces the session may also
  * read (the members space), and may not write.
  */
 export function scopeProblem(scope: string, space: string, readOnly: string[] = []): string | undefined {
@@ -349,6 +354,10 @@ export function scopeProblem(scope: string, space: string, readOnly: string[] = 
       const collections = q.getAll('collection')
       if (collections.length === 0) return 'the session does not name what it may write in its room'
       if (collections.some((c) => c !== MESSAGE && c !== REACTION)) return 'the session may write more than messages and reactions in its room'
+      // What it may do there must be named too: a scope that names no action carries every one of them.
+      const may = q.getAll('action')
+      if (may.length === 0) return 'the session does not name the actions it may take in its room, which gives it all of them'
+      if (may.some((a) => a !== 'read_self' && !ROOM_ACTIONS.includes(a))) return 'the session may change records in its room, and the agent only makes and removes its own'
       pinned = true
       continue
     }

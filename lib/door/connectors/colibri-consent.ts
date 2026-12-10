@@ -5,9 +5,10 @@
 // about the room:
 //   - It makes the key the grant is bound to (P-256, DPoP), here, for this
 //     grant alone.
-//   - It asks for the scope of exactly one room: its messages and reactions,
-//     and read access to the community's members space. Nothing wider, and no
-//     right to manage anything.
+//   - It asks for the scope of exactly one room: to read it, and to make and
+//     remove messages and reactions there, and read access to the community's
+//     members space. Nothing wider: no right to change a record, and no right
+//     to manage anything.
 //   - It pushes the request to the account's own sign-in server, with PKCE and
 //     a key proof, and hands the caller the address of the consent page. It
 //     opens no browser.
@@ -26,7 +27,7 @@ import { createHash, randomBytes, type JsonWebKey } from 'node:crypto'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { createColibriHttpTransport, dpopProof, httpSend, newP256, oauthEndpoints, readAccount, refuseProxy, type HttpAnswer, type P256, type Resolver } from './colibri-http.ts'
-import { MEMBER, MEMBERS_SPACE_TYPE, MESSAGE, REACTION, parseSpace, scopeProblem } from './colibri.ts'
+import { MEMBER, MEMBERS_SPACE_TYPE, MESSAGE, REACTION, ROOM_ACTIONS, parseSpace, scopeProblem } from './colibri.ts'
 
 /** Where the sign-in server sends the browser back to. The port is the listener's, and is not part of the client's name. */
 export const REDIRECT_PATH = '/callback'
@@ -44,28 +45,32 @@ export function membersSpaceOf(space: string): string {
   return `at:space/${ref.authority}/${MEMBERS_SPACE_TYPE}/self`
 }
 
-/**
- * The scope asked for: this one room with messages and reactions, and read access to the
- * community's members space. It is the scope the connector's own `scopeProblem()` passes.
- */
-export function consentScope(space: string): string {
+/** The room and the members space of a scope, with what the room part says it may do left to the caller. */
+function scopeOf(space: string, roomActions: string): string {
   const ref = parseSpace(space)
   if (!ref) throw new Error('colibri consent: the room is not a channel space')
   if (![ref.authority, ref.type, ref.skey].every((part) => SCOPE_SAFE.test(part))) throw new Error('colibri consent: the room is named with a character a scope cannot carry')
-  const scope = `atproto space:${ref.type}?authority=${ref.authority}&skey=${ref.skey}&collection=${MESSAGE}&collection=${REACTION} space:${MEMBERS_SPACE_TYPE}?authority=${ref.authority}&skey=self&action=read`
+  return `atproto space:${ref.type}?authority=${ref.authority}&skey=${ref.skey}&collection=${MESSAGE}&collection=${REACTION}${roomActions} space:${MEMBERS_SPACE_TYPE}?authority=${ref.authority}&skey=self&action=read`
+}
+
+/**
+ * The scope asked for: this one room, to read it and to make and remove messages and reactions
+ * there, and read access to the community's members space. An action is named once each, as
+ * `action=<name>`; a scope that names none carries all four, changing a record among them, which
+ * the connector never does. It is the scope the connector's own `scopeProblem()` passes.
+ */
+export function consentScope(space: string): string {
+  const scope = scopeOf(space, ROOM_ACTIONS.map((a) => `&action=${a}`).join(''))
   const problem = grantScopeProblem(scope, space)
   if (problem) throw new Error(`colibri consent: the scope for this room would not be used (${problem})`)
   return scope
 }
 
-// What a scope gives in a room where it names no action, and so what the room part must still give where it names them.
-const ROOM_ACTIONS = ['read', 'create', 'update', 'delete']
-
 /**
  * Why the scope a grant came back with is not the one that was asked for, or undefined when it is.
  * It must pass the connector's own `scopeProblem()`, and be neither more nor less than was asked:
- * one part for the room, with messages and reactions and every action; one part for the members
- * space, read-only, with no collection but member records. A grant with less would be stored and
+ * one part for the room, with messages and reactions, to read, make and remove and not to change;
+ * one part for the members space, read-only, with no collection but member records. A grant with less would be stored and
  * then leave the agent unable to post, react or know roles, so it is refused here too.
  */
 export function grantScopeProblem(scope: string, space: string): string | undefined {
@@ -86,8 +91,9 @@ export function grantScopeProblem(scope: string, space: string): string | undefi
   if (lacks.includes(MESSAGE)) return 'the grant does not let the agent post messages in its room'
   if (lacks.includes(REACTION)) return 'the grant does not let the agent react in its room'
   const actions = room.getAll('action')
-  const missing = actions.length === 0 ? [] : ROOM_ACTIONS.filter((a) => !actions.includes(a))
+  const missing = ROOM_ACTIONS.filter((a) => !actions.includes(a))
   if (missing.length > 0) return `the grant leaves out what the agent needs to do in its room (${missing.join(', ')})`
+  if (actions.some((a) => !ROOM_ACTIONS.includes(a))) return 'the grant names an action in its room that was not asked for'
   if (!roles) return 'the grant gives no read access to the community\'s members space, so the agent could not know who holds which role'
   if (roles.getAll('collection').some((c) => c !== MEMBER)) return 'the grant reaches more of the members space than its member records'
   return undefined

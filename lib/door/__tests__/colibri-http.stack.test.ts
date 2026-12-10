@@ -67,7 +67,7 @@ describe.skipIf(!netPath)('Colibri connector on a real local stack', () => {
     expect((await writeRecord(org, members, MEMBER, { subject: human1.did, roles: ['r-staff'] })).ok).toBe(true)
     // Said before the agent arrives: history.
     expect((await writeRecord(human1, room, MESSAGE, { text: 'before the agent came', createdAt: new Date().toISOString() })).ok).toBe(true)
-    roomScope = `atproto space:${CHANNEL_TYPE}?authority=${org.did}&skey=${key}&collection=${MESSAGE}&collection=${REACTION} space:${MEMBERS_SPACE_TYPE}?authority=${org.did}&skey=self&action=read`
+    roomScope = `atproto space:${CHANNEL_TYPE}?authority=${org.did}&skey=${key}&collection=${MESSAGE}&collection=${REACTION}&action=read&action=create&action=delete space:${MEMBERS_SPACE_TYPE}?authority=${org.did}&skey=self&action=read`
   })
   afterAll(async () => {
     await connector?.close()

@@ -63,7 +63,7 @@ export function colibriBench(env: Record<string, string | undefined> = process.e
   fake.setMember(members, agent, { write: false })
   fake.setRoles(org, root, [STAFF_ROLE])
   fake.setRoles(org, alice, [])
-  const scope = `atproto space:social.colibri.beta.channel.text?authority=${org}&skey=garden&collection=${MESSAGE}&collection=${REACTION} space:${MEMBERS_SPACE_TYPE}?authority=${org}&skey=self&action=read`
+  const scope = `atproto space:social.colibri.beta.channel.text?authority=${org}&skey=garden&collection=${MESSAGE}&collection=${REACTION}&action=read&action=create&action=delete space:${MEMBERS_SPACE_TYPE}?authority=${org}&skey=self&action=read`
   const token = fake.grant(agent, scope)
   assertFakeColibri({ token, nonce: fake.nonce, did: agent }, env)
   return { fake, org, agent, root, alice, bob, otherBot, mallory, room, other, scope, token }

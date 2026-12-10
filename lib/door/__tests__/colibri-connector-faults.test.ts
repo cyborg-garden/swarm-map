@@ -1108,7 +1108,7 @@ describe('Colibri connector: stopping, limits and what is held', () => {
   it('[scoped auth] a session with a right to manage a room is not used', () => {
     const room = 'at:space/did:plc:org/social.colibri.beta.channel.text/general'
     const members = 'at:space/did:plc:org/social.colibri.beta.community.members/self'
-    const own = `space:social.colibri.beta.channel.text?authority=did:plc:org&skey=general&collection=${MESSAGE}`
+    const own = `space:social.colibri.beta.channel.text?authority=did:plc:org&skey=general&collection=${MESSAGE}&action=read&action=create&action=delete`
     const read = 'space:social.colibri.beta.community.members?authority=did:plc:org&skey=self&action=read'
     expect(scopeProblem(`atproto ${own} ${read}`, room, [members])).toBeUndefined()
     expect(scopeProblem(`atproto ${own}&manage=members ${read}`, room, [members])).toBe('the session carries a right to manage a room')
@@ -1336,7 +1336,7 @@ describe('Colibri connector: found against real servers', () => {
   it('[scoped auth] a grant comes back with its scope written out in full, as a real server writes it, and is still taken as pinned', async () => {
     const b = await start()
     const scope = b.fake.grantedScopes[b.fake.grantedScopes.length - 1]
-    expect(scope).toBe(`atproto space:social.colibri.beta.channel.text?authority=${b.org}&skey=garden&collection=${MESSAGE}&collection=${REACTION} space:social.colibri.beta.community.members?authority=${b.org}&skey=self&collection=social.colibri.beta.label&collection=${MEMBER}&collection=social.colibri.beta.role&action=read`)
+    expect(scope).toBe(`atproto space:social.colibri.beta.channel.text?authority=${b.org}&skey=garden&collection=${MESSAGE}&collection=${REACTION}&action=read&action=create&action=delete space:social.colibri.beta.community.members?authority=${b.org}&skey=self&collection=social.colibri.beta.label&collection=${MEMBER}&collection=social.colibri.beta.role&action=read`)
     expect(scopeProblem(scope, b.room, [b.fake.membersSpace(b.org)])).toBeUndefined()
   })
 })
@@ -1357,8 +1357,9 @@ describe('Colibri connector: checked reads and sign-ins', () => {
   it('[scoped auth] a session that may write anything but messages and reactions in its room is refused, and its grant ended', async () => {
     const own = (extra: string): string => `atproto space:social.colibri.beta.channel.text?authority=did:plc:org&skey=garden${extra}`
     const room = 'at:space/did:plc:org/social.colibri.beta.channel.text/garden'
-    expect(scopeProblem(own(`&collection=${MESSAGE}&collection=${REACTION}`), room)).toBeUndefined()
-    expect(scopeProblem(own(`&collection=${MESSAGE}`), room)).toBeUndefined()
+    const acts = '&action=read&action=create&action=delete'
+    expect(scopeProblem(own(`&collection=${MESSAGE}&collection=${REACTION}${acts}`), room)).toBeUndefined()
+    expect(scopeProblem(own(`&collection=${MESSAGE}${acts}`), room)).toBeUndefined()
     for (const extra of ['&collection=social.colibri.beta.channel', `&collection=${MESSAGE}&collection=social.colibri.beta.label`, '&collection=*', `&collection=${MEMBER}`]) {
       expect(scopeProblem(own(extra), room)).toBe('the session may write more than messages and reactions in its room')
     }
