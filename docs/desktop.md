@@ -9,6 +9,47 @@ A headless host (an always-on Mac or Linux box) is still best served by the
 [server install](../README.md#running-on-a-server). The desktop app suits a
 laptop or workstation where you want Swarm Map without a checkout or a terminal.
 
+## Installing
+
+Each link downloads from the release marked Latest, which is the newest stable
+desktop release. A link answers 404 while the repository holds no desktop
+release.
+
+| OS | Download |
+| --- | --- |
+| macOS, Apple Silicon | [Swarm-Map-mac-arm64.dmg](https://github.com/cyborg-garden/swarm-map/releases/latest/download/Swarm-Map-mac-arm64.dmg) |
+| macOS, Intel | [Swarm-Map-mac-x64.dmg](https://github.com/cyborg-garden/swarm-map/releases/latest/download/Swarm-Map-mac-x64.dmg) |
+| Windows | [Swarm-Map-windows-x64.exe](https://github.com/cyborg-garden/swarm-map/releases/latest/download/Swarm-Map-windows-x64.exe) |
+| Linux, deb | [Swarm-Map-linux-x64.deb](https://github.com/cyborg-garden/swarm-map/releases/latest/download/Swarm-Map-linux-x64.deb) |
+| Linux, AppImage | [Swarm-Map-linux-x64.AppImage](https://github.com/cyborg-garden/swarm-map/releases/latest/download/Swarm-Map-linux-x64.AppImage) |
+
+The file names carry no version. The version is on the
+[release page](https://github.com/cyborg-garden/swarm-map/releases/latest) and
+in the app itself.
+
+The builds are unsigned, so each OS asks before it runs one:
+
+- **macOS.** The first launch is blocked with a message that Apple cannot
+  check the app. Open System Settings → Privacy & Security, find Swarm Map
+  near the bottom and choose **Open Anyway**. macOS asks once.
+- **Windows.** SmartScreen shows "Windows protected your PC". Choose **More
+  info**, then **Run anyway**.
+- **Linux.** Install the deb with `sudo apt install ./Swarm-Map-linux-x64.deb`.
+  For the AppImage, run `chmod +x Swarm-Map-linux-x64.AppImage` and start it.
+
+[`SHA256SUMS`](https://github.com/cyborg-garden/swarm-map/releases/latest/download/SHA256SUMS)
+in the same release lists the checksum of every file. Compare one before you
+approve it:
+
+```bash
+shasum -a 256 Swarm-Map-mac-arm64.dmg                 # macOS
+sha256sum Swarm-Map-linux-x64.deb                     # Linux
+Get-FileHash Swarm-Map-windows-x64.exe                # Windows PowerShell
+```
+
+A checksum shows the download matches what the release holds. It does not
+stand in for a signature.
+
 ## What the app does for you
 
 - **Signs you in.** The app creates the operator token on first run and signs
@@ -98,9 +139,8 @@ and showed an error, open it again. To change the answer later, open System Sett
   scheduled integrity checks and the policy endpoint agents call are all down
   until the app starts again. Use a server install for an always-on fleet.
 - **Unsigned builds.** macOS builds carry an ad-hoc signature and are not
-  notarized, and Windows builds are not signed. macOS asks you to approve the
-  app in System Settings → Privacy & Security on first launch. Windows
-  SmartScreen shows a warning with a "Run anyway" option.
+  notarized, and Windows builds are not signed. [Installing](#installing) says
+  what each OS asks on first launch.
 - **No auto-update.** Install a newer build over the old one.
 - **Windows is build-tested only.** The installer is built and the packaged app
   starts in CI. Agent operations on a Windows host have no test coverage.
@@ -142,8 +182,24 @@ the absolute path of your checkout in the server's configuration.
 
 Build each OS on that OS. The [`desktop` workflow](../.github/workflows/desktop.yml)
 does this on every push to `main` and every `v*` tag, and uploads the
-installers as workflow artifacts, which GitHub keeps for 14 days. A tag shaped
-like `v1.2.3` sets the installers' version. Nothing is published to a release page.
+installers as workflow artifacts, which GitHub keeps for 14 days.
+
+### Releasing
+
+Push a tag shaped like `v1.2.3` on the commit to release. The tag sets the
+installers' version. Once all three builds pass their smoke tests, the workflow
+publishes the installers and a `SHA256SUMS` file to a GitHub Release for that
+tag, under the fixed names in [Installing](#installing). The release takes the
+Latest flag when no published stable release has a higher version, and the
+download links read the Latest release, so they serve the new build from then
+on. A backport of an older version is published and leaves Latest alone.
+
+A tag with a suffix, such as `v1.2.3-rc.1`, publishes a pre-release and leaves
+Latest alone. A `v*` tag of any other shape fails the publish step. Pushes to
+`main`, pull requests and manual runs publish nothing.
+
+Any other release in this repository must leave the Latest flag alone, or the
+download links break: create it with `gh release create <tag> --latest=false`.
 
 ### Smoke test
 

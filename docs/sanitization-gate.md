@@ -199,7 +199,11 @@ are never interpolated into a shell command.
 1. Change the script and its tests here (red, then green).
 2. Bump `GATE_VERSION` in the script **and** the `gate_ref` default in
    `sanitization-gate.yml` to the same `sanitization-gate-vX.Y.Z`.
-3. Merge, then tag the merge commit `sanitization-gate-vX.Y.Z`.
+3. Merge, then tag the merge commit `sanitization-gate-vX.Y.Z`. A GitHub
+   Release for the tag is optional. Create one with
+   `gh release create sanitization-gate-vX.Y.Z --latest=false`: the Latest
+   flag belongs to the [desktop release](desktop.md#releasing), whose download
+   links depend on it.
 4. Bump each consumer's `uses: …@` pin and its launcher's `GATE_TAG`.
 
 The workflow's version guard fails a run whose tag and script disagree.
