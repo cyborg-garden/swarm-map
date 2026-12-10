@@ -14,6 +14,7 @@
 //   node lib/lab/pi-discord/cli.ts receipts --config <file> [--last 20]
 //   node lib/lab/pi-discord/cli.ts consent  --config <file> [--paste] [--replace]   Colibri: get the sign-in grant
 //   node lib/lab/pi-discord/cli.ts revoke   --config <file> [--local]               Colibri: end it
+//   ... consent|revoke ... --json-lines     the same, said as one JSON event to a line, for a program
 //
 // The config holds ids and limits (config.example.json). The bot token and
 // the model key are read from two files, named by SMLAB_DISCORD_TOKEN_FILE
@@ -27,7 +28,7 @@ import { createInterface } from 'node:readline/promises'
 import { botsLine, channelIdsOf, channelRulesOf, chatOf, harnessLines, harnessOf, parseConfig, policyFor, reducedRoomsOf, statusLine, toolsLine, type LabConfig } from './config.ts'
 import { DEFAULT_HARNESS, isLauncherHarness, LAUNCHER_HARNESSES } from './harnesses.ts'
 import { startRefusal } from './surfaces.ts'
-import { consentCommand, DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, refusalOf, revokeCommand, surfaceStatusLines, withCode, type GrantCommand } from './colibri.ts'
+import { consentCommand, consentForProgram, DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, refusalOf, revokeCommand, revokeEvents, surfaceStatusLines, withCode, type GrantCommand, type GrantEvent } from './colibri.ts'
 import { alive, onSignal, prepareStateDir, readRun, REPO_ROOT, sealChecks, start, startStatusFor, stopRun, type Check } from './launch.ts'
 import { buildImages, dockerProblems, docker, launcherImages } from './cell.ts'
 import { MODEL_KEY_FILE_ENV, readSecretFile, SEARCH_KEY_FILE_ENV, secretFileProblem, TOKEN_FILE_ENV } from './secrets.ts'
@@ -215,7 +216,21 @@ function grantCommand(name: string): GrantCommand {
   return { colibri: config.colibri, env: process.env, repoRoot: REPO_ROOT, say }
 }
 
+// For a program (`--json-lines`): events on stdout, one JSON object to a line, and nothing else there.
+const jsonLines = rest.includes('--json-lines')
+const emit = (event: GrantEvent): void => { say(JSON.stringify(event)) }
+
+/** `consent --json-lines`: see `consentForProgram`. It ends with code 0 only when the grant was stored. */
+async function consentJsonLines(): Promise<never> {
+  if (rest.includes('--paste')) fail('consent: --json-lines takes the answer on this machine, and no --paste', 2)
+  const { say: _say, ...o } = grantCommand('consent')
+  void _say
+  const stored = await consentForProgram({ ...o, replace: rest.includes('--replace'), emit, said: (line) => console.error(`consent: ${line}`) })
+  return process.exit(stored ? 0 : 1)
+}
+
 async function consent(): Promise<void> {
+  if (jsonLines) await consentJsonLines()
   const o = grantCommand('consent')
   // On a machine with no browser, the address the browser ends on is read here instead of listened for.
   const paste = !rest.includes('--paste') ? undefined : async (signal: AbortSignal): Promise<string> => {
@@ -226,6 +241,11 @@ async function consent(): Promise<void> {
 }
 
 async function revoke(): Promise<void> {
+  if (jsonLines) {
+    const { say: _say, ...o } = grantCommand('revoke')
+    void _say
+    process.exit(await revokeEvents({ ...o, local: rest.includes('--local'), emit, said: (line) => console.error(`revoke: ${line}`) }) ? 0 : 1)
+  }
   try { await revokeCommand({ ...grantCommand('revoke'), local: rest.includes('--local') }) } catch (err) { fail(`revoke: ${(err as Error).message}`) }
 }
 

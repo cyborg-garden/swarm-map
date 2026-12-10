@@ -38,6 +38,60 @@ export const CONSENT_WAIT_MS = 300_000
 // What an account or a room key may be made of, so that neither can add a part to the scope.
 const SCOPE_SAFE = /^[A-Za-z0-9._:-]+$/
 
+/**
+ * Why a consent left no grant stored, as one word that stays the same when the sentence beside it
+ * is reworded. A program reads the word, never the sentence. The first five and `not-stored` are
+ * given by the command that stores the grant (`consentCommand`); the rest by `obtainConsent`.
+ */
+export const CONSENT_FAILURES = [
+  /** One of the two files, or the folder that holds them, is not a fit place for a secret. */
+  'secret-files',
+  /** Another process holds the grant, or the lock beside it cannot be read. */
+  'locked',
+  /** A grant is already stored, and nothing asked for it to be replaced. */
+  'already-stored',
+  /** Asked to replace a stored grant that cannot be read, or whose key cannot. Nothing was changed. */
+  'stored-unusable',
+  /** Asked to replace a stored grant that the server did not confirm as ended. Nothing was changed. */
+  'not-ended',
+  /** The sign-in server of the agent account was not found, or does not say who it is. */
+  'server-not-found',
+  /** The sign-in server lacks something consent needs, or refused the request or the code, or issued nothing to keep. */
+  'server-refused',
+  /** The listener on 127.0.0.1 could not be opened. */
+  'listener',
+  /** No answer came back in time. */
+  'timed-out',
+  /** The person said no at the consent page, or the server sent an error back in their place. */
+  'denied',
+  /** The answer is not to this request, or not from the server that was found: its state or its issuer does not match. */
+  'answer-mismatch',
+  /** Consent was given by another account than the agent's. */
+  'wrong-account',
+  /** The grant came back for more, or for less, than was asked. */
+  'scope',
+  /** A grant was issued and could not be written to its file. */
+  'not-stored',
+  /** The command was told to stop before an answer came back. */
+  'interrupted',
+  /** Anything else. */
+  'failed',
+] as const
+export type ConsentFailure = (typeof CONSENT_FAILURES)[number]
+
+/** A consent that left no grant, with its word. The message is the sentence, as before. */
+export class ConsentFailed extends Error {
+  readonly code: ConsentFailure
+  constructor(code: ConsentFailure, message: string) {
+    super(message)
+    this.name = 'ConsentFailed'
+    this.code = code
+  }
+}
+
+/** The word a failed consent carries. One that carries none is `failed`. */
+export const consentFailureOf = (err: unknown): ConsentFailure => (err instanceof ConsentFailed ? err.code : 'failed')
+
 /** The community's members space, which the grant may read for roles and never write. */
 export function membersSpaceOf(space: string): string {
   const ref = parseSpace(space)
@@ -132,6 +186,12 @@ export interface ConsentOptions extends Net {
   paste?: (signal: AbortSignal) => Promise<string>
   /** How long to wait for the answer. Default `CONSENT_WAIT_MS`. */
   waitMs?: number
+  /**
+   * Stops the consent while nothing has been issued: before the request is pushed, and while the
+   * answer is waited for. Once an answer is in hand it is seen through, so that a grant the server
+   * issues is stored or ended and never left.
+   */
+  signal?: AbortSignal
 }
 
 /** What a consent yields. Both `grant` and `dpopKey` are secrets. */
@@ -216,12 +276,22 @@ export async function obtainConsent(opts: ConsentOptions): Promise<Consent> {
   const get = (url: string, o: { maxBytes: number; anyAddress?: boolean }): Promise<HttpAnswer> => send(url, { method: 'GET', headers: { accept: 'application/json' }, ...o })
 
   // Where this account signs in: found from the account's own document, by the transport's rules.
-  const account = await readAccount(opts.did, { plc: (opts.plcUrl ?? 'https://plc.directory').replace(/\/+$/, ''), allowLoopbackHttp }, get).catch(() => undefined)
-  if (!account) throw new Error('colibri consent: the server of the agent account could not be found')
-  const at = await oauthEndpoints(account.pds, get)
-  if (!at.pushed || !at.authorization) throw new Error('colibri consent: the sign-in server does not say where to ask for consent')
+  // Told to stop: nothing has been issued until an answer is traded, so everything before that is simply left.
+  const stopped = new Promise<never>((_, reject) => {
+    const stop = (): void => reject(new ConsentFailed('interrupted', 'colibri consent: stopped before an answer came back. Nothing was issued'))
+    if (opts.signal?.aborted) stop(); else opts.signal?.addEventListener('abort', stop, { once: true })
+  })
+  stopped.catch(() => {})
+  const unlessStopped = <T>(work: Promise<T>): Promise<T> => Promise.race([work, stopped])
+  /** A failure with no word of its own is given this one. The sentence is kept. */
+  const as = (code: ConsentFailure) => (err: unknown): never => { throw err instanceof ConsentFailed ? err : new ConsentFailed(code, (err as Error).message) }
+
+  const account = await unlessStopped(readAccount(opts.did, { plc: (opts.plcUrl ?? 'https://plc.directory').replace(/\/+$/, ''), allowLoopbackHttp }, get).catch(() => undefined))
+  if (!account) throw new ConsentFailed('server-not-found', 'colibri consent: the server of the agent account could not be found')
+  const at = await unlessStopped(oauthEndpoints(account.pds, get)).catch(as('server-not-found'))
+  if (!at.pushed || !at.authorization) throw new ConsentFailed('server-refused', 'colibri consent: the sign-in server does not say where to ask for consent')
   // Without a way to end a grant, one that turns out wrong could not be taken back. Nothing is asked for then.
-  if (!at.revocation) throw new Error('colibri consent: the sign-in server has no way to end a grant, so none is asked for')
+  if (!at.revocation) throw new ConsentFailed('server-refused', 'colibri consent: the sign-in server has no way to end a grant, so none is asked for')
 
   const key: P256 = newP256()
   const nonces = new Map<string, string>()
@@ -243,52 +313,53 @@ export async function obtainConsent(opts: ConsentOptions): Promise<Consent> {
   }
 
   const state = b64u(randomBytes(16))
-  const listener = opts.paste ? undefined : await redirectListener(state)
+  const listener = opts.paste ? undefined : await redirectListener(state).catch(() => { throw new ConsentFailed('listener', 'colibri consent: the listener on 127.0.0.1 could not be opened, so no answer could be taken. Nothing was asked') })
   const waiting = new AbortController()
   let timer: NodeJS.Timeout | undefined
   try {
     const redirectUri = `${REDIRECT_HOST}${listener ? `:${listener.port}` : ''}${REDIRECT_PATH}`
     const verifier = b64u(randomBytes(32))
-    const par = await proven(at.pushed, {
+    const par = await unlessStopped(proven(at.pushed, {
       client_id: clientId, redirect_uri: redirectUri, response_type: 'code', response_mode: 'query', scope, state,
       code_challenge: b64u(createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256', login_hint: opts.did,
-    })
+    })).catch(as('server-refused'))
     const requestUri = par.status >= 200 && par.status < 300 ? object(par.text)?.request_uri : undefined
-    if (typeof requestUri !== 'string' || requestUri.length > 2000) throw new Error(`colibri consent: the sign-in server did not take the request (status ${par.status}${par.status >= 400 ? ` ${errorCode(object(par.text)?.error)}` : ''})`)
+    if (typeof requestUri !== 'string' || requestUri.length > 2000) throw new ConsentFailed('server-refused', `colibri consent: the sign-in server did not take the request (status ${par.status}${par.status >= 400 ? ` ${errorCode(object(par.text)?.error)}` : ''})`)
     opts.show(`${at.authorization}${at.authorization.includes('?') ? '&' : '?'}${new URLSearchParams({ client_id: clientId, request_uri: requestUri }).toString()}`, { redirectUri })
 
     const waitMs = opts.waitMs ?? CONSENT_WAIT_MS
     const late = new Promise<never>((_, reject) => {
-      waiting.signal.addEventListener('abort', () => reject(new Error('colibri consent: no answer came back in time. Nothing was issued')), { once: true })
+      waiting.signal.addEventListener('abort', () => reject(new ConsentFailed('timed-out', 'colibri consent: no answer came back in time. Nothing was issued')), { once: true })
     })
     timer = setTimeout(() => waiting.abort(), waitMs)
-    const q = await Promise.race([listener ? listener.answer : (opts.paste as NonNullable<ConsentOptions['paste']>)(waiting.signal).then(pasted), late])
+    const q = await Promise.race([listener ? listener.answer : (opts.paste as NonNullable<ConsentOptions['paste']>)(waiting.signal).then(pasted), late, stopped])
     clearTimeout(timer)
 
     // The answer must be to this request and from the server that was found, before its code is used anywhere.
-    if (q.get('state') !== state) throw new Error('colibri consent: the answer is not to this request (its state does not match). Its code was not used')
-    if ((q.get('iss') ?? '').replace(/\/$/, '') !== at.issuer) throw new Error('colibri consent: the answer does not come from the sign-in server of this account (its issuer does not match). Its code was not used')
-    if (q.has('error')) throw new Error(`colibri consent: consent was not given (${errorCode(q.get('error'))})`)
+    if (q.get('state') !== state) throw new ConsentFailed('answer-mismatch', 'colibri consent: the answer is not to this request (its state does not match). Its code was not used')
+    if ((q.get('iss') ?? '').replace(/\/$/, '') !== at.issuer) throw new ConsentFailed('answer-mismatch', 'colibri consent: the answer does not come from the sign-in server of this account (its issuer does not match). Its code was not used')
+    if (q.has('error')) throw new ConsentFailed('denied', `colibri consent: consent was not given (${errorCode(q.get('error'))})`)
     const code = q.get('code')
-    if (!code) throw new Error('colibri consent: the answer carries no code')
+    if (!code) throw new ConsentFailed('server-refused', 'colibri consent: the answer carries no code')
 
-    const res = await proven(at.token, { grant_type: 'authorization_code', code, redirect_uri: redirectUri, client_id: clientId, code_verifier: verifier })
+    const res = await proven(at.token, { grant_type: 'authorization_code', code, redirect_uri: redirectUri, client_id: clientId, code_verifier: verifier }).catch(as('server-refused'))
     const b = object(res.text)
-    if (res.status < 200 || res.status >= 300 || !b) throw new Error(`colibri consent: the code was not taken (status ${res.status}${b ? ` ${errorCode(b.error)}` : ''})`)
+    if (res.status < 200 || res.status >= 300 || !b) throw new ConsentFailed('server-refused', `colibri consent: the code was not taken (status ${res.status}${b ? ` ${errorCode(b.error)}` : ''})`)
     const grant = typeof b.refresh_token === 'string' ? b.refresh_token : undefined
     const issued = grant ?? (typeof b.access_token === 'string' ? b.access_token : undefined)
-    const why = !grant ? 'the sign-in server issued no grant to keep'
-      : String(b.token_type ?? '').toLowerCase() !== 'dpop' ? 'the grant is not bound to the key'
-        : b.sub !== opts.did ? 'consent was given by another account than the agent\'s'
-          : grantScopeProblem(String(b.scope ?? ''), opts.space)
-    if (why !== undefined) {
+    const unfit: [ConsentFailure, string] | undefined = !grant ? ['server-refused', 'the sign-in server issued no grant to keep']
+      : String(b.token_type ?? '').toLowerCase() !== 'dpop' ? ['server-refused', 'the grant is not bound to the key']
+        : b.sub !== opts.did ? ['wrong-account', 'consent was given by another account than the agent\'s']
+          : ((problem) => (problem === undefined ? undefined : ['scope', problem] as [ConsentFailure, string]))(grantScopeProblem(String(b.scope ?? ''), opts.space))
+    if (unfit !== undefined) {
+      const [word, why] = unfit
       const dpopKey = key.privateKey.export({ format: 'jwk' })
       let ended = 'Nothing was issued that could be ended'
       if (issued) {
         ended = await endGrant({ did: opts.did, clientId, grant: issued, dpopKey, plcUrl: opts.plcUrl, allowLoopbackHttp, resolve: opts.resolve, env: opts.env, timeoutMs })
           .then(() => 'What was issued has been ended at the server', (err: Error) => `What was issued could NOT be ended at the server (${err.message}); end it from the account's own settings`)
       }
-      throw new Error(`colibri consent: ${why}. ${ended}`)
+      throw new ConsentFailed(word, `colibri consent: ${why}. ${ended}`)
     }
     return { grant: grant as string, dpopKey: key.privateKey.export({ format: 'jwk' }), scope: String(b.scope), clientId }
   } finally {
