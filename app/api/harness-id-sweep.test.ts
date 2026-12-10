@@ -173,6 +173,7 @@ const OTHER_FIELDS: Record<string, string> = {
   './harnesses/[id]/door/receipts/route.ts': '?last',
   './harnesses/[id]/door/rules/route.ts': 'rules secrets version',
   './harnesses/[id]/door/memory/route.ts': '?all ?room files room',
+  './harnesses/[id]/door/revoke/route.ts': 'local',
   './harnesses/[id]/image/route.ts': 'imageRef',
   './harnesses/[id]/logs/route.ts': '?lines ?source',
   './harnesses/[id]/models/route.ts': 'cascade chain expected_chain expected_fallback_providers fallback_providers model provider set_primary',
@@ -188,7 +189,7 @@ const OTHER_FIELDS: Record<string, string> = {
   './harnesses/[id]/tools/route.ts': 'tools',
   './harnesses/[id]/tuning/route.ts': 'expected values',
   './harnesses/[id]/usecase/reapply/route.ts': 'templateId',
-  './harnesses/door/route.ts': 'name runtime description',
+  './harnesses/door/route.ts': 'name runtime description surface',
   './harnesses/create/route.ts': 'action channel keyId models name packs platform provider surface',
   './harnesses/import/route.ts': 'action dataDir keyId name packs provider surface',
   './harnesses/restart-running/route.ts': 'force',
@@ -299,6 +300,9 @@ const SERVES_DOOR = new Set([
   './harnesses/[id]/door/receipts/route.ts',
   './harnesses/[id]/door/memory/route.ts',
   './harnesses/[id]/door/memory/download/route.ts',
+  './harnesses/[id]/door/colibri/route.ts',
+  './harnesses/[id]/door/consent/route.ts',
+  './harnesses/[id]/door/revoke/route.ts',
 ])
 // The sweep stubs fs writes; the stored rows are put in place with the real one.
 const realWriteFileSync = fs.writeFileSync
@@ -338,7 +342,8 @@ afterEach(() => {
 function request(method: string, body: unknown = {}): Request {
   const url = 'http://localhost/api/sweep?deleteFiles=true&platform=signal&userId=u&chatId=c'
   if (method === 'GET') return new Request(url)
-  return new Request(url, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  // The header a page sends to sign a door agent's bot in or out: without it those routes stop before any service.
+  return new Request(url, { method, headers: { 'content-type': 'application/json', 'x-sm-door': 'sign-in' }, body: JSON.stringify(body) })
 }
 
 async function handlers(file: string): Promise<Array<[string, Handler]>> {

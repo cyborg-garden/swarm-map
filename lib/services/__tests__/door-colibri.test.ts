@@ -19,7 +19,7 @@ import { parseConfig, policyFor } from '@/lib/lab/pi-discord/config'
 import { AuditService } from '../audit'
 import { DoorAgentService, DoorError } from '../door-agents'
 import {
-  COLIBRI_GUIDANCE, COLIBRI_NOT_OFFERED, COLIBRI_OFF, COLIBRI_SWITCH, colibriCodesIn, colibriEnabled, colibriGrantCommand, colibriRoomView, colibriSecretFiles,
+  COLIBRI_GUIDANCE, COLIBRI_NOT_OFFERED, COLIBRI_OFF, COLIBRI_SWITCH, colibriCodesIn, colibriEnabled, colibriRoomView, colibriSecretFiles,
   prepareColibriSecrets, SIGN_IN_FIRST,
 } from '../door-colibri'
 import type { DoorLauncher } from '../door-launcher'
@@ -469,13 +469,14 @@ describe('the sign-in files of a Colibri agent', () => {
     expect(calls).toEqual([])
   })
 
-  it('an agent whose grant is still stored is not removed: the refusal gives the command that ends it', async () => {
+  it('an agent whose grant is still stored is not removed: the refusal says to sign the bot out first, and names no file', async () => {
     const w = world()
     await filledColibri(w)
     w.signIn()
     const err = await refusal(() => w.svc.remove('h_pi_one'))
     expect(err.status).toBe(409)
-    expect(err.details).toEqual([colibriGrantCommand('revoke', w.files(), { node: '/fake/node', cli: '/fake/repo/lib/lab/pi-discord/cli.ts', configPath: w.paths().config })])
+    expect(err.message).toContain('Sign the bot out first, then remove the agent')
+    expect([err.details, err.message.includes(w.dataDir)]).toEqual([undefined, false])
     expect(fs.existsSync(w.files().grantFile)).toBe(true)
     // As `revoke` leaves it: the grant file gone, the key file left.
     fs.rmSync(w.files().grantFile)

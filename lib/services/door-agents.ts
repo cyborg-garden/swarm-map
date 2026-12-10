@@ -36,14 +36,17 @@ import { monthOf } from '@/lib/door/spend-ledger'
 import { parseConfig, policyFor, reducedRoomsOf, systemPromptFor } from '@/lib/lab/pi-discord/config'
 import { SEARCH_KEY_FILE_ENV } from '@/lib/lab/pi-discord/secrets'
 import { harnessFacts, isLauncherHarness, LAUNCHER_HARNESSES } from '@/lib/lab/pi-discord/harnesses'
+import { CONSENT_FAILURES, CONSENT_WAIT_MS, type ConsentFailure } from '@/lib/door/connectors/colibri-consent'
+import { REVOKE_FAILURES, type RevokeFailure } from '@/lib/lab/pi-discord/colibri'
 import { doorAgentName, doorNameClash, doorNameTaken } from '@/lib/door-agent-name'
 import type { Harness } from '@/lib/types'
 import { SYSTEM_ACTOR, type ActorOpts, type AuditService } from './audit'
-import type { DoorLauncher, SupervisedApp } from './door-launcher'
+import type { DoorLauncher, GrantChild, LauncherGrantEvent, SupervisedApp } from './door-launcher'
 import { tailLogFile } from './harness'
 import {
   COLIBRI_GUIDANCE, COLIBRI_NOT_OFFERED, colibriCodesIn, colibriEnabled, colibriGrantCommand, colibriRoomView, colibriSecretEnv, colibriSecretFiles, colibriSignedIn,
-  prepareColibriSecrets, SIGN_IN_FIRST, type ColibriRoomView, type ColibriSecretFiles,
+  colibriPageLines, colibriPageSecretProblems, colibriSecretPlaceProblems, CONSENT_BAD_ADDRESS, CONSENT_GUIDANCE, consentUrlProblem, prepareColibriSecrets, REVOKE_GUIDANCE, SIGN_IN_FIRST,
+  type ColibriConsentView, type ColibriRoomView, type ColibriSecretFiles, type ColibriSignOutView,
 } from './door-colibri'
 import {
   checkRecordInput, doorAgentPaths, draftColibriRecord, draftRecord, isColibriRecord, renderConfig, renderStartScript, rulesProblems, secretProblems,
@@ -112,6 +115,38 @@ export interface DoorMemoryView {
 
 type Row = { id?: string; name?: string; runtime?: string | null }
 
+/** How the waits of a sign-in as the bot are set. The defaults are the ones a real sign-in runs on; tests shorten them. */
+export interface ConsentSettings {
+  /** Tests only: hand on a consent page over plain http on 127.0.0.1 or localhost. Default false. */
+  allowLoopbackUrl?: boolean
+  /** How long the child has to give the address of the consent page. Default one minute. */
+  startWaitMs?: number
+  /** How long the child may run in all before it is ended. Default the launcher's own limit and a minute. */
+  waitMs?: number
+  /** How long a cancelled child has to stop by itself before it is ended. Default 45 seconds. */
+  cancelWaitMs?: number
+}
+
+/** One sign-in as the bot, under way or ended, kept in memory by agent id. It holds words and the consent page's address: no secret. */
+interface ConsentJob {
+  state: 'starting' | Exclude<ColibriConsentView['state'], 'none'>
+  url?: string
+  code?: ConsentFailure | 'bad-address'
+  startedAt: string
+  endedAt?: string
+  who: string
+  /** The last word the child gave of how it ended. */
+  said?: 'stored' | { failed: string }
+  cancelled: boolean
+  overran: boolean
+  badAddress: boolean
+  child?: GrantChild
+  /** Settles when the child has ended and the state is final. */
+  over: Promise<void>
+}
+
+const CONSENT_UNDER_WAY = 'A sign-in as the bot is under way for this agent. Finish it in the browser, or cancel it, then try again'
+
 /**
  * Whether an agent already answers to `name`: a stored row, or a Hermes agent
  * that is listed from its running container and has no stored row. Without
@@ -136,11 +171,15 @@ export class DoorAgentService implements DoorRuntimeAdapter {
   private nameTaken: (name: string) => boolean
   // One change at a time per agent: a dry run takes a while.
   private busy = new Set<string>()
+  // The sign-in as the bot of each agent on Colibri that had one since Swarm Map came up. One at a time per agent.
+  private consents = new Map<string, ConsentJob>()
+  private consentSettings: Required<ConsentSettings>
 
   constructor(o: {
     storage: Storage; audit: AuditService; dataDir: string; launcher: DoorLauncher
-    repoRoot: string; nameTaken: (name: string) => boolean; now?: () => Date
+    repoRoot: string; nameTaken: (name: string) => boolean; now?: () => Date; consent?: ConsentSettings
   }) {
+    this.consentSettings = { allowLoopbackUrl: false, startWaitMs: 60_000, waitMs: CONSENT_WAIT_MS + 60_000, cancelWaitMs: 45_000, ...o.consent }
     this.storage = o.storage
     this.audit = o.audit
     this.dataDir = o.dataDir
@@ -308,17 +347,20 @@ export class DoorAgentService implements DoorRuntimeAdapter {
    * Stop the door, then forget the record, its folder and the fleet row. The secret files are not touched.
    * An agent on Colibri keeps its grant in that folder, and a grant that is only deleted is still good at
    * the account's server with nothing left here to end it. So while one is stored the agent is not removed:
-   * the launcher's `revoke` ends it first.
+   * the bot is signed out first (`revoke`). Nor while a sign-in is under way, whose child writes into that folder.
    */
   async remove(id: string, opts: ActorOpts = {}): Promise<{ removed: true }> {
     const row = this.doorRow(id)
     return this.exclusive(id, async () => {
       const record = this.readRecord(id)
+      this.refuseDuringConsent(id)
       if (fs.existsSync(this.signInFiles(id).grantFile)) {
-        throw new DoorError(409, 'Not removed. A sign-in as the bot is still stored for this agent, and removing it here would leave it good at the account\'s server with nothing to end it. End it first with the launcher\'s `revoke` (docs/lab/colibri.md), then remove the agent', [this.grantCommand('revoke', id)])
+        throw new DoorError(409, 'Not removed. A sign-in as the bot is still stored for this agent, and removing it here would leave it good at the account\'s server with nothing to end it. Sign the bot out first, then remove the agent')
       }
       if (record && rulesProblems(record).length === 0) await this.stopDoor(record)
       fs.rmSync(doorAgentPaths(this.dataDir, id).dir, { recursive: true, force: true })
+      // What is remembered of its last sign-in goes with it: an agent made again under this name has none.
+      this.consents.delete(id)
       this.storage.write(HARNESSES_FILE, this.storage.read<Row[]>(HARNESSES_FILE, []).filter((r) => r?.id !== id))
       this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'door:remove', target: record?.name ?? row.name ?? id })
       return { removed: true as const }
@@ -470,9 +512,231 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     }
   }
 
+  /**
+   * `colibriView` as a page is given it, with how a sign-in stands. A page signs the bot in and out
+   * through the service, so it is given no sign-in command, no path to the grant or its key, and no
+   * text of the launcher's: a line of a dry run is its word and what to do next, or one fixed sentence.
+   * The supervisor command is given as on a Discord page, and names the start script and the log.
+   */
+  colibriPage(id: string): Omit<ColibriAgentView, 'colibri' | 'supervisor'> & {
+    supervisor: { command: string }
+    colibri: { signIn: { stored: boolean }; consent: ColibriConsentView; room: ColibriRoomView | null }
+  } {
+    const view = this.colibriView(id)
+    const place = colibriSecretPlaceProblems(this.signInFiles(id), this.repoRoot)
+    return {
+      ...view,
+      dryRun: view.dryRun ? { ...view.dryRun, lines: colibriPageLines(view.dryRun.lines, { ready: view.dryRun.result === 'ready' }) } : null,
+      problems: { rules: view.problems.rules, secrets: colibriPageSecretProblems(view.problems.secrets, place) },
+      supervisor: { command: view.supervisor.command },
+      colibri: { signIn: { stored: view.colibri.signIn.stored }, consent: this.consentViewOf(id), room: view.colibri.room },
+    }
+  }
+
   /** The launcher's `consent` or `revoke` for an agent on Colibri, on the rendered config and the two files. */
   private grantCommand(command: 'consent' | 'revoke', id: string): string {
     return colibriGrantCommand(command, this.signInFiles(id), { ...this.launcher.command(), configPath: doorAgentPaths(this.dataDir, id).config })
+  }
+
+  // --- signing in as the bot, and signing it out (Colibri) ----------------------
+
+  /** The record of an agent on Colibri, where the switch is on. Refused as `colibriView` is. */
+  private colibriRecord(id: string): ColibriDoorRecord {
+    const record = this.stored(id)
+    if (!isColibriRecord(record)) throw new DoorError(409, 'This agent is on Discord. Its bot signs in with a token file, not here')
+    const off = surfaceProblem(record)
+    if (off !== undefined) throw new DoorError(409, off)
+    return record
+  }
+
+  private consentUnderWay(id: string): boolean {
+    const state = this.consents.get(id)?.state
+    return state === 'starting' || state === 'waiting'
+  }
+
+  /** While a sign-in is under way its child holds the grant's lock and writes into the agent's folder. */
+  private refuseDuringConsent(id: string): void {
+    if (this.consentUnderWay(id)) throw new DoorError(409, CONSENT_UNDER_WAY)
+  }
+
+  private consentViewOf(id: string): ColibriConsentView {
+    const signedIn = colibriSignedIn(this.signInFiles(id))
+    const job = this.consents.get(id)
+    if (!job) return { state: 'none', signedIn }
+    return {
+      // A child that has not said anything yet is waited for like one that has.
+      state: job.state === 'starting' ? 'waiting' : job.state,
+      ...(job.state === 'waiting' && job.url !== undefined ? { url: job.url } : {}),
+      ...(job.code !== undefined ? { code: job.code, guidance: job.code === 'bad-address' ? CONSENT_BAD_ADDRESS : CONSENT_GUIDANCE[job.code] } : {}),
+      startedAt: job.startedAt,
+      ...(job.endedAt !== undefined ? { endedAt: job.endedAt } : {}),
+      signedIn,
+    }
+  }
+
+  /** How the sign-in as the bot of an agent on Colibri stands: under way, or how the last one ended. */
+  consentState(id: string): ColibriConsentView {
+    this.colibriRecord(id)
+    return this.consentViewOf(id)
+  }
+
+  /**
+   * Start a sign-in as the bot: run the launcher's `consent` as a child, and answer once it has
+   * given the address of the consent page, or has failed. The child is not detached. It opens the
+   * listener on 127.0.0.1, takes the browser's answer, and writes the grant and its key itself:
+   * what comes back here is the address and, later, one word. One sign-in at a time per agent, none
+   * while its door runs, and none over a sign-in that is stored.
+   */
+  async consentStart(id: string, opts: ActorOpts = {}): Promise<ColibriConsentView> {
+    const record = this.colibriRecord(id)
+    return this.exclusive(id, async () => {
+      if (this.consentUnderWay(id)) throw new DoorError(409, 'Not started. A sign-in as the bot is already under way for this agent. Finish it in the browser, or cancel it')
+      const problems = rulesProblems(record)
+      if (problems.length > 0) throw new DoorError(422, 'Not started. Fill in the rules first', problems)
+      if (this.statusOf(id, record).state === 'running') throw new DoorError(409, 'Not started. Stop the agent first: its door is running on the sign-in that is stored')
+      const files = this.signInFiles(id)
+      if (fs.existsSync(files.grantFile)) throw new DoorError(409, 'Not started. A sign-in as the bot is already stored for this agent. Sign the bot out first, then sign in again')
+      const misplaced = prepareColibriSecrets(files, this.repoRoot)
+      if (misplaced.length > 0) throw new DoorError(422, 'Not started. The sign-in files cannot be kept where Swarm Map keeps its data', misplaced)
+      const consent = this.launcher.consent?.bind(this.launcher)
+      if (!consent) throw new DoorError(500, 'Not started. This launcher cannot sign in as the bot')
+      const noNode = this.launcher.nodeProblem()
+      if (noNode) throw new DoorError(422, 'Not started. Node cannot be used to run the launcher', [noNode])
+      const p = this.render(record)
+
+      const who = opts.who ?? SYSTEM_ACTOR
+      let known: () => void = () => {}
+      const firstWord = new Promise<void>((resolve) => { known = resolve })
+      let done: () => void = () => {}
+      const job: ConsentJob = {
+        state: 'starting', startedAt: this.now().toISOString(), who, cancelled: false, overran: false, badAddress: false,
+        over: new Promise<void>((resolve) => { done = resolve }),
+      }
+      this.consents.set(id, job)
+      const onEvent = (event: LauncherGrantEvent): void => {
+        if (event.event === 'url') {
+          // One address, the first, and only while none is known.
+          if (job.state !== 'starting' || job.badAddress) return
+          if (consentUrlProblem(event.url, { allowLoopback: this.consentSettings.allowLoopbackUrl }) !== undefined) {
+            job.badAddress = true
+            job.child?.kill('SIGTERM')
+            return
+          }
+          job.url = event.url
+          job.state = 'waiting'
+          this.audit.append({ who, what: 'door:sign-in', target: record.name, meta: { outcome: 'waiting' } })
+          known()
+        } else if (event.event === 'stored') job.said = 'stored'
+        // The first word of how it ended stands: a grant that was stored stays stored whatever is said after.
+        else if (event.event === 'failed' && job.said === undefined) job.said = { failed: event.code }
+      }
+      let child: GrantChild
+      try { child = consent({ configPath: p.config, env: colibriSecretEnv(files), onEvent }) } catch {
+        // No child was started, so there is no sign-in to wait for or to cancel.
+        this.consents.delete(id)
+        throw new DoorError(500, 'Not started. The launcher could not be run')
+      }
+      job.child = child
+      // An address that was refused before the child was in hand.
+      if (job.badAddress) child.kill('SIGTERM')
+      const limit = setTimeout(() => { job.overran = true; child.kill('SIGKILL') }, this.consentSettings.waitMs)
+      limit.unref?.()
+      void child.ended.then(() => {
+        clearTimeout(limit)
+        this.consentEnded(job, record.name)
+        known()
+        done()
+      })
+      // A child that says nothing for too long is ended: there is no address to wait at.
+      const slow = setTimeout(() => { if (job.state === 'starting') child.kill('SIGKILL') }, this.consentSettings.startWaitMs)
+      try { await firstWord } finally { clearTimeout(slow) }
+      return this.consentViewOf(id)
+    })
+  }
+
+  /** Say how a sign-in ended, from the last word its child gave and from what was done to the child here. */
+  private consentEnded(job: ConsentJob, name: string): void {
+    const word = (code: string): ConsentFailure => CONSENT_FAILURES.find((w) => w === code) ?? 'failed'
+    if (job.said === 'stored') job.state = 'stored'
+    else if (job.badAddress) { job.state = 'failed'; job.code = 'bad-address' }
+    else if (job.cancelled) job.state = 'cancelled'
+    else if (job.overran) { job.state = 'timed-out'; job.code = 'timed-out' }
+    else {
+      job.code = job.said ? word(job.said.failed) : 'failed'
+      job.state = job.code === 'timed-out' ? 'timed-out' : 'failed'
+    }
+    // The address is of no use once the sign-in has ended, and is not kept.
+    delete job.url
+    delete job.child
+    job.endedAt = this.now().toISOString()
+    // The actor the job was handed: whoever started the sign-in, or whoever cancelled it.
+    const { who } = job
+    this.audit.append({ who, what: 'door:sign-in', target: name, meta: { outcome: job.state, ...(job.code !== undefined ? { code: job.code } : {}) } })
+  }
+
+  /**
+   * Cancel a sign-in that is under way: the child is told to stop, and this waits until it has
+   * ended, so its listener is closed and the lock beside the grant is gone when this answers. A
+   * child that does not stop by itself is ended. With no sign-in under way nothing is changed.
+   */
+  async consentCancel(id: string, opts: ActorOpts = {}): Promise<ColibriConsentView> {
+    this.colibriRecord(id)
+    const job = this.consents.get(id)
+    if (job && this.consentUnderWay(id) && job.child) {
+      const child = job.child
+      job.cancelled = true
+      job.who = opts.who ?? SYSTEM_ACTOR
+      child.kill('SIGTERM')
+      const hard = setTimeout(() => child.kill('SIGKILL'), this.consentSettings.cancelWaitMs)
+      try { await job.over } finally { clearTimeout(hard) }
+    }
+    return this.consentViewOf(id)
+  }
+
+  /**
+   * Sign the bot out: run the launcher's `revoke`, which ends the stored grant at the account's
+   * server and then removes its file. Refused while the door runs, since the door is using it.
+   * Where the stored files are damaged the grant cannot be ended from here, and the answer says
+   * that clearing them on this machine is the next step. That is `revokeLocal`, and never done here.
+   */
+  revoke(id: string, opts: ActorOpts = {}): Promise<ColibriSignOutView> {
+    return this.signOut(id, false, opts)
+  }
+
+  /**
+   * Remove the grant file and the key file from this machine (the launcher's `revoke --local`).
+   * Nothing is asked of the server: a grant that was not ended before is still good there, and is
+   * ended from the bot account's own settings.
+   */
+  revokeLocal(id: string, opts: ActorOpts = {}): Promise<ColibriSignOutView> {
+    return this.signOut(id, true, opts)
+  }
+
+  private async signOut(id: string, local: boolean, opts: ActorOpts): Promise<ColibriSignOutView> {
+    const record = this.colibriRecord(id)
+    return this.exclusive(id, async () => {
+      this.refuseDuringConsent(id)
+      if (this.statusOf(id, record).state === 'running') throw new DoorError(409, 'Not signed out. Stop the agent first: its door is running on this sign-in')
+      const problems = rulesProblems(record)
+      if (problems.length > 0) throw new DoorError(422, 'Not signed out. Fill in the rules first', problems)
+      const revoke = this.launcher.revoke?.bind(this.launcher)
+      if (!revoke) throw new DoorError(500, 'Not signed out. This launcher cannot sign the bot out')
+      const noNode = this.launcher.nodeProblem()
+      if (noNode) throw new DoorError(422, 'Not signed out. Node cannot be used to run the launcher', [noNode])
+      const p = this.render(record)
+      const files = this.signInFiles(id)
+      const { events } = await revoke({ configPath: p.config, env: colibriSecretEnv(files), local })
+      const last = events[events.length - 1]
+      const signedIn = colibriSignedIn(files)
+      let view: ColibriSignOutView
+      if (last?.event === (local ? 'cleared' : 'revoked')) view = { outcome: local ? 'cleared' : 'revoked', signedIn }
+      else {
+        const code: RevokeFailure = last?.event === 'failed' ? (REVOKE_FAILURES.find((w) => w === last.code) ?? 'failed') : 'failed'
+        view = { outcome: 'failed', code, guidance: REVOKE_GUIDANCE[code], localClearing: !local && (code === 'grant-unreadable' || code === 'key-unreadable'), signedIn }
+      }
+      this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'door:sign-out', target: record.name, meta: { outcome: view.outcome, ...(view.outcome === 'failed' ? { code: view.code } : {}) } })
+      return view
+    })
   }
 
   private promptOf(record: StoredDoorRecord): string | null {
@@ -593,6 +857,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
       // An agent on Colibri is started only where the switch is on.
       const off = surfaceProblem(record)
       if (off !== undefined) throw new DoorError(409, `Not started. ${off}`)
+      this.refuseDuringConsent(id)
       const problems = rulesProblems(record)
       if (problems.length > 0) throw new DoorError(422, 'Not started. Fill in the rules first', problems)
       if (this.statusOf(id, record).state === 'running') throw new DoorError(409, 'This agent is already running')
@@ -639,6 +904,17 @@ export class DoorAgentService implements DoorRuntimeAdapter {
       if (checked.errors.length > 0) throw new DoorError(422, 'Not saved. The rules were refused', checked.errors)
       if (input.version !== current.version) {
         throw new DoorError(409, 'Not saved. The rules were changed somewhere else since this page loaded. Reload and try again')
+      }
+      // The child of a sign-in has read the config and holds the grant's lock: the rules stay as they are until it has ended.
+      if (this.consentUnderWay(id)) throw new DoorError(409, 'Not saved. A sign-in as the bot is under way for this agent. Finish it in the browser, or cancel it, then save again')
+      // A grant is for one account in one room, and it is used and ended at the server that the account
+      // directory names for that account. One that is stored would be left behind by a change of any of
+      // the three, good at the old server. Nothing else in the rules decides where a grant goes.
+      if (isColibriRecord(current) && fs.existsSync(this.signInFiles(id).grantFile)) {
+        const [was, next] = [current.rules.colibri, (checked.rules as ColibriDoorRecord['rules']).colibri]
+        if (was.did !== next.did || was.space !== next.space || was.plcUrl !== next.plcUrl) {
+          throw new DoorError(409, 'Not saved. The stored sign-in was given by the bot account for the room on record, and would not fit the new one. Sign the bot out first, then save again')
+        }
       }
       // The check held the rules to the record's own surface, so what is stored is a record of the same kind.
       const next = { ...current, rules: checked.rules!, secrets: checked.secrets!, version: current.version + 1, updatedAt: this.now().toISOString() } as StoredDoorRecord

@@ -449,8 +449,8 @@ agent's own account. Two commands of the launcher get and end it, and a start re
 stores below.
 
 ```sh
-node lib/lab/pi-discord/cli.ts consent --config <file> [--paste] [--replace]
-node lib/lab/pi-discord/cli.ts revoke  --config <file> [--local]
+node lib/lab/pi-discord/cli.ts consent --config <file> [--paste] [--replace] [--json-lines]
+node lib/lab/pi-discord/cli.ts revoke  --config <file> [--local] [--json-lines]
 ```
 
 The grant and the key it is bound to are kept in two files, each named by a variable, as the
@@ -523,6 +523,68 @@ one names a folder, it says so and removes nothing. A grant file that does not h
 one line can be neither used nor ended from here: `start`, `revoke` and `consent --replace` say
 so, and point to the account's own settings and then `revoke --local`.
 
+### A word for each failed sign-in
+
+Every way `consent` or `revoke` ends without doing what it was asked has one word beside its
+sentence, as a refused start has. The sentence is for a person and may be reworded; the word
+stays. A program reads the word and never the sentence.
+
+`consent` (`CONSENT_FAILURES` in `lib/door/connectors/colibri-consent.ts`):
+
+| Word | What it says |
+|---|---|
+| `secret-files` | One of the two files, or their folder, is not a fit place for a secret |
+| `locked` | Another process holds the grant, or the lock beside it cannot be read |
+| `already-stored` | A grant is stored, and `--replace` was not given |
+| `stored-unusable` | `--replace`: the stored grant, or its key, cannot be read. Nothing was changed |
+| `not-ended` | `--replace`: the server did not confirm that the stored grant is ended. Nothing was changed |
+| `server-not-found` | The sign-in server of the agent account was not found, or does not say who it is |
+| `server-refused` | The server lacks something consent needs, did not take the request or the code, or issued nothing to keep |
+| `listener` | The listener on 127.0.0.1 could not be opened |
+| `timed-out` | No answer came back within the five minutes |
+| `denied` | The person said no at the consent page |
+| `answer-mismatch` | The answer's `state` or issuer is not this request's |
+| `wrong-account` | Consent was given signed in as another account: the grant's `sub` is not the config's `did` |
+| `scope` | The grant came back for more than was asked, or for less |
+| `not-stored` | A grant was issued and could not be written to its file |
+| `interrupted` | The command was told to stop before an answer came back |
+| `failed` | Anything else |
+
+`revoke` (`REVOKE_FAILURES` in `lib/lab/pi-discord/colibri.ts`): `secret-files`, `no-grant`
+(no grant file is there), `grant-unreadable` (the file does not hold one grant on one line),
+`key-unreadable`, `locked`, `not-confirmed` (the server was not reached or did not confirm; the
+file is left), `nothing-stored` (`--local`, and neither file is there) and `failed`.
+
+### For a program: `--json-lines`
+
+With `--json-lines`, `consent` and `revoke` print one JSON object to a line on standard output,
+and nothing else there. What either prints without the flag is unchanged.
+
+```
+{"event":"url","url":"https://<the account's server>/oauth/authorize?client_id=...&request_uri=..."}
+{"event":"stored"}
+```
+
+- **`consent`** prints `url` once the consent page can be opened, then `stored`, or `failed`
+  with its word: `{"event":"failed","code":"wrong-account"}`. It ends with code 0 only when the
+  grant was stored. It takes no `--paste`.
+- **`revoke`** prints `revoked`, or `cleared` with `--local`, or `failed` with its word.
+- **What the address holds.** The consent page of the account's own server, with the client's
+  name (`client_id`, which spells out the room and what is asked for in it) and the server's
+  reference to the pushed request (`request_uri`). The code challenge, the `state` and the
+  redirect address went to the server in the pushed request and are not in it.
+- **Nothing secret.** No event holds a code, a `state`, a verifier, a grant, a key or a
+  sentence. The sentence of a failure goes to standard error, as it does without the flag, and
+  carries no secret there either.
+- **Told to stop.** On SIGINT or SIGTERM while nothing has been issued, `consent` closes its
+  listener, lets go of the lock, leaves no temp file, prints `failed` with `interrupted` and
+  ends with code 1. The same happens when its standard input is a pipe and that pipe closes, so
+  a program that runs it and then dies takes it along. Once an answer is in hand it is seen
+  through: the grant is stored or ended, and the last event says which.
+
+Swarm Map's dashboard runs the two commands this way
+(see [Signing in as the bot](dashboard-slice.md#signing-in-as-the-bot)).
+
 **The grant store** (`openGrantStore` in `lib/lab/pi-discord/colibri.ts`) is what a run reads
 the grant from and hands each new one to. The path names the file plainly: one with `.`, `..`
 or a doubled `/` in it is refused, so the folder that is looked at is the folder the write lands
@@ -594,6 +656,12 @@ on the answer, the listener, the pasted address, and that a refused grant is end
 through a crash and a held lock, how every temp file is opened, the folder's owner and a folder
 behind a link, the second look before a stale lock is cleared, the client's name in the key
 file, and the cursor store.
+`lib/lab/pi-discord/__tests__/colibri-grant-events.test.ts` covers the word each failed
+`consent` and `revoke` carries, and `--json-lines`: the events, that none holds a secret, a
+signal and a closed input while it waits, and its own time limit. The runs that reach the
+consent page are a child started by `lib/door/testing/grant-child.ts`, which allows the fake
+server on 127.0.0.1; the command line itself never does, and is run as far as the refusals that
+need no server.
 `lib/lab/pi-discord/__tests__/colibri-start.test.ts` covers a start as far as it goes without
 Docker: the launcher's surface for a Colibri config, on the fake, behind a real door with an
 echo in the cell's place. A message reaches the agent and the reply is posted; the one line of a first start, and each case

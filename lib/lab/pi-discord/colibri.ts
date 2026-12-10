@@ -22,13 +22,13 @@
 //
 // No grant or key is put in a log line or an error.
 import { randomBytes, type JsonWebKey } from 'node:crypto'
-import { closeSync, constants, fsyncSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs'
+import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs'
 import path from 'node:path'
-import { consentClientId, endGrant, obtainConsent, unnamedActionsClientId, type ConsentOptions } from '../../door/connectors/colibri-consent.ts'
+import { ConsentFailed, consentClientId, consentFailureOf, endGrant, obtainConsent, unnamedActionsClientId, type ConsentFailure, type ConsentOptions } from '../../door/connectors/colibri-consent.ts'
 import type { ColibriCursor, ColibriCursorStore, ColibriStatus } from '../../door/connectors/colibri.ts'
 import { writeFileAtomic } from '../../services/atomic-file.ts'
 import type { ColibriLabConfig } from './config.ts'
-import { readSecretFile, secretFileProblem, secretFileWriteProblem, secretFolderProblem } from './secrets.ts'
+import { readSecretFile, secretFilePlaceProblem, secretFileProblem, secretFileWriteProblem, secretFolderProblem } from './secrets.ts'
 
 /** The file that holds the grant. It is rewritten at every sign-in. */
 export const GRANT_FILE_ENV = 'SMLAB_COLIBRI_GRANT_FILE'
@@ -529,40 +529,88 @@ export interface GrantCommand {
 const exists = (file: string): boolean => { try { lstatSync(file); return true } catch { return false } }
 
 /**
+ * Why `revoke` ended or removed nothing, as one word that stays the same when the sentence beside
+ * it is reworded. A program reads the word, never the sentence.
+ */
+export const REVOKE_FAILURES = [
+  /** One of the two files, or the folder that holds them, is not a fit place for a secret. */
+  'secret-files',
+  /** No grant file is there: nothing is stored to end. */
+  'no-grant',
+  /** The grant file does not hold one grant on one line, so it can be neither used nor ended from here. */
+  'grant-unreadable',
+  /** The key the grant is bound to cannot be read, and a grant is ended with that key. */
+  'key-unreadable',
+  /** Another process holds the grant, or the lock beside it cannot be read. */
+  'locked',
+  /** The server could not be reached, or did not confirm that the grant is ended. The file is left. */
+  'not-confirmed',
+  /** `--local`: neither file is there. */
+  'nothing-stored',
+  /** Anything else. */
+  'failed',
+] as const
+export type RevokeFailure = (typeof REVOKE_FAILURES)[number]
+
+/** A `revoke` that ended or removed nothing, with its word. The message is the sentence, as before. */
+export class RevokeFailed extends Error {
+  readonly code: RevokeFailure
+  constructor(code: RevokeFailure, message: string) {
+    super(message)
+    this.name = 'RevokeFailed'
+    this.code = code
+  }
+}
+
+/** The word a failed revoke carries. One that carries none is `failed`. */
+export const revokeFailureOf = (err: unknown): RevokeFailure => (err instanceof RevokeFailed ? err.code : 'failed')
+
+/**
+ * Take the lock, or throw what `fail` makes of the refusal: `locked` where the lock is held or
+ * cannot be read, `failed` where the file system refused. The sentence is the lock's own.
+ */
+function lockOrSay(grantFile: string, fail: (code: 'locked' | 'failed', message: string) => Error): GrantLock {
+  try { return lockGrant(grantFile) } catch (err) {
+    throw fail(typeof (err as NodeJS.ErrnoException).code === 'string' ? 'failed' : 'locked', (err as Error).message)
+  }
+}
+
+/**
  * `consent`: get a grant for the config's one room and store it with its key. Throws with a plain
  * reason when nothing was stored. With a grant already stored it refuses, unless `replace`, which
  * ends the stored one at the server first.
  */
-export async function consentCommand(o: GrantCommand & { paste?: ConsentOptions['paste']; replace?: boolean }): Promise<void> {
+export async function consentCommand(o: GrantCommand & { paste?: ConsentOptions['paste']; replace?: boolean; signal?: AbortSignal; shown?: (url: string) => void }): Promise<void> {
   for (const name of [GRANT_FILE_ENV, DPOP_FILE_ENV]) {
     const problem = secretFileWriteProblem(name, o.env, o.repoRoot)
-    if (problem) throw new Error(problem)
+    if (problem) throw new ConsentFailed('secret-files', problem)
   }
   const grantFile = o.env[GRANT_FILE_ENV] as string
   const dpopFile = o.env[DPOP_FILE_ENV] as string
-  if (grantFile === dpopFile) throw new Error(`${GRANT_FILE_ENV} and ${DPOP_FILE_ENV} name the same file. Each secret has its own`)
+  if (grantFile === dpopFile) throw new ConsentFailed('secret-files', `${GRANT_FILE_ENV} and ${DPOP_FILE_ENV} name the same file. Each secret has its own`)
   const net = { plcUrl: o.colibri.plcUrl, env: o.env, ...o.net }
   const clientId = consentClientId(o.colibri.space)
-  const lock = lockGrant(grantFile)
+  const lock = lockOrSay(grantFile, (code, message) => new ConsentFailed(code, message))
   try {
     if (exists(grantFile)) {
-      if (!o.replace) throw new Error(`a grant is already stored (${GRANT_FILE_ENV}). Run revoke to end it, or consent --replace to end it and get a new one`)
+      if (!o.replace) throw new ConsentFailed('already-stored', `a grant is already stored (${GRANT_FILE_ENV}). Run revoke to end it, or consent --replace to end it and get a new one`)
       const unusable = grantFileProblem(o.env, o.repoRoot)
-      if (unusable) throw new Error(`${unusable}. Nothing was changed`)
+      if (unusable) throw new ConsentFailed('stored-unusable', `${unusable}. Nothing was changed`)
       const old = readSecretFile(GRANT_FILE_ENV, o.env, o.repoRoot)
       let oldKey: { key: JsonWebKey; clientId?: string }
-      try { oldKey = readKeyFile(o.env, o.repoRoot) } catch (err) { throw new Error(`${noKey(err as Error)}. Nothing was changed`) }
+      try { oldKey = readKeyFile(o.env, o.repoRoot) } catch (err) { throw new ConsentFailed('stored-unusable', `${noKey(err as Error)}. Nothing was changed`) }
       lock.confirm()
       // Ended under the name it was issued to, which is not always the one this config makes now.
       try { await endGrant({ ...net, did: o.colibri.did, clientId: oldKey.clientId ?? unnamedActionsClientId(o.colibri.space), grant: old, dpopKey: oldKey.key }) } catch (err) {
-        throw new Error(`the stored grant could not be ended at the server (${(err as Error).message}). Nothing was changed`)
+        throw new ConsentFailed('not-ended', `the stored grant could not be ended at the server (${(err as Error).message}). Nothing was changed`)
       }
       unlinkSync(grantFile)
       o.say('The stored grant is ended at the server, and its file is removed.')
     }
     const got = await obtainConsent({
-      ...net, did: o.colibri.did, space: o.colibri.space, paste: o.paste,
+      ...net, did: o.colibri.did, space: o.colibri.space, paste: o.paste, signal: o.signal,
       show: (url, how) => {
+        o.shown?.(url)
         o.say('Open this address in a browser and sign in as the agent account. It asks for one room: to read it, to make and remove its own messages and reactions, and to read who holds which role.')
         o.say('')
         o.say(`  ${url}`)
@@ -581,7 +629,7 @@ export async function consentCommand(o: GrantCommand & { paste?: ConsentOptions[
     } catch (err) {
       const ended = await endGrant({ ...net, did: o.colibri.did, clientId, grant: got.grant, dpopKey: got.dpopKey })
         .then(() => 'It has been ended at the server', (e: Error) => `It could NOT be ended at the server (${e.message}); end it from the account's own settings`)
-      throw new Error(`the grant could not be stored (${(err as Error).message}). ${ended}`)
+      throw new ConsentFailed('not-stored', `the grant could not be stored (${(err as Error).message}). ${ended}`)
     }
     o.say(`The grant is stored (${GRANT_FILE_ENV}), and the key it is bound to (${DPOP_FILE_ENV}). The agent signs in with them at its next start.`)
   } finally { lock.release() }
@@ -600,22 +648,22 @@ const noKey = (err: Error): string =>
 export async function revokeCommand(o: GrantCommand & { local?: boolean }): Promise<void> {
   for (const name of [GRANT_FILE_ENV, DPOP_FILE_ENV]) {
     const problem = secretFolderProblem(name, o.env)
-    if (problem) throw new Error(problem)
+    if (problem) throw new RevokeFailed('secret-files', problem)
   }
   const grantFile = o.env[GRANT_FILE_ENV] as string
   const dpopFile = o.env[DPOP_FILE_ENV] as string
   if (o.local) {
-    if (path.resolve(grantFile) === path.resolve(dpopFile)) throw new Error(`${GRANT_FILE_ENV} and ${DPOP_FILE_ENV} name the same file. Each secret has its own. Nothing was removed`)
+    if (path.resolve(grantFile) === path.resolve(dpopFile)) throw new RevokeFailed('secret-files', `${GRANT_FILE_ENV} and ${DPOP_FILE_ENV} name the same file. Each secret has its own. Nothing was removed`)
     // Looked at before anything is removed, so that it removes both or says why it removed neither.
     for (const [name, file] of [[GRANT_FILE_ENV, grantFile], [DPOP_FILE_ENV, dpopFile]]) {
       let stat
       try { stat = lstatSync(file) } catch { continue }
-      if (stat.isDirectory()) throw new Error(`${name} points at a folder, not a file. Nothing was removed`)
+      if (stat.isDirectory()) throw new RevokeFailed('secret-files', `${name} points at a folder, not a file. Nothing was removed`)
     }
-    const lock = lockGrant(grantFile)
+    const lock = lockOrSay(grantFile, (code, message) => new RevokeFailed(code, message))
     try {
       const there = [grantFile, dpopFile].filter(exists)
-      if (there.length === 0) throw new Error('neither the grant file nor the key file is there. Nothing was removed')
+      if (there.length === 0) throw new RevokeFailed('nothing-stored', 'neither the grant file nor the key file is there. Nothing was removed')
       for (const file of there) {
         try { unlinkSync(file) } catch (err) {
           throw new Error(`${file === grantFile ? 'the grant file' : 'the key file'} could not be removed (${(err as NodeJS.ErrnoException).code ?? 'error'}). Remove it by hand`)
@@ -626,17 +674,93 @@ export async function revokeCommand(o: GrantCommand & { local?: boolean }): Prom
     return
   }
   const problem = grantFileProblem(o.env, o.repoRoot)
-  if (problem) throw new Error(problem)
-  const lock = lockGrant(grantFile)
+  // Not there, in an unfit place, or there and not holding one grant: told apart by looking, not by the sentence.
+  if (problem) throw new RevokeFailed(!exists(grantFile) ? 'no-grant' : secretFilePlaceProblem(GRANT_FILE_ENV, o.env, o.repoRoot) ? 'secret-files' : 'grant-unreadable', problem)
+  const lock = lockOrSay(grantFile, (code, message) => new RevokeFailed(code, message))
   try {
     const grant = readSecretFile(GRANT_FILE_ENV, o.env, o.repoRoot)
     let held: { key: JsonWebKey; clientId?: string }
-    try { held = readKeyFile(o.env, o.repoRoot) } catch (err) { throw new Error(`${noKey(err as Error)}. The grant file is left in place`) }
+    try { held = readKeyFile(o.env, o.repoRoot) } catch (err) { throw new RevokeFailed('key-unreadable', `${noKey(err as Error)}. The grant file is left in place`) }
     lock.confirm()
     try { await endGrant({ plcUrl: o.colibri.plcUrl, env: o.env, ...o.net, did: o.colibri.did, clientId: held.clientId ?? unnamedActionsClientId(o.colibri.space), grant, dpopKey: held.key }) } catch (err) {
-      throw new Error(`the server did not confirm that the grant is ended (${(err as Error).message}). The grant file is left in place`)
+      throw new RevokeFailed('not-confirmed', `the server did not confirm that the grant is ended (${(err as Error).message}). The grant file is left in place`)
     }
     unlinkSync(grantFile)
     o.say(`The grant is ended at the server, and its file is removed (${GRANT_FILE_ENV}). The key file is left; a new consent writes a new key.`)
   } finally { lock.release() }
+}
+
+// ---- The commands, for a program ----
+
+/**
+ * What `consent --json-lines` and `revoke --json-lines` print, one JSON object to a line. An event
+ * holds a word, and for `url` the address of the consent page: the sign-in server's own page, the
+ * client's name (which spells the room's scope) and the reference of the pushed request. No code,
+ * state, verifier, grant or key is ever in one, and no sentence.
+ */
+export type GrantEvent =
+  | { event: 'url'; url: string }
+  | { event: 'stored' }
+  | { event: 'revoked' }
+  | { event: 'cleared' }
+  | { event: 'failed'; code: ConsentFailure | RevokeFailure }
+
+/**
+ * `consent` for a program: the same command, said as events. `url` once the consent page can be
+ * opened, then `stored`, or `failed` with its word. True when the grant was stored. `signal` stops
+ * it while nothing has been issued; the listener is closed and the lock let go of as the command
+ * ends. `said` is given the sentence of a failure, for a person who reads along.
+ */
+export async function consentEvents(o: Omit<GrantCommand, 'say'> & { replace?: boolean; signal?: AbortSignal; emit(event: GrantEvent): void; said?: (line: string) => void }): Promise<boolean> {
+  try {
+    await consentCommand({ ...o, say: () => {}, shown: (url) => o.emit({ event: 'url', url }) })
+  } catch (err) {
+    o.said?.((err as Error).message)
+    o.emit({ event: 'failed', code: consentFailureOf(err) })
+    return false
+  }
+  o.emit({ event: 'stored' })
+  return true
+}
+
+/**
+ * `consentEvents` as a command of its own process runs it. A SIGINT or SIGTERM stops it while
+ * nothing has been issued: the listener is closed, the lock is let go of, no temp file is left, and
+ * it ends with `failed` and the word `interrupted`. So does the end of its input where that is a
+ * pipe, so that a program which runs this and then dies takes it along. Once an answer is in hand
+ * it is seen through, and the last event says how that ended.
+ */
+export async function consentForProgram(o: Parameters<typeof consentEvents>[0]): Promise<boolean> {
+  const stop = new AbortController()
+  const halt = (): void => stop.abort()
+  process.on('SIGINT', halt)
+  process.on('SIGTERM', halt)
+  let watched = false
+  try {
+    const input = fstatSync(0)
+    if (input.isFIFO() || input.isSocket()) {
+      watched = true
+      process.stdin.on('end', halt)
+      process.stdin.on('error', halt)
+      process.stdin.resume()
+    }
+  } catch { /* no input to watch */ }
+  try { return await consentEvents({ ...o, signal: stop.signal }) } finally {
+    process.off('SIGINT', halt)
+    process.off('SIGTERM', halt)
+    if (watched) { process.stdin.off('end', halt); process.stdin.off('error', halt); process.stdin.pause() }
+  }
+}
+
+/** `revoke` for a program: `revoked`, or `cleared` with `local`, or `failed` with its word. True unless it failed. */
+export async function revokeEvents(o: Omit<GrantCommand, 'say'> & { local?: boolean; emit(event: GrantEvent): void; said?: (line: string) => void }): Promise<boolean> {
+  try {
+    await revokeCommand({ ...o, say: () => {} })
+  } catch (err) {
+    o.said?.((err as Error).message)
+    o.emit({ event: 'failed', code: revokeFailureOf(err) })
+    return false
+  }
+  o.emit({ event: o.local ? 'cleared' : 'revoked' })
+  return true
 }

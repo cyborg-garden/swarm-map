@@ -108,6 +108,11 @@ function world(extra: Record<string, unknown> = {}, o: { admins?: (b: ColibriBen
   return w
 }
 
+/** What the agent has heard, as soon as it hears one thing more: the event itself, not a look at the clock. */
+const nextHeard = (shim: EchoShim): Promise<string[]> => new Promise((resolve) => {
+  const push = shim.heard.push.bind(shim.heard)
+  shim.heard.push = (...envs) => { const n = push(...envs); resolve(shim.heard.map((h) => h.text)); return n }
+})
 const lockFile = (w: World): string => `${w.env[GRANT_FILE_ENV]}.lock`
 const grantNow = (w: World): string => readFileSync(w.env[GRANT_FILE_ENV], 'utf8').trim()
 const texts = (w: World): string[] => w.bench.fake.records(w.bench.agent, w.bench.room).map((r) => String((r.value as { text?: string }).text))
@@ -706,9 +711,19 @@ describe('the grant of a running Colibri agent', () => {
     expect(readSurfaceStatus(w.stateDir)).toMatchObject({ state: 'closed' })
     // The cursor is kept too, so what was said meanwhile is delivered once.
     w.bench.fake.say(w.bench.alice, w.bench.room, { text: '@agent while you were out', mention: [w.bench.agent] })
-    const again = await w.up()
-    expect(again.surface.creds).toEqual({ colibri: { token: kept } })
-    await expect.poll(() => again.shim.heard.map((h) => h.text), { timeout: 4000 }).toEqual(['@agent while you were out'])
+    // The room is not read again until the agent is there to be handed the message: a read that came
+    // before the agent connected would find nobody to hand it to, and the message would be dropped.
+    const t = w.bench.fake.transport()
+    let agentIsThere!: () => void
+    const waited = new Promise<void>((resolve) => { agentIsThere = resolve })
+    const connects = (): number => w.lines.filter((l) => l === 'colibri: connected').length
+    const held: ColibriTransport = { refresh: (g, o) => t.refresh(g, o), credentialKey: () => t.credentialKey(), forget: () => t.forget(), xrpc: async (req) => { if (connects() > 1) await waited; return t.xrpc(req) } }
+    const again = await w.up({ transport: held })
+    expect([again.surface.creds, connects()]).toEqual([{ colibri: { token: kept } }, 2])
+    expect(again.shim.heard).toEqual([])
+    const heard = nextHeard(again.shim)
+    agentIsThere()
+    expect(await heard).toEqual(['@agent while you were out'])
   })
 
   it('[U:colibri-start] a grant that cannot be written is said in plain words and shown by status, and the run goes on', async () => {
