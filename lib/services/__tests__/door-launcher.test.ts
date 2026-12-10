@@ -32,6 +32,11 @@ if (cmd === 'dry-run') {
   console.log('cell up and sealed')
   process.on('SIGTERM', () => { fs.rmSync(run, { force: true }); process.exit(0) })
   setInterval(() => {}, 1000)
+} else if (cmd === 'consent' || cmd === 'revoke') {
+  // What this child was handed, written where the test reads it. Then it says how it ended, as the launcher does.
+  fs.writeFileSync(process.env.SMLAB_COLIBRI_GRANT_FILE + '.' + cmd + '-env', JSON.stringify({ env: process.env, argv: process.argv.slice(2) }))
+  console.log(JSON.stringify({ event: cmd === 'consent' ? 'stored' : 'revoked' }))
+  process.exit(0)
 } else if (cmd === 'stop') {
   try { process.kill(JSON.parse(fs.readFileSync(run, 'utf8')).pid, 'SIGTERM') } catch { process.exit(1) }
   await new Promise((r) => setTimeout(r, 300))
@@ -105,6 +110,30 @@ describe('the launcher adapter', () => {
     expect(code).toBe(3)
     expect(output).toContain('RESULT: the cell is sealed, but the secret files are not in place yet.')
     expect(output).toContain('FAIL  S1   a line on stderr')
+  })
+
+  it('hands the consent child and the revoke child the short, named environment and the two file paths: no secret Swarm Map holds travels', async () => {
+    const seeded = { SMLAB_MODEL_KEY_FILE_VALUE: 'FAKE-MODEL-KEY-not-real-0001', DISCORD_BOT_LINE: 'FAKE-DISCORD-LINE-not-real-0002', SESSION_SIGNING_LINE: 'FAKE-SESSION-LINE-not-real-0003' }
+    Object.assign(process.env, seeded)
+    try {
+      const env = { SMLAB_COLIBRI_GRANT_FILE: path.join(tmp, 'grant'), SMLAB_COLIBRI_DPOP_FILE: path.join(tmp, 'dpop.jwk') }
+      const events: unknown[] = []
+      const child = launcher.consent!({ configPath: '/nowhere/config.json', env, onEvent: (e) => events.push(e) })
+      expect(await child.ended).toBe(0)
+      expect(events).toEqual([{ event: 'stored' }])
+      expect(await launcher.revoke!({ configPath: '/nowhere/config.json', env, local: true })).toEqual({ code: 0, events: [{ event: 'revoked' }] })
+      const allowed = ['PATH', 'HOME', 'USER', 'TMPDIR', 'LANG', 'DOCKER_HOST', 'DOCKER_CONFIG', 'DOCKER_CONTEXT', ...Object.keys(env)]
+      for (const cmd of ['consent', 'revoke']) {
+        const seen = JSON.parse(fs.readFileSync(`${env.SMLAB_COLIBRI_GRANT_FILE}.${cmd}-env`, 'utf8')) as { env: Record<string, string>; argv: string[] }
+        // Node adds a name or two of its own to a child's environment on some systems; nothing of Swarm Map's is among them.
+        const handed = Object.keys(seen.env).filter((k) => k !== '__CF_USER_TEXT_ENCODING')
+        expect(handed.filter((k) => !allowed.includes(k)), cmd).toEqual([])
+        expect(seen.env).toMatchObject(env)
+        const text = JSON.stringify(seen.env)
+        for (const secret of [...Object.values(seeded), 'operator-token-that-must-not-travel']) expect(text.includes(secret), cmd).toBe(false)
+        expect(seen.argv).toEqual(cmd === 'consent' ? ['consent', '--config', '/nowhere/config.json', '--json-lines'] : ['revoke', '--config', '/nowhere/config.json', '--json-lines', '--local'])
+      }
+    } finally { for (const name of Object.keys(seeded)) delete process.env[name] }
   })
 
   it('hands the child a short, named environment, and nothing else Swarm Map holds', async () => {
