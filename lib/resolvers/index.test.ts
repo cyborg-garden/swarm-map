@@ -81,6 +81,21 @@ describe('expandSignalAllowlist', () => {
     expect(result).toEqual(['+15550001234'])
   })
 
+  it('reports the phones it could not resolve, and only those', async () => {
+    mockResolve.mockImplementation(async (_h: string, phone: string) => (
+      phone === '+15550001234' ? { display: phone, nativeId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' } : null
+    ))
+    const unresolved: string[] = []
+
+    await expandSignalAllowlist(
+      'h_harbor',
+      ['+15550001234', '+15550009999', '*', 'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee'],
+      unresolved,
+    )
+
+    expect(unresolved).toEqual(['+15550009999'])
+  })
+
   it('does not duplicate a UUID already present in the list', async () => {
     mockResolve.mockResolvedValue({
       display: '+15550001234',
@@ -169,6 +184,15 @@ describe('expandTelegramAllowlist (best-effort — settings path)', () => {
   it('does not duplicate an ID already present in the list', async () => {
     mockTgResolve.mockResolvedValue({ display: '@operator', nativeId: '424242' })
     expect(await expandTelegramAllowlist('h_x', ['@operator', '424242'])).toEqual(['@operator', '424242'])
+  })
+
+  it('reports the usernames it could not resolve, and only those', async () => {
+    mockTgResolve.mockImplementation(async (_h: string, name: string) => (
+      name === '@operator' ? { display: name, nativeId: '424242' } : null
+    ))
+    const unresolved: string[] = []
+    await expandTelegramAllowlist('h_x', ['@operator', '@ghost', '123', '*'], unresolved)
+    expect(unresolved).toEqual(['@ghost'])
   })
 
   it('sends an over-long numeric (21 digits — outside the canonical bound) to resolution, keeping it raw on failure', async () => {

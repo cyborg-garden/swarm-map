@@ -415,6 +415,10 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
       } else {
         toast.error(data.error || 'Failed to save')
       }
+      // Parts of a save that did not happen. What was written stands.
+      if (Array.isArray(data.warnings)) {
+        for (const warning of data.warnings) toast.warning(String(warning), { duration: 15000 })
+      }
     } catch {
       toast.error('Network error')
     } finally {

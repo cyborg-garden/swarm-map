@@ -172,6 +172,24 @@ describe('Settings PUT — shared VPN', () => {
     expect(data.restarted).toBe(false)
     expect(data.error).toMatch(/OLD networking/)
     expect(data.version).toBeDefined()
+    // The error already says the recreate did not start.
+    expect(data).not.toHaveProperty('warnings')
+  })
+
+  it('the 502 of a failed recreate still carries the warning of another failed step', async () => {
+    vi.mocked(services.harness.restart).mockImplementationOnce(() => { throw new Error('busy') })
+    vi.mocked(services.surfaceAdmins.syncFromAllowlist).mockImplementationOnce(() => { throw new Error('disk') })
+    const res = await PUT(put({
+      ...BASE,
+      sharedVpn: 'private',
+      surfaces: {
+        telegram: { allowedUsers: ['424242'], adminUsers: [], allowedGroups: [], allowAll: false, allowAllGroups: false },
+      },
+    }), params())
+    expect(res.status).toBe(502)
+    const data = await res.json()
+    expect(data.error).toMatch(/OLD networking/)
+    expect(data.warnings).toEqual([expect.stringMatching(/Telegram admin list may not match/)])
   })
 
   it('a move to a group without a key file refuses and leaves the agent on its current group', async () => {
