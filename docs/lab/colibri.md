@@ -109,6 +109,10 @@ The text of a message is never searched for names. Only a facet makes a mention.
   (`agentJoined` in `lib/lab/pi-discord/surfaces.ts`). Until then nothing is read from the room
   and no place moves, so a message sent while the agent was down waits in the room and reaches
   the agent, where a door with no cell would have dropped it with a `turn.no-harness` receipt.
+  The order of a start is: the lock, the sign-in, the look-ups of members and admins, the one
+  line where the room does not list the agent, the room guards (which refuse or warn), then
+  `waiting-for-agent`, the cell, and only then the first read. The guards read through the
+  connector's own look-ups and need no listener, so they judge the room before anyone may act.
 - A message is delivered once across a close and a new connect of the same connector.
 - With a cursor store (`cursor`), it is delivered once across a restart of the process. The
   cursor holds revisions, message addresses, content hashes, the checked hash over each writer's
@@ -407,7 +411,11 @@ prints it under the door and cell lines:
 - how many writers' repos are being read whole;
 - how many of the agent's posts and reactions the room did not take, when any; the log has a
   line for each, with the reason;
-- that the newest grant could not be written to its file, when that is so.
+- that the newest grant could not be written to its file, when that is so;
+- `waiting-for-agent`, from the moment the room has been judged until the agent's cell has
+  joined the door: nothing the room says is read meanwhile. The log says so at both ends. A cell
+  that does not join within the launcher's own limit fails the start, the surface is closed and
+  the lock released;
 - that the start was refused or what it warned of, as words (see A word for each refusal).
 
 It holds counts and reasons and no account, as the rest of what `status` prints holds none.

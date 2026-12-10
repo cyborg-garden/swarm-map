@@ -184,7 +184,8 @@ removed from the Harnesses page.
 `components/harness/colibri-agent-page.tsx`. It shows, and no more:
 
 - **One line of status**: not set up, changes not saved, one thing still needed, ready to sign
-  in, waiting for the approval, signed in, or running since when.
+  in, waiting for the approval, signed in, starting and waiting for the agent to join, or
+  running since when.
 - **Three fields**: the bot account, the channel, and who can approve. Each is checked as it is
   typed by the pattern the launcher's parser holds it to (`lib/lab/pi-discord/channels.ts`). A
   handle typed for the bot account is said to be a handle, and a web link pasted for the channel
@@ -193,7 +194,12 @@ removed from the Harnesses page.
 - **One button**, for the next step, chosen by the page: **Save** while there are changes or
   something is still to fill in, **Sign in as the bot**, **Start**, **Stop**.
 - **One card**, when something needs doing: why a save, a sign-in, a start or a sign-out was
-  refused, or that the model is still to choose. While the agent runs and nothing needs doing,
+  refused, or that the model is still to choose. Where a start is refused for several reasons
+  the card shows the one to act on first: the sign-in, then the channel listing the bot, then
+  who can approve, then the rest. A sentence that names a command or a tab for a terminal has a
+  page's own wording (`COLIBRI_PAGE_GUIDANCE`): the page says to sign in as the bot with its
+  button. The hints show what an account id and a channel reference look like, with made-up
+  values, and say nothing of where another app shows them. While the agent runs and nothing needs doing,
   the card says who it hears and how many of the people listed it cannot hear yet, as counts.
 
 Everything else is under **More**, closed, each part closed in turn: the model and budget, who
@@ -316,8 +322,11 @@ routes have no pasted answer.
 
 **What is not verified.**
 
-- No test drives the pages from a browser: the repo carries no headless browser. The pages
-  are tested as components, with the routes stubbed, so how they look is checked by eye.
+- No test in the repo drives the pages from a browser: the repo carries no headless browser.
+  The pages are tested as components, with the routes stubbed. How they look is checked by eye
+  on screenshots taken with a headless browser kept outside the repo, at 1280 and 390 wide,
+  light and dark, with the page route answered by made-up views for the states that need a
+  sign-in or a running cell.
 - No test runs a sign-in through the routes or the service against a real AT Protocol server or
   a real account. The service is tested with a stub child, and with the launcher's own code as
   a real child against a fake sign-in server on 127.0.0.1
