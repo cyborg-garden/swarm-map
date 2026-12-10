@@ -168,6 +168,17 @@ describe('restart busy guard in HarnessService', () => {
       expect(docker.restart).toHaveBeenCalledWith('/c.yml', 'hermes-idle', 'quick')
     })
 
+    it('drops held Docker answers before it decides which agents are running', () => {
+      const order: string[] = []
+      vi.mocked(docker.invalidateReads).mockImplementation(() => { order.push('invalidate') })
+      vi.mocked(service.list).mockImplementation(() => {
+        order.push('list')
+        return [harness('idle')]
+      })
+      service.restartRunning()
+      expect(order.slice(0, 2)).toEqual(['invalidate', 'list'])
+    })
+
     it('restarts busy agents too when forced, and marks those as forced', () => {
       const result = service.restartRunning({ force: true })
       expect(result).toEqual({ restarted: ['h_busy', 'h_idle'], skipped: [], errors: {} })

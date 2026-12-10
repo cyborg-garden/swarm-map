@@ -505,6 +505,47 @@ describe('DockerService read snapshot', () => {
       await settleRefresh()
     })
 
+    it('a background read is over at its time limit even when the child never reports back', async () => {
+      const unhandled = vi.fn()
+      process.on('unhandledRejection', unhandled)
+      try {
+        docker.inspectContainers('gamma')
+        vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS)
+        docker.inspectContainers('gamma')
+        // The child is never finished: its callback never runs.
+        const hung = pending.splice(0)
+        expect(hung).toHaveLength(1)
+        const destroy = vi.fn()
+        Object.assign(hung[0].child.stdout, { destroy })
+
+        // A reader keeps the answer in use, so the refresh still owns it.
+        await vi.advanceTimersByTimeAsync(5_000)
+        docker.inspectContainers('gamma')
+        await vi.advanceTimersByTimeAsync(5_000)
+        expect(hung[0].child.kill).toHaveBeenCalledTimes(1)
+        expect(destroy).toHaveBeenCalledTimes(1)
+
+        // The refresh ended with the failed answer, without a blocking read,
+        // and the next late reader starts a new refresh.
+        expect(docker.inspectContainers('gamma')).toEqual([])
+        expect(count('compose -p gamma ps')).toBe(1)
+        vi.advanceTimersByTime(READ_SNAPSHOT_TTL_MS)
+        docker.inspectContainers('gamma')
+        expect(asyncCount('compose -p gamma ps')).toBe(2)
+
+        // The first child reporting back late changes nothing.
+        hung[0].finish()
+        await settleRefresh()
+        expect(docker.inspectContainers('gamma')).toEqual([{
+          name: 'hermes-gamma', service: 'hermes-gamma', state: 'running', status: 'running',
+          ports: [{ published: 8642, target: 8642 }], composeFile, project: 'gamma',
+        }])
+        expect(unhandled).not.toHaveBeenCalled()
+      } finally {
+        process.off('unhandledRejection', unhandled)
+      }
+    })
+
     it('a failing refresh is contained, and its failed answers are shared like a failed blocking read', async () => {
       const unhandled = vi.fn()
       process.on('unhandledRejection', unhandled)

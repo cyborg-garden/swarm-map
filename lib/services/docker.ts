@@ -87,6 +87,12 @@ function readSync<T>(read: DockerRead<T>): T {
  * the read's `failed` answer, as in readSync. The child, its pipes and the
  * time-limit timer are all unref'd, so a read in flight never holds the
  * process open.
+ *
+ * The read is over at its time limit whatever the child does, as readSync
+ * is: the child is signalled, its pipes are closed on this side, and the
+ * answer is `failed`. execFile's own callback waits for the pipes to close,
+ * and a process the child started can hold them open long after the child
+ * is gone.
  */
 async function readAsync<T>(read: DockerRead<T>): Promise<T> {
   try {
@@ -104,7 +110,17 @@ async function readAsync<T>(read: DockerRead<T>): Promise<T> {
         (pipe as { unref?: () => void } | null)?.unref?.()
       }
       if (done) return
-      limit.timer = setTimeout(() => child.kill(), read.timeoutMs)
+      limit.timer = setTimeout(() => {
+        reject(new Error('docker read passed its time limit'))
+        try {
+          child.kill()
+          for (const pipe of [child.stdout, child.stderr]) {
+            (pipe as { destroy?: () => void } | null)?.destroy?.()
+          }
+        } catch {
+          // The read is already over; a child that cannot be signalled changes nothing.
+        }
+      }, read.timeoutMs)
       limit.timer.unref()
     })
     return read.parse(stdout)
