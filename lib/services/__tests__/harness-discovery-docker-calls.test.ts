@@ -26,14 +26,17 @@ type ContainerInfo = ReturnType<DockerService['listContainers']>[number]
  * the given tables; any method outside them throws, so an unexpected call
  * fails the test instead of passing quietly.
  */
-function countingDocker(byComposeFile: Record<string, ContainerInfo[]> = {}) {
+function countingDocker(
+  byComposeFile: Record<string, ContainerInfo[]> = {},
+  stats: ReturnType<DockerService['getAllContainerStats']> = {},
+) {
   const calls: Array<{ method: string; args: unknown[] }> = []
   const reads: Record<string, (...args: unknown[]) => unknown> = {
     isAvailable: () => true,
     listComposeProjects: () => [],
     inspectContainers: () => [],
     listContainers: (composeFile) => byComposeFile[composeFile as string] ?? [],
-    getAllContainerStats: () => ({}),
+    getAllContainerStats: () => stats,
   }
   const docker = new Proxy({}, {
     get: (_target, method) => (...args: unknown[]) => {
@@ -148,6 +151,24 @@ describe('discovery with no running compose project', () => {
     expect(calls.filter((c) => c.method === 'listContainers').map((c) => c.args)).toEqual(
       composeFiles.map((f) => [f]),
     )
+  })
+
+  it('gives held stats to a running container and none to one that has stopped', () => {
+    // The stats answer can be older than the container states beside it.
+    const { docker } = countingDocker(
+      {
+        [composeFiles[0]]: [{ name: 'hermes-alpha', service: 'hermes-alpha', state: 'exited' }],
+        [composeFiles[1]]: [{ name: 'hermes-beta', service: 'hermes-beta', state: 'running' }],
+      },
+      { 'hermes-alpha': { cpu: 12, memMiB: 512 }, 'hermes-beta': { cpu: 3.5, memMiB: 256 } },
+    )
+
+    const listed = serviceWith(docker).list()
+
+    expect(listed.map((h) => [h.id, h.status, h.cpu, h.mem])).toEqual([
+      ['h_alpha', 'stopped', 0, 0],
+      ['h_beta', 'running', 3.5, 256],
+    ])
   })
 
   it('projects containers found per compose file with the same call count', () => {

@@ -1179,8 +1179,9 @@ export class HarnessService {
       }
     }
 
-    // Stats for all containers, from one Docker call made in the background:
-    // this returns the last numbers at once, or none before the first read.
+    // Stats for all containers from one Docker call. The numbers can be up
+    // to a minute old, read before a container stopped, so only a running
+    // container is given them.
     const allStats = this.docker.getAllContainerStats()
 
     const harnesses: Harness[] = []
@@ -1211,7 +1212,7 @@ export class HarnessService {
       const dataDir = effAdapter.dataDir(live.serviceName, containerName)
       const persona = effAdapter.readPersona(dataDir)
 
-      const stats = allStats[containerName] ?? { cpu: 0, memMiB: 0 }
+      const stats = (live.state === 'running' ? allStats[containerName] : undefined) ?? { cpu: 0, memMiB: 0 }
 
       // Port: first published port
       const port = live.ports[0]?.published

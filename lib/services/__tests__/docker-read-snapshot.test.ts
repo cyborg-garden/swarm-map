@@ -91,8 +91,8 @@ describe('DockerService read snapshot', () => {
     done: (err: Error | null, stdout: string, stderr: string) => void,
   ): FakeChild {
     const line = [cmd, ...args].join(' ')
-    // Container stats are always read in the background and are not part of
-    // the read snapshot (docker-stats-refresh.test.ts covers them): the read
+    // Container stats are not part of the read snapshot
+    // (docker-stats-refresh.test.ts covers them): a background stats read
     // returns at once and is left out of the counts here.
     if (args[0] === 'stats') {
       done(null, '', '')

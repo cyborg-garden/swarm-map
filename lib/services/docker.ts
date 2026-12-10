@@ -60,8 +60,8 @@ export const READ_SNAPSHOT_TTL_MS = 2000
 export const READ_SNAPSHOT_MAX_STALE_MS = 10_000
 
 /**
- * The oldest container stats a reader is ever given. Past this age a reader
- * gets none until the background read returns.
+ * The oldest container stats a reader is ever given. At this age a reader
+ * asks Docker itself.
  */
 export const STATS_MAX_STALE_MS = 60_000
 
@@ -469,8 +469,9 @@ export class DockerService {
 
   // CPU and memory for every running container, from one `docker stats`.
   // The numbers are for display only, and the call is slow (about two
-  // seconds for a small fleet), so no reader ever waits for it: the read
-  // always runs in the background, without blocking the event loop.
+  // seconds for a small fleet), so a reader that polls never waits for it:
+  // while numbers are held, the read runs in the background, without
+  // blocking the event loop.
   //
   // `docker stats` fans out one API request per container inside the VM; with
   // the dashboard polling /api/harnesses every 5s per open tab, uncached
@@ -484,31 +485,41 @@ export class DockerService {
   //   - younger than STATS_CACHE_TTL_MS: the held numbers.
   //   - between that and STATS_MAX_STALE_MS: the held numbers at once, and a
   //     background read starts.
-  //   - none held (the first call of the process), or older than that: no
-  //     numbers, and a background read starts. harness.ts shows a container
-  //     with no numbers as 0% and 0 MiB.
+  //   - none held (the first call of the process), or STATS_MAX_STALE_MS old
+  //     or older: the reader runs the blocking read itself and gets new
+  //     numbers. The agent page fetches an agent once and shows what it got,
+  //     and discovery reports a container with no numbers as 0% and 0 MiB,
+  //     so an answer of "none yet" would stay on screen as real zeros. If a
+  //     background read is in flight at that moment the reader gets no
+  //     numbers instead: a second `docker stats` never runs beside the first,
+  //     and the engine is already slow to answer.
   //
   // Each read replaces the whole answer, so a container that has stopped or
-  // been removed is gone from it at the next read. invalidateReads() leaves
-  // the numbers alone: a restart or stop does not make them wrong enough to
-  // act on (nothing acts on them), and re-reading on every state change
-  // would take away the rate limit above.
+  // been removed is gone from it at the next read; until then discovery
+  // attaches numbers to running containers only. invalidateReads() leaves the
+  // numbers alone: nothing acts on them, and re-reading on every state
+  // change would take away the rate limit above.
   //
   // Age of what is shown: a reader that polls every P ms sees numbers at most
   // about STATS_CACHE_TTL_MS + P old while reads succeed, and never numbers
-  // older than STATS_MAX_STALE_MS. A read that hangs is over at its
+  // as old as STATS_MAX_STALE_MS. A read that hangs is over at its
   // STATS_READ_TIMEOUT_MS limit and leaves the empty answer.
   private statsCache: { ts: number; data: Record<string, ContainerStats> } | null = null
   private statsRefreshing = false
   private static readonly STATS_CACHE_TTL_MS = 10_000
 
-  /** Stats for every running container, by container name. Never blocks; see statsCache. */
+  /** Stats for every running container, by container name. See statsCache for when this blocks. */
   getAllContainerStats(): Record<string, ContainerStats> {
     const held = this.statsCache
     const age = held ? Date.now() - held.ts : -1
-    if (held && age >= 0 && age < DockerService.STATS_CACHE_TTL_MS) return held.data
-    this.refreshStatsInBackground()
-    return held && age >= 0 && age < STATS_MAX_STALE_MS ? held.data : {}
+    if (held && age >= 0 && age < STATS_MAX_STALE_MS) {
+      if (age >= DockerService.STATS_CACHE_TTL_MS) this.refreshStatsInBackground()
+      return held.data
+    }
+    if (this.statsRefreshing) return {}
+    const data = readSync(statsRead)
+    this.statsCache = { ts: Date.now(), data }
+    return data
   }
 
   private refreshStatsInBackground(): void {
