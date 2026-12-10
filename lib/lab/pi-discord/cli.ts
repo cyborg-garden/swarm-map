@@ -28,7 +28,7 @@ import { botsLine, channelIdsOf, channelRulesOf, chatOf, harnessLines, harnessOf
 import { DEFAULT_HARNESS, isLauncherHarness, LAUNCHER_HARNESSES } from './harnesses.ts'
 import { startRefusal } from './surfaces.ts'
 import { consentCommand, DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, refusalOf, revokeCommand, surfaceStatusLines, withCode, type GrantCommand } from './colibri.ts'
-import { alive, onSignal, prepareStateDir, readRun, REPO_ROOT, sealChecks, start, stopRun, type Check } from './launch.ts'
+import { alive, onSignal, prepareStateDir, readRun, REPO_ROOT, sealChecks, start, startStatusFor, stopRun, type Check } from './launch.ts'
 import { buildImages, dockerProblems, docker, launcherImages } from './cell.ts'
 import { MODEL_KEY_FILE_ENV, readSecretFile, SEARCH_KEY_FILE_ENV, secretFileProblem, TOKEN_FILE_ENV } from './secrets.ts'
 import { monthOf } from '../../door/spend-ledger.ts'
@@ -48,8 +48,9 @@ function loadConfig(): LabConfig {
   if (!config) return fail(['config: refused', ...errors.map((e) => `  ${e}`)].join('\n'))
   return config
 }
-const stateDirFor = (config: LabConfig): string =>
-  prepareStateDir(path.resolve(flag('state') ?? process.env.SMLAB_STATE_DIR ?? path.join(os.homedir(), '.swarm-map-lab', config.agentId)))
+/** Where the run's state folder is, or would be. Nothing is made. */
+const stateDirPath = (config: LabConfig): string => path.resolve(flag('state') ?? process.env.SMLAB_STATE_DIR ?? path.join(os.homedir(), '.swarm-map-lab', config.agentId))
+const stateDirFor = (config: LabConfig): string => prepareStateDir(stateDirPath(config))
 const mark = (c: Check): string => `  ${c.pass ? 'pass' : 'FAIL'}  ${c.id.padEnd(4)} ${c.title}${c.pass ? '' : `\n          ${c.detail}`}`
 
 async function dryRun(): Promise<void> {
@@ -130,8 +131,12 @@ async function run(): Promise<void> {
   const config = loadConfig()
   // What this machine holds for the surface, looked at before a folder is made: for Colibri, the grant and its key.
   // A refusal of a Colibri start ends with its word, `code=<word>`, for a program that reads the line.
+  // The status file is this start's from here on: what the start before left is forgotten, and a refusal that
+  // comes before the state folder is made is written to one that is already there. None is made for it.
+  const status = startStatusFor(config, stateDirPath(config))
+  status.begin()
   const unfit = startRefusal(config)
-  if (unfit !== undefined) fail(withCode(`start: ${unfit.message}`, unfit.code))
+  if (unfit !== undefined) { status.refused(unfit); fail(withCode(`start: ${unfit.message}`, unfit.code)) }
   const stateDir = stateDirFor(config)
   const secrets: { discordToken: string; modelKey: string; searchKey?: string } = { discordToken: '', modelKey: '' }
   try {
@@ -139,7 +144,7 @@ async function run(): Promise<void> {
     if (!('colibri' in config)) secrets.discordToken = readSecretFile(TOKEN_FILE_ENV, process.env, REPO_ROOT)
     secrets.modelKey = readSecretFile(MODEL_KEY_FILE_ENV, process.env, REPO_ROOT)
     if (config.tools?.web?.search === true) secrets.searchKey = readSecretFile(SEARCH_KEY_FILE_ENV, process.env, REPO_ROOT)
-  } catch (err) { fail(`secrets: ${(err as Error).message}`) }
+  } catch (err) { status.refused(err); fail(`secrets: ${(err as Error).message}`) }
   // Belt and braces: whatever a line says, the two secrets are never printed.
   const log = (line: string): void => {
     let out = line

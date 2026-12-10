@@ -5,7 +5,7 @@
 // here opens a socket: the tripwire is armed and must record nothing. A start that goes through is
 // in colibri-start.test.ts.
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
@@ -344,6 +344,16 @@ describe('the command, given a Colibri config', () => {
     expect(r.stderr.trim()).toBe(`start: ${GRANT_FILE_ENV} is not set. Point it at the file to keep the secret in code=secret-files`)
     expect(r.stdout).toBe('')
     expect(readdirSync(tmp)).toEqual([])
+  })
+
+  it('[U:colibri-start] a start refused before a state folder is made still says so in a state folder that is already there, in place of what was there', () => {
+    const state = path.join(tmp, 'state-there')
+    mkdirSync(state, { mode: 0o700 })
+    writeFileSync(path.join(state, 'surface-status.json'), JSON.stringify({ surface: 'colibri', at: '2026-01-01T00:00:00.000Z', state: 'closed', listed: true, resync: 0, dropped: {}, refused: 'not-listed' }))
+    const r = run('start', '--config', example, '--state', state)
+    expect(r.status).toBe(1)
+    expect(JSON.parse(readFileSync(path.join(state, 'surface-status.json'), 'utf8'))).toMatchObject({ state: 'idle', refused: 'secret-files' })
+    rmSync(state, { recursive: true, force: true })
   })
 
   it('[U:colibri-start] status prints what the connector last wrote down about the room', () => {

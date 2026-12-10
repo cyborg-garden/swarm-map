@@ -17,16 +17,16 @@
 //     one fixed line (announceLine) and reads again.
 //   - What the connector knows is written to the state folder for `status`.
 //   - Closing it, however the run ends, lets go of the lock and keeps the grant.
-import { rmSync } from 'node:fs'
+import { lstatSync } from 'node:fs'
 import path from 'node:path'
 import type { SurfaceId } from '../../core/policy/types.ts'
 import type { SurfaceConnector, SurfaceCreds } from '../../door/connector.ts'
 import { consentClientId } from '../../door/connectors/colibri-consent.ts'
 import { createColibriHttpTransport, type Resolver } from '../../door/connectors/colibri-http.ts'
-import { createColibriConnector, type ColibriOptions, type ColibriStatus, type ColibriTransport } from '../../door/connectors/colibri.ts'
+import { ColibriConnectRefused, createColibriConnector, type ColibriOptions, type ColibriStatus, type ColibriTransport } from '../../door/connectors/colibri.ts'
 import { createDiscordConnector } from '../../door/connectors/discord.ts'
 import type { ReceiptLog } from '../../door/receipts.ts'
-import { createCursorStore, DPOP_FILE_ENV, GRANT_FILE_ENV, grantFileProblem, openGrantStore, readDpopKey, refusalOf, refusedStatus, StartRefused, startStatusWriter, storedGrantProblem, surfaceStatusFile, surfaceStatusOf, withCode, writeSurfaceStatus, type GrantStore, type StartRefusal, type StartWarning, type SurfaceStatus } from './colibri.ts'
+import { clearSurfaceStatus, createCursorStore, DPOP_FILE_ENV, GRANT_FILE_ENV, grantFileProblem, openGrantStore, readDpopKey, refusalOf, refusedStatus, StartRefused, startStatusWriter, storedGrantProblem, surfaceStatusOf, withCode, writeSurfaceStatus, type GrantStore, type StartRefusal, type StartWarning, type SurfaceStatus } from './colibri.ts'
 import { approvalSecondsOf, channelIdsOf, colibriAnswerersOf, policyFor, type ColibriLabConfig, type LabConfig } from './config.ts'
 import type { StartOptions } from './launch.ts'
 import { secretFilePlaceProblem, secretFolderProblem } from './secrets.ts'
@@ -84,16 +84,22 @@ export function startProblem(config: LabConfig, env: Env = process.env): string 
   return startRefusal(config, env)?.message
 }
 
+/** Whether nothing is at the path a variable names: no file, no link, no folder. */
+function notThere(file: string | undefined): boolean {
+  if (!file) return false
+  try { lstatSync(file); return false } catch (err) { return (err as NodeJS.ErrnoException).code === 'ENOENT' }
+}
+
 /** `startProblem`, as the refusal a start throws: the same sentence, with its word (START_REFUSALS). */
 export function startRefusal(config: LabConfig, env: Env = process.env): StartRefused | undefined {
   if (!('colibri' in config)) return undefined
   const folder = secretFolderProblem(GRANT_FILE_ENV, env)
   if (folder) return new StartRefused('secret-files', folder)
-  // A file that is not there is told apart by looking, not by what the sentence about it says.
   for (const name of [GRANT_FILE_ENV, DPOP_FILE_ENV]) {
     const problem = name === GRANT_FILE_ENV ? grantFileProblem(env, REPO) : secretFilePlaceProblem(name, env, REPO)
     if (!problem) continue
-    return problem.endsWith('is not there') ? new StartRefused('no-grant', `${problem}. Run consent to get the grant and its key`) : new StartRefused('secret-files', problem)
+    // A file that is not there is told apart by looking for it, not by what the sentence about it says.
+    return notThere(env[name]) ? new StartRefused('no-grant', `${problem}. Run consent to get the grant and its key`) : new StartRefused('secret-files', problem)
   }
   let unfit: string | undefined
   try { unfit = storedGrantProblem(env, REPO, config.colibri.space) } catch (err) { return new StartRefused('key-unreadable', (err as Error).message) }
@@ -169,10 +175,15 @@ type SurfaceOptions = Pick<StartOptions, 'config' | 'secrets' | 'log' | 'discord
   receipts?: ReceiptLog
 }
 
-/** A sign-in the connector would not use, as the refusal of the start: its reason, what to do about it, and its word. */
-function signInRefusal(message: string): StartRefused {
-  if (/^colibri: the sign-in was refused/.test(message)) return new StartRefused('sign-in-refused', `${message}. The stored grant is spent, ended or not this account's. Run consent --replace to get a new one`)
-  if (/^colibri: the session /.test(message)) return new StartRefused('scope', `${message}. The grant is not one this agent can run on. Run consent --replace to end it and get a new one`)
+/**
+ * A connect that failed, as the refusal of the start: its reason, what to do about it, and its word.
+ * The connector says which kind of refusal it was; no sentence of its is read for that.
+ */
+function signInRefusal(err: unknown): StartRefused {
+  const message = (err as Error).message
+  const kind = err instanceof ColibriConnectRefused ? err.kind : undefined
+  if (kind === 'sign-in') return new StartRefused('sign-in-refused', `${message}. The stored grant is spent, ended or not this account's. Run consent --replace to get a new one`)
+  if (kind === 'session') return new StartRefused('scope', `${message}. The grant is not one this agent can run on. Run consent --replace to end it and get a new one`)
   return new StartRefused('sign-in-failed', message)
 }
 
@@ -186,7 +197,7 @@ const pause = (ms: number): Promise<void> => new Promise((resolve) => { setTimeo
 function colibriSurface(o: SurfaceOptions & { config: ColibriLabConfig }): StartSurface {
   if (!o.stateDir) throw new Error('a Colibri start needs the run\'s state folder')
   const stateDir = o.stateDir
-  rmSync(surfaceStatusFile(stateDir), { force: true })
+  clearSurfaceStatus(stateDir)
   try { return colibriSurfaceIn(o, stateDir) } catch (err) {
     const refused = err instanceof StartRefused ? err : new StartRefused('failed', (err as Error).message)
     writeSurfaceStatus(stateDir, refusedStatus(refused.code))
@@ -300,7 +311,7 @@ function colibriSurfaceIn(o: SurfaceOptions & { config: ColibriLabConfig }, stat
       try {
         // A connector that was closed has let go of the lock. It does not sign in again.
         if (closing) throw new StartRefused('stopped-early', 'Colibri: stopped before the agent was started')
-        try { await inner.connect(creds) } catch (err) { throw signInRefusal((err as Error).message) }
+        try { await inner.connect(creds) } catch (err) { throw signInRefusal(err) }
         writer = startStatusWriter({ stateDir, log, everyMs: knobs.statusEveryMs, lookMs: knobs.statusLookMs, read: known })
         // Nobody listens yet, so nothing the room says has reached the agent. The room and the member
         // records are read to their end first, and the start is refused where a yes could not be heard.

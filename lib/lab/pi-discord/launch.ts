@@ -25,6 +25,7 @@ import { DEFAULT_TOOL_LIMITS } from '../../core/tools/call.ts'
 import { cellDown, cellStopStart, cellUp, type CellRole, type ExpectedGate, REAL_GATE, KEPT_SCRATCH_FILE, KEPT_SCRATCH_RULES_FILE, keptScratchPlan, readScratch, writeScratch, docker, dockerProblems, findTargets, launcherImages, networksWritten, probeCell, renderCell, runningCellProblems, scratchProblems, sealProblems, type CellOptions } from './cell.ts'
 import { approvalSecondsOf, channelIdsOf, harnessOf, reducedRoomsOf, turnSecondsOf, policyFor, statusOf, systemPromptFor, toolModes, type LabConfig } from './config.ts'
 import { DEFAULT_HARNESS, harnessFacts, harnessPolicyProblems, isLauncherHarness, type LauncherHarness } from './harnesses.ts'
+import { clearSurfaceStatus, noteStartRefused, refusalOf } from './colibri.ts'
 import { startRefusal, surfaceFor, type ColibriTestKnobs, type StartSurface } from './surfaces.ts'
 
 export const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', '..')
@@ -198,7 +199,31 @@ export function startSecrets(o: Pick<StartOptions, 'config' | 'secrets'>): strin
   return [...('colibri' in o.config ? [] : [o.secrets.discordToken]), o.secrets.modelKey, ...(o.secrets.searchKey ? [o.secrets.searchKey] : [])]
 }
 
+/**
+ * The status file of a Colibri start, kept this start's own. `begin` forgets what the start before
+ * left, before anything that can refuse; `refused` writes why this start ended, with its word, or
+ * `failed` where it has none. Neither makes a state folder, neither touches the file of a door
+ * that is running beside this start, and for a start on Discord both do nothing.
+ */
+export function startStatusFor(config: LabConfig, stateDir: string): { begin(): void; refused(err: unknown): void } {
+  const running = readRun(stateDir)
+  if (!('colibri' in config) || (running !== undefined && typeof running.pid === 'number' && alive(running.pid))) return { begin() {}, refused() {} }
+  return {
+    begin: () => clearSurfaceStatus(stateDir),
+    refused: (err) => noteStartRefused(stateDir, refusalOf(err) ?? 'failed'),
+  }
+}
+
 export async function start(o: StartOptions): Promise<Running> {
+  const status = startStatusFor(o.config, o.stateDir)
+  status.begin()
+  try { return await startChecked(o) } catch (err) {
+    status.refused(err)
+    throw err
+  }
+}
+
+async function startChecked(o: StartOptions): Promise<Running> {
   // What this machine holds for the surface is looked at first: before a folder, Docker, a cell or a door.
   const unfit = startRefusal(o.config, o.env)
   if (unfit !== undefined) throw unfit

@@ -406,6 +406,26 @@ export function refusedStatus(code: StartRefusal): Omit<SurfaceStatus, 'at'> {
   return { surface: 'colibri', state: 'idle', listed: false, dropped: { byFloor: 0, byCap: 0, reactions: 0, replies: 0, early: 0, unjudged: 0 }, resync: 0, refused: code }
 }
 
+/** Forget what an earlier start left in the status file. Nothing is made: a state folder that is not there stays so. */
+export function clearSurfaceStatus(stateDir: string): void {
+  try { rmSync(surfaceStatusFile(stateDir), { force: true }) } catch { /* nothing there to forget */ }
+}
+
+/**
+ * Say in the status file that this start was refused, where the state folder is there to say it
+ * in. What the surface already wrote of its own refusal is kept, with the connector's counts; a
+ * file that holds no refusal has this one added to it; with no file, one is written.
+ */
+export function noteStartRefused(stateDir: string, code: StartRefusal): void {
+  try { if (!lstatSync(stateDir).isDirectory()) return } catch { return }
+  const now = readSurfaceStatus(stateDir)
+  if (now?.refused) return
+  if (!now) { writeSurfaceStatus(stateDir, refusedStatus(code)); return }
+  const { at: _then, ...known } = now
+  void _then
+  writeSurfaceStatus(stateDir, { ...known, refused: code })
+}
+
 export interface StatusWriter {
   /** Look now, and write if what is known changed and a write is due. */
   look(): void

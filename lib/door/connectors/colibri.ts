@@ -447,8 +447,28 @@ export function toInbound(repo: string, rkey: string, value: unknown, ctx: Mappi
   }
 }
 
-/** A refusal: the answer was no. Trying again will not change it. */
-class Refused extends Error {}
+/**
+ * A refusal: the answer was no. Trying again will not change it. `kind` says which of the two a
+ * refused sign-in was, for whoever acts on it without reading the sentence.
+ */
+class Refused extends Error {
+  readonly kind?: ConnectRefusal
+  constructor(message: string, kind?: ConnectRefusal) {
+    super(message)
+    this.kind = kind
+  }
+}
+/** Why a connect was refused: the account's server said no to the grant (`sign-in`), or the session it gave is not one the connector uses (`session`). */
+export type ConnectRefusal = 'sign-in' | 'session'
+/** What `connect()` throws for a sign-in that was refused, with its kind. The message is the sentence, as for any failed connect. */
+export class ColibriConnectRefused extends Error {
+  readonly kind: ConnectRefusal
+  constructor(message: string, kind: ConnectRefusal) {
+    super(message)
+    this.name = 'ColibriConnectRefused'
+    this.kind = kind
+  }
+}
 /** The connector was closed or revoked while this was under way. Nothing it had in hand is kept. */
 class Stopped extends Error {}
 /** An answer that does not add up to the repo's commit. None of it is used. */
@@ -800,7 +820,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
    * failing that, handed back, so that none is left live and unknown.
    */
   async function take(g: Grant): Promise<void> {
-    if (!g.ok) throw new Refused('the sign-in was refused')
+    if (!g.ok) throw new Refused('the sign-in was refused', 'sign-in')
     const problem = g.tokenType.toLowerCase() !== 'dpop' ? 'the session is not a scoped, key-bound one'
       : g.sub !== self ? 'the session belongs to another account'
         : scopeProblem(g.scope, space, wantRoles ? [membersSpace] : [])
@@ -814,7 +834,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
         log('colibri: a session that was refused had a grant that could not be ended, and it was handed back')
         opts.onGrantRotated?.(g.refreshToken)
       }
-      throw new Refused(problem)
+      throw new Refused(problem, 'session')
     }
     session = { accessToken: g.accessToken, expAt: now() + g.expiresInSec * 1000 }
     if (g.refreshToken !== refreshToken) {
@@ -2055,6 +2075,7 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
         // Closed or revoked meanwhile: that already let go of everything, and nothing was kept since.
         if (err instanceof Stopped || my !== gen) throw new Error('colibri: closed')
         drop()
+        if (err instanceof Refused && err.kind) throw new ColibriConnectRefused(`colibri: ${err.message}`, err.kind)
         throw new Error(`colibri: ${err instanceof Refused ? err.message : 'the room could not be reached'}`)
       }
       live = true

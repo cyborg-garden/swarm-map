@@ -13,7 +13,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { toRoom } from '../../../core/normalise.ts'
 import { consentClientId } from '../../../door/connectors/colibri-consent.ts'
-import type { ColibriTransport } from '../../../door/connectors/colibri.ts'
+import { ColibriConnectRefused, createColibriConnector, type ColibriTransport } from '../../../door/connectors/colibri.ts'
 import { createDoor, type Door } from '../../../door/door.ts'
 import { createReceiptLog, type ReceiptLog } from '../../../door/receipts.ts'
 import { createSanitizer } from '../../../door/sanitizer.ts'
@@ -23,7 +23,7 @@ import { assertFakeColibri } from '../../../door/testing/fake-colibri.ts'
 import { browse, FAKE_AGENT, FAKE_ROOM, startConsentServer, type ConsentServer } from '../../../door/testing/fake-consent-server.ts'
 import { consentCommand, DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, refusalOf, START_REFUSALS, START_WARNINGS, startStatusWriter, surfaceStatusFile, surfaceStatusLines, surfaceStatusOf, type SurfaceStatus } from '../colibri.ts'
 import { colibriAnswerersOf, parseConfig, policyFor, type ColibriLabConfig } from '../config.ts'
-import { onSignal, openDoor, startSecrets, STOPPED_EARLY } from '../launch.ts'
+import { onSignal, openDoor, start, startSecrets, startStatusFor, STOPPED_EARLY } from '../launch.ts'
 import { announceLine, roomGuard, surfaceFor, type StartSurface } from '../surfaces.ts'
 
 // A made-up key of the right shape. The fake asks for no key proof.
@@ -824,6 +824,100 @@ describe('why a Colibri start was refused or what it warned of, as one word', ()
       'start: refused (code=failed); the log has the line that says why',
       'start: warned of 1 thing and went on (code=warn-not-listed); the log has a line for each',
     ])
+  })
+})
+
+describe('the status file across starts: it is this start\'s, never an older one\'s', () => {
+  const OLD = { surface: 'colibri', at: '2026-01-01T00:00:00.000Z', state: 'closed', listed: true, resync: 0, dropped: { byFloor: 0, byCap: 0, reactions: 0, replies: 0, early: 0, unjudged: 0 }, unheard: { count: 1, mayAnswer: 1, notListed: 1, noKey: 0, unreachable: 0 }, refused: 'no-approver-heard' }
+  const leaveOld = (w: World): void => { writeFileSync(surfaceStatusFile(w.stateDir), JSON.stringify(OLD)) }
+  const begin = (w: World): Promise<unknown> => start({ config: w.config, secrets: { discordToken: '', modelKey: 'unused-model-key' }, stateDir: w.stateDir, env: w.env, log: (line) => w.lines.push(line) })
+
+  it('[U:colibri-start] a start refused at its first look, before a surface is made, writes its own word over what the start before left', async () => {
+    const w = world()
+    leaveOld(w)
+    rmSync(w.env[GRANT_FILE_ENV])
+    const err = await thrown(begin(w))
+    expect(refusalOf(err)).toBe('no-grant')
+    const now = readSurfaceStatus(w.stateDir)
+    expect(now).toMatchObject({ state: 'idle', refused: 'no-grant' })
+    // Nothing of the older start is shown beside it.
+    expect(now).not.toHaveProperty('unheard')
+    expect(now?.at).not.toBe(OLD.at)
+  })
+
+  it('[U:colibri-start] an earlier refusal is not shown after a later start is refused for another reason', async () => {
+    const w = world()
+    rmSync(w.env[GRANT_FILE_ENV])
+    await thrown(begin(w))
+    expect(readSurfaceStatus(w.stateDir)?.refused).toBe('no-grant')
+    writeFileSync(w.env[GRANT_FILE_ENV], `${w.bench.token}\n`, { mode: 0o600 })
+    writeFileSync(w.env[DPOP_FILE_ENV], `${JSON.stringify(FAKE_JWK)}\n`, { mode: 0o600 })
+    await thrown(begin(w))
+    expect(readSurfaceStatus(w.stateDir)?.refused).toBe('old-client')
+  })
+
+  it('[U:colibri-start] the file is cleared before anything that can refuse, and a start that fails with no word of its own is written as failed', () => {
+    const w = world()
+    leaveOld(w)
+    const status = startStatusFor(w.config, w.stateDir)
+    status.begin()
+    expect(existsSync(surfaceStatusFile(w.stateDir))).toBe(false)
+    status.refused(new Error('Docker is not running'))
+    expect(readSurfaceStatus(w.stateDir)).toMatchObject({ state: 'idle', refused: 'failed' })
+  })
+
+  it('[U:colibri-start] what the surface wrote of a refusal, with the connector\'s counts, is kept; a file with no refusal in it gets failed added', () => {
+    const w = world()
+    const status = startStatusFor(w.config, w.stateDir)
+    leaveOld(w)
+    status.refused(new Error('the cell did not join'))
+    expect(readSurfaceStatus(w.stateDir)).toMatchObject({ refused: 'no-approver-heard', unheard: { count: 1 } })
+    const { refused: _none, ...live } = OLD
+    void _none
+    writeFileSync(surfaceStatusFile(w.stateDir), JSON.stringify(live))
+    status.refused(new Error('the cell did not join'))
+    expect(readSurfaceStatus(w.stateDir)).toMatchObject({ refused: 'failed', unheard: { count: 1 } })
+  })
+
+  it('[U:colibri-start] a start beside a door that is running leaves that door\'s file alone, and one with no state folder makes none', () => {
+    const w = world()
+    leaveOld(w)
+    writeFileSync(path.join(w.stateDir, 'run.json'), JSON.stringify({ pid: process.pid, project: 'smlab-fake0000', agentId: 'pi-lab', policyHash: 'x', startedAt: OLD.at }))
+    const beside = startStatusFor(w.config, w.stateDir)
+    beside.begin()
+    beside.refused(new Error('this agent is already running'))
+    expect(JSON.parse(readFileSync(surfaceStatusFile(w.stateDir), 'utf8'))).toEqual(OLD)
+    const nowhere = path.join(w.dir, 'not-made')
+    const none = startStatusFor(w.config, nowhere)
+    none.begin()
+    none.refused(new Error('no'))
+    expect(existsSync(nowhere)).toBe(false)
+  })
+
+  it('[U:colibri-start] a start on Discord writes no such file', () => {
+    const w = world()
+    const discord = parseConfig({ agentId: 'pi-lab', discord: { guildId: '100000000000000002', channelId: '100000000000000003', adminUserIds: ['100000000000000004'] }, budget: { monthlyUsd: 5 }, model: { baseUrl: 'https://model.example/v1', id: 'lab/model', usdPerMTokIn: 1, usdPerMTokOut: 2 } }).config!
+    const status = startStatusFor(discord, w.stateDir)
+    status.begin()
+    status.refused(new Error('no'))
+    expect(existsSync(surfaceStatusFile(w.stateDir))).toBe(false)
+  })
+
+  it('[U:colibri-start] a refusal is told apart by its kind, not its sentence: the connector says which of the two a failed sign-in was', async () => {
+    const w = world()
+    const t = w.bench.fake.transport()
+    // A server whose sentences are not the ones a start knows: the kind still comes through.
+    writeFileSync(w.env[GRANT_FILE_ENV], `${w.bench.token}-r-unknown\n`, { mode: 0o600 })
+    const s = w.surface({ transport: t })
+    const err = await thrown(s.connector.connect(s.creds.colibri!))
+    expect(refusalOf(err)).toBe('sign-in-refused')
+    const direct = createColibriConnector({ transport: w.bench.fake.transport(), space: w.bench.room, did: w.bench.agent, botRoster: [] })
+    const raw = await thrown(direct.connect({ token: `${w.bench.token}-r-unknown` }))
+    expect(raw).toBeInstanceOf(ColibriConnectRefused)
+    expect((raw as ColibriConnectRefused).kind).toBe('sign-in')
+    const less = createColibriConnector({ transport: w.bench.fake.transport(), space: w.bench.room, did: w.bench.agent, botRoster: [] })
+    const narrow = await thrown(less.connect({ token: w.bench.fake.grant(w.bench.agent, w.bench.scope.replace('&action=read&action=create&action=delete', '&action=read')) }))
+    expect((narrow as ColibriConnectRefused).kind).toBe('session')
   })
 })
 
