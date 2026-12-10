@@ -302,6 +302,8 @@ export interface SurfaceStatus {
   resync: number
   /** Absent while the member records have not been read to their end. The two reasons are counted over the members the connector names, fifty at most. */
   unheard?: { count: number; mayAnswer: number; notListed: number; noKey: number; partial?: true; stale?: true }
+  /** Present when this start posted its one line as the agent, because the room did not list it. */
+  announced?: true
   /** Present, and false, when the newest grant could not be written to its file. */
   grantStored?: false
 }
@@ -345,7 +347,7 @@ export function startStatusWriter(o: { stateDir: string; read: () => Omit<Surfac
     const known = o.read()
     const text = JSON.stringify(known)
     if (text === written) return
-    const changedState = JSON.stringify([known.state, known.why]) !== head
+    const changedState = JSON.stringify([known.state, known.why, known.listed, known.announced]) !== head
     if (!force && !changedState && now() - writtenAt < everyMs) return
     const tmp = beside(file)
     try {
@@ -359,7 +361,7 @@ export function startStatusWriter(o: { stateDir: string; read: () => Omit<Surfac
       return
     }
     written = text
-    head = JSON.stringify([known.state, known.why])
+    head = JSON.stringify([known.state, known.why, known.listed, known.announced])
     writtenAt = now()
   }
   const timer = setInterval(() => write(false), o.lookMs ?? 1_000)
@@ -396,6 +398,7 @@ export function surfaceStatusLines(s: SurfaceStatus | undefined): string[] {
   }
   lines.push(`left out: ${many(d.byFloor + d.byCap, 'record', 'records')} (${d.byFloor} older than a new writer's first listing or beyond its newest few, ${d.byCap} beyond what is held); answers not counted: ${d.reactions} reaction(s), ${d.replies} repl${d.replies === 1 ? 'y' : 'ies'}, ${d.early} dated before the request, ${d.unjudged} that could not be judged`)
   if (s.resync > 0) lines.push(`reading whole: ${many(s.resync, 'writer\'s repo', 'writers\' repos')}, because its log stopped adding up`)
+  if (s.announced) lines.push('announced: this start posted one line as the agent, because the room did not list it')
   if (s.grantStored === false) lines.push('grant: the newest grant could NOT be written to its file. Once this run stops, a new consent is needed')
   return lines
 }

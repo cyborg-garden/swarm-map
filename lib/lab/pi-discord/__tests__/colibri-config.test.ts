@@ -54,7 +54,7 @@ describe('reading a Colibri config', () => {
     const config = parse()
     expect(config.colibri).toEqual({
       space: SPACE, did: AGENT, adminDids: [ADMIN], allowedDids: [], allowedRoleKeys: [], botRoster: [], mentionNames: [],
-      anyoneInChannel: false, mentionRequired: true, bots: 'none', botLoopLimit: 4,
+      anyoneInChannel: false, mentionRequired: true, bots: 'none', botLoopLimit: 4, announce: true,
     })
     expect('discord' in config).toBe(false)
   })
@@ -62,7 +62,7 @@ describe('reading a Colibri config', () => {
   it('[U:colibri-config] every setting is kept as written', () => {
     const block = {
       space: SPACE, did: AGENT, adminDids: [ADMIN], allowedDids: [MEMBER], allowedRoleKeys: ['moderator'], botRoster: [OTHER_BOT], mentionNames: ['pi', 'Pi the helper'],
-      plcUrl: 'https://plc.example.com', anyoneInChannel: false, mentionRequired: false, bots: 'mentions', botLoopLimit: 2,
+      plcUrl: 'https://plc.example.com', anyoneInChannel: false, mentionRequired: false, bots: 'mentions', botLoopLimit: 2, announce: false,
     }
     expect(parse(block).colibri).toEqual(block)
     expect(parse({ did: 'did:web:pi.example.com%3A8443' }).colibri.did).toBe('did:web:pi.example.com%3A8443')
@@ -123,6 +123,7 @@ describe('reading a Colibri config', () => {
     ['mentionRequired', 1, /colibri\.mentionRequired: must be true or false/],
     ['bots', 'all', /colibri\.bots: must be 'none' or 'mentions'/],
     ['botLoopLimit', 21, /colibri\.botLoopLimit: a whole number from 0 to 20/],
+    ['announce', 'no', /colibri\.announce: must be true or false/],
     // One room only, and no secret: neither is a setting of this block.
     ['channelIds', [SPACE], /colibri\.channelIds: not a setting this file has/],
     ['perChannel', {}, /colibri\.perChannel: not a setting this file has/],

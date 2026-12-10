@@ -140,25 +140,37 @@ describe.skipIf(!netPath)('Colibri consent on a real local stack', () => {
     colibri: { allowLoopbackHttp: true, connector: { pollMs: 250, requestTimeoutMs: 10_000 }, guardWaitMs: 20_000, statusLookMs: 50, statusEveryMs: 200 },
   })
 
-  it('a start is refused while a tool waits for an admin and the room does not list the agent: one plain reason, the lock let go, the grant kept', async () => {
-    const stateDir = path.join(dir, 'state-refused')
+  /** What the agent's account has posted in the room. */
+  const posted = async (): Promise<string[]> => {
+    const own = await stackCall(agent.pds, 'GET', 'com.atproto.space.listRecords', { space: room, repo: agent.did }, bearer(agent))
+    return ((own.body.records ?? []) as { value?: { text?: string } }[]).map((r) => String(r.value?.text))
+  }
+
+  it('an agent whose account has never posted starts, with a tool that waits for an admin: the start posts its one line, the room lists the agent, and the lock is let go at the stop', async () => {
+    const stateDir = path.join(dir, 'state-first')
     mkdirSync(stateDir, { mode: 0o700 })
     const lines: string[] = []
     const sanitizer = createSanitizer()
+    const config = labConfig({ tools: { enabled: ['shell'] } })
+    // The admin has posted once, so the room lists the account and a yes of theirs would be heard.
+    expect((await writeRecord(human, room, MESSAGE, { text: 'an admin, here before the agent', createdAt: new Date().toISOString() })).ok).toBe(true)
+    expect(await posted()).toEqual([])
     const before = readFileSync(env[GRANT_FILE_ENV], 'utf8').trim()
-    const surface = launch(labConfig({ tools: { enabled: ['shell'] } }), stateDir, lines, sanitizer)
-    const err = await createDoor({ policy: policyFor(labConfig({ tools: { enabled: ['shell'] } })), connectors: [surface.connector], creds: surface.creds, live: surface.live, receipts: createReceiptLog(), brainToken: 'cell-unused', sanitizer })
-      .then(async (door) => { await door.close(); return undefined }, (e: Error) => e)
-    // The agent's account has never posted in this room, so the room does not list it.
-    expect(err?.message).toMatch(/^Colibri: the room does not list the agent's account as a writer, so no request the agent posts there can be answered, and a tool that waits for an admin would never run\./)
+    const surface = launch(config, stateDir, lines, sanitizer)
+    const door = await createDoor({ policy: policyFor(config), connectors: [surface.connector], creds: surface.creds, live: surface.live, receipts: createReceiptLog(), brainToken: 'cell-unused', sanitizer })
+    try {
+      expect(await posted()).toEqual(['pi-lab is here.'])
+      expect(readSurfaceStatus(stateDir)).toMatchObject({ state: 'live', listed: true, announced: true, unheard: { mayAnswer: 0 } })
+      expect(lines.filter((l) => l.includes('WARNING'))).toEqual([])
+    } finally { await door.close() }
     expect(existsSync(`${env[GRANT_FILE_ENV]}.lock`)).toBe(false)
     const kept = readFileSync(env[GRANT_FILE_ENV], 'utf8').trim()
     expect(kept).not.toBe(before)
-    expect(readSurfaceStatus(stateDir)).toMatchObject({ state: 'closed', listed: false })
+    expect(readSurfaceStatus(stateDir)).toMatchObject({ state: 'closed' })
     for (const line of lines) for (const grant of [before, kept]) expect(line).not.toContain(grant)
   })
 
-  it('the launcher starts on the stored grant: the room is read, the guards are judged, a person is heard, the reply is posted in the room, and status is written', async () => {
+  it('the next start posts nothing more: the room is read, the guards are judged, a person is heard, the reply is posted in the room, and status is written', async () => {
     const stateDir = path.join(dir, 'state')
     mkdirSync(stateDir, { mode: 0o700 })
     const lines: string[] = []
@@ -172,9 +184,11 @@ describe.skipIf(!netPath)('Colibri consent on a real local stack', () => {
     const shim = await startEchoShim({ port: door.brainPort, token: brainToken })
     try {
       await door.shimConnected()
-      // No tool waits for an admin, so the agent, which the room does not list yet, is started with a warning.
-      expect(lines.filter((l) => l.includes('WARNING'))).toEqual(["colibri: WARNING: the room does not list the agent's account as a writer, so no request the agent posts there can be answered. No tool waits for an admin, so the agent is started all the same"])
-      expect(readSurfaceStatus(stateDir)).toMatchObject({ surface: 'colibri', state: 'live', listed: false })
+      // The room lists the agent since its first start, so nothing is posted and there is nothing to warn of.
+      expect(lines.filter((l) => l.includes('WARNING'))).toEqual([])
+      expect(readSurfaceStatus(stateDir)).toMatchObject({ surface: 'colibri', state: 'live', listed: true })
+      expect(readSurfaceStatus(stateDir)?.announced).toBeUndefined()
+      expect(await posted()).toEqual(['pi-lab is here.'])
       // The sign-in brought a new grant, which is in the file and known to the sanitizer.
       const fresh = readFileSync(env[GRANT_FILE_ENV], 'utf8').trim()
       expect(fresh).not.toBe(before)
@@ -184,13 +198,9 @@ describe.skipIf(!netPath)('Colibri consent on a real local stack', () => {
       const wrote = await writeRecord(human, room, MESSAGE, mention('are you there'))
       expect(wrote.ok).toBe(true)
       await expect.poll(() => shim.heard.map((h) => h.text), { timeout: 30_000, interval: 200 }).toEqual([`@${agent.handle} are you there`])
-      const posted = async (): Promise<string[]> => {
-        const own = await stackCall(agent.pds, 'GET', 'com.atproto.space.listRecords', { space: room, repo: agent.did }, bearer(agent))
-        return ((own.body.records ?? []) as { value?: { text?: string } }[]).map((r) => String(r.value?.text))
-      }
-      await expect.poll(posted, { timeout: 30_000, interval: 200 }).toEqual([`echo: @${agent.handle} are you there`])
+      await expect.poll(async () => (await posted()).sort(), { timeout: 30_000, interval: 200 }).toEqual([`echo: @${agent.handle} are you there`, 'pi-lab is here.'])
       expect(receipts.all().filter((r) => r.event.kind === 'inbound').map((r) => `${r.verdict}/${r.rule}`)).toEqual(['deliver/addr.mention'])
-      // Having posted, the agent is a writer the room lists, and the admin, having posted, can be heard. The status file follows.
+      // The status file follows.
       await expect.poll(() => { const s = readSurfaceStatus(stateDir); return [s?.state, s?.listed, s?.unheard?.mayAnswer] }, { timeout: 30_000, interval: 200 }).toEqual(['live', true, 0])
       expect(readFileSync(surfaceStatusFile(stateDir), 'utf8')).not.toMatch(/did:/)
     } finally {

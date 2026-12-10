@@ -11,6 +11,10 @@
 //   - The connector is wrapped. Its connect() reads the room and the member
 //     records once, before the door listens, and refuses the start where the
 //     agent could ask for a yes that nobody is able to give.
+//   - A room lists an account as a writer once it has posted there, and no
+//     request of an unlisted agent can be answered. Nothing but this process
+//     posts as the agent, so where the room does not list it the start posts
+//     one fixed line (announceLine) and reads again.
 //   - What the connector knows is written to the state folder for `status`.
 //   - Closing it, however the run ends, lets go of the lock and keeps the grant.
 import path from 'node:path'
@@ -79,18 +83,39 @@ export function startProblem(config: LabConfig, env: Env = process.env): string 
   try { return storedGrantProblem(env, REPO, config.colibri.space) } catch (err) { return (err as Error).message }
 }
 
+/** How many times the room is read again after the one line is posted, half a second apart at most. */
+export const ANNOUNCE_READS = 5
+
+/**
+ * The one line a start posts as the agent where the room does not list it. The agent's name from
+ * the config and fixed words: nothing from a model, and nothing from the cell. A name with an `@`
+ * in it is not used, so that the line mentions nobody.
+ */
+export function announceLine(config: Pick<ColibriLabConfig, 'agentId' | 'persona'>): string {
+  return `${config.persona.name.includes('@') ? config.agentId : config.persona.name} is here.`
+}
+
+/** What a start did about a room that does not list the agent: nothing, because it is switched off; the line posted and the room read again; or the post refused. */
+export type Announced = 'off' | { reads: number } | { error: string }
+
 /**
  * Why the agent may not act in the room as the connector found it, and what to say when it may.
  * `asks` is whether any class of tool waits for an admin's yes; `admins` is how many accounts may
- * give one. A refusal is for a start that would leave the agent asking for a yes nobody can give.
- * A warning names counts only.
+ * give one; `announced` is what the start did where the room did not list the agent. A refusal is
+ * for a start that would leave the agent asking for a yes nobody can give. A warning names counts only.
  */
-export function roomGuard(s: Pick<ColibriStatus, 'listed' | 'unheard'>, o: { asks: boolean; admins: number; waitedMs: number }): { refuse?: string; warn: string[] } {
+export function roomGuard(s: Pick<ColibriStatus, 'listed' | 'unheard'>, o: { asks: boolean; admins: number; waitedMs: number; announced?: Announced }): { refuse?: string; warn: string[] } {
   const warn: string[] = []
   if (!s.listed) {
     const why = 'the room does not list the agent\'s account as a writer, so no request the agent posts there can be answered'
-    if (o.asks) return { refuse: `${why}, and a tool that waits for an admin would never run. An account is listed once it may write in the room and has posted there: post once in the channel as the agent's account, or give it write access, and start again`, warn }
-    warn.push(`${why}. No tool waits for an admin, so the agent is started all the same`)
+    const tried = o.announced ?? 'off'
+    const did = tried === 'off' ? 'A room lists an account once it has posted there. A start posts one line as the agent for that, and colibri.announce is false, so nothing was posted'
+      : 'error' in tried ? `The start tried to post one line as the agent, which lists an account that may write, and the post failed (${tried.error})`
+        : `The start posted one line as the agent and read the room ${tried.reads} more time(s), and the room still does not list it`
+    const fix = tried === 'off' ? 'Nothing but a start can post as the agent: set colibri.announce to true for one start'
+      : 'Check that the agent\'s account may write in the room, and start again'
+    if (o.asks) return { refuse: `${why}, and a tool that waits for an admin would never run. ${did}. ${fix}`, warn }
+    warn.push(`${why}. ${did}. No tool waits for an admin, so the agent is started all the same`)
   }
   const u = s.unheard
   if (!u) {
@@ -142,6 +167,7 @@ function colibriSurface(o: SurfaceOptions & { config: ColibriLabConfig }): Start
   const store = openGrantStore({ env, repoRoot: REPO, hold, log })
   let grantStored = true
   let started = false
+  let announced = false
   let inner: ReturnType<typeof createColibriConnector>
   let grant: string
   try {
@@ -193,7 +219,7 @@ function colibriSurface(o: SurfaceOptions & { config: ColibriLabConfig }): Start
         await inner.connect(creds)
         writer = startStatusWriter({
           stateDir, log, everyMs: knobs.statusEveryMs, lookMs: knobs.statusLookMs,
-          read: () => ({ ...surfaceStatusOf(inner.status()), ...(grantStored ? {} : { grantStored: false as const }) }),
+          read: () => ({ ...surfaceStatusOf(inner.status()), ...(announced ? { announced: true as const } : {}), ...(grantStored ? {} : { grantStored: false as const }) }),
         })
         // Nobody listens yet, so nothing the room says has reached the agent. The room and the member
         // records are read to their end first, and the start is refused where a yes could not be heard.
@@ -203,9 +229,30 @@ function colibriSurface(o: SurfaceOptions & { config: ColibriLabConfig }): Start
           await pause(Math.min(500, waitMs))
           await inner.pollNow()
         }
-        const now = inner.status()
+        let now = inner.status()
         if (now.state !== 'live') throw new Error(`Colibri: ${now.why ?? 'the connector stopped before the room was read'}`)
-        const { refuse, warn } = roomGuard(now, { asks: approvalSecondsOf(o.config) !== undefined, admins: admins.length, waitedMs: waitMs })
+        // Once in a start, and only where the room does not list the agent: one fixed line, sent as
+        // any message is, so the room, the scope and the limits on sending hold for it too.
+        let tried: Announced = 'off'
+        if (!now.listed && colibri.announce) {
+          try {
+            await inner.send({ id: colibri.space, kind: 'channel' }, { text: announceLine(o.config) })
+            announced = true
+            log('colibri: the room did not list the agent as a writer, so one line was posted as the agent')
+            let reads = 0
+            while (reads < ANNOUNCE_READS && inner.status().state === 'live' && !inner.status().listed) {
+              await pause(Math.min(500, waitMs))
+              await inner.pollNow()
+              reads++
+            }
+            tried = { reads }
+          } catch (err) {
+            tried = { error: (err as Error).message.replace(/^colibri: /, '') }
+          }
+          now = inner.status()
+          if (now.state !== 'live') throw new Error(`Colibri: ${now.why ?? 'the connector stopped before the room was read'}`)
+        }
+        const { refuse, warn } = roomGuard(now, { asks: approvalSecondsOf(o.config) !== undefined, admins: admins.length, waitedMs: waitMs, announced: tried })
         for (const line of warn) log(`colibri: WARNING: ${line}`)
         if (refuse) throw new Error(`Colibri: ${refuse}`)
         started = true

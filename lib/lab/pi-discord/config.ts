@@ -54,6 +54,11 @@ export type ColibriLabConfig = Omit<DiscordLabConfig, 'discord'> & {
     bots: 'none' | 'mentions'
     /** How many bot messages in a row are answered before a person has to speak. */
     botLoopLimit: number
+    /**
+     * At a start that finds the room does not list the agent as a writer, post one fixed line as the
+     * agent, which lists it. Off, such a start is refused where a tool waits for an admin.
+     */
+    announce: boolean
   }
 }
 
@@ -263,7 +268,7 @@ const SPACE = /^at:space\/(did:[^/\s]+)\/social\.colibri\.beta\.channel\.[a-z][a
 const ROLE_KEY = /^[^\s\u0000-\u001f\u007f]{1,64}$/
 const MAX_MENTION_NAMES = 10
 const COLIBRI_DEFAULTS: Record<string, unknown> = {
-  allowedDids: [], allowedRoleKeys: [], botRoster: [], mentionNames: [], anyoneInChannel: false, mentionRequired: true, bots: 'none', botLoopLimit: 4,
+  allowedDids: [], allowedRoleKeys: [], botRoster: [], mentionNames: [], anyoneInChannel: false, mentionRequired: true, bots: 'none', botLoopLimit: 4, announce: true,
 }
 
 /** Check a `colibri` block, already filled with its defaults. Every reason it is refused goes on `errors`. */
@@ -300,6 +305,7 @@ function colibriProblems(k: Record<string, unknown>, errors: string[]): void {
   }
   flag(k.anyoneInChannel, 'colibri.anyoneInChannel')
   flag(k.mentionRequired, 'colibri.mentionRequired')
+  flag(k.announce, 'colibri.announce')
   if (k.bots !== 'none' && k.bots !== 'mentions') errors.push("colibri.bots: must be 'none' or 'mentions'")
   // Which accounts are bots is the door's list. With none named, `mentions` would hear whoever calls itself one.
   if (k.bots === 'mentions' && Array.isArray(k.botRoster) && k.botRoster.length === 0) errors.push("colibri.bots: 'mentions' hears the bots on botRoster and no other, and botRoster is empty. Name the bots, or set bots to 'none'")
@@ -333,7 +339,7 @@ export function parseConfig(raw: unknown, opts: { allowLoopbackModel?: boolean; 
   const p: Record<string, unknown> = { name: root.agentId, description: '', ...(root.persona === undefined ? {} : obj(root.persona, 'persona', ['name', 'description', 'document'])) }
   const mem = root.memory === undefined ? undefined : obj(root.memory, 'memory', ['notes'])
   const d: Record<string, unknown> = onColibri ? {} : { ...DEFAULTS, ...obj(root.discord, 'discord', ['guildId', 'channelId', 'channelIds', 'perChannel', 'adminUserIds', 'allowedUserIds', 'allowedRoleIds', 'anyoneInChannel', 'mentionRequired', 'bots', 'allowedBotIds', 'botLoopLimit', 'readAllMessages', 'statusReactions', 'typing']) }
-  const k: Record<string, unknown> = !onColibri ? {} : { ...COLIBRI_DEFAULTS, ...obj(root.colibri, 'colibri', ['space', 'did', 'adminDids', 'allowedDids', 'allowedRoleKeys', 'botRoster', 'mentionNames', 'plcUrl', 'anyoneInChannel', 'mentionRequired', 'bots', 'botLoopLimit']) }
+  const k: Record<string, unknown> = !onColibri ? {} : { ...COLIBRI_DEFAULTS, ...obj(root.colibri, 'colibri', ['space', 'did', 'adminDids', 'allowedDids', 'allowedRoleKeys', 'botRoster', 'mentionNames', 'plcUrl', 'anyoneInChannel', 'mentionRequired', 'bots', 'botLoopLimit', 'announce']) }
   const hearsAnyone = (onColibri ? k : d).anyoneInChannel === true
   const b = obj(root.budget, 'budget', ['monthlyUsd'])
   const t: Record<string, unknown> = { ...NO_TOOLS, ...(root.tools === undefined ? {} : obj(root.tools, 'tools', ['enabled', 'mode', 'approvalSeconds', 'keepScratch', 'web', 'commands'])) }
@@ -465,7 +471,7 @@ export function parseConfig(raw: unknown, opts: { allowLoopbackModel?: boolean; 
   const colibri = {
     space: k.space, did: k.did, adminDids: k.adminDids, allowedDids: k.allowedDids, allowedRoleKeys: k.allowedRoleKeys, botRoster: k.botRoster, mentionNames: k.mentionNames,
     ...(k.plcUrl === undefined ? {} : { plcUrl: k.plcUrl }),
-    anyoneInChannel: k.anyoneInChannel, mentionRequired: k.mentionRequired, bots: k.bots, botLoopLimit: k.botLoopLimit,
+    anyoneInChannel: k.anyoneInChannel, mentionRequired: k.mentionRequired, bots: k.bots, botLoopLimit: k.botLoopLimit, announce: k.announce,
   }
   const config = {
     agentId: root.agentId, ...(harness === DEFAULT_HARNESS ? {} : { harness }),

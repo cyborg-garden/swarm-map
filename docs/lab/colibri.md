@@ -264,13 +264,34 @@ and does not read the room.
    refused with a line that names the first one's pid.
 4. **The connector signs in** and reads the room's writer list and the community's member
    records. Nobody listens yet, so nothing said in the room has reached the agent.
-5. **The room is judged**, as under What a start refuses.
-6. **The door listens**, the cell joins, and the agent is live.
+5. **Where the room does not list the agent as a writer, one line is posted as the agent**, as
+   under The first start, and the room is read again.
+6. **The room is judged**, as under What a start refuses.
+7. **The door listens**, the cell joins, and the agent is live.
 
 The connector is given the HTTP transport, the cursor store, `botRoster`, `mentionNames`,
 `plcUrl`, and as `answerers` the admins of the policy: `colibriAnswerersOf(policy)`, always.
 Each new grant is told to the door's sanitizer first and then written to the grant file in one
 step. No line the launcher writes carries a grant.
+
+### The first start
+
+A room lists an account as a writer once the account has posted there, and no request an unlisted
+agent posts can be answered (see Approvals bind to content). Nothing posts as the agent but its
+own door, so a start does it: where the first read of the room shows the agent is not listed, the
+start posts one line as the agent and reads the room again, up to five times, half a second
+apart.
+
+- **The line** is the agent's name and two fixed words: `<persona.name> is here.` A name with an
+  `@` in it is passed over for `agentId`, so the line mentions nobody. Nothing in it comes from
+  the model or from the cell, which has not joined yet.
+- **It is sent as any message is**, through the connector's own send: the one room, the scope,
+  the limits on sending, and the look for the post in the room afterwards all hold for it.
+- **Once in a start, and only where the room does not list the agent.** A room that lists the
+  agent gets nothing, so a second start posts nothing. `status` says when a start posted it.
+- **`colibri.announce: false` turns it off.** Then a first start posts nothing. Where a tool
+  class asks, that start is refused, and since nothing else can post as the agent, the way on is
+  one start with `announce` on.
 
 ### What a start refuses
 
@@ -280,8 +301,8 @@ any class asks, a start is refused, with one line, when:
 
 | What the connector found | Why it is refused | What to do |
 |---|---|---|
-| The room does not list the agent's account as a writer (`status().listed` is false) | No request the agent posts there can be answered: see Approvals bind to content | An account is listed once it may write in the room and has posted there. Post once in the channel as the agent's account, or give it write access |
-| No admin can be heard (`status().unheard.mayAnswer` covers every admin) | Nobody could say yes | An admin posts once in the channel, which lists the account. If one has, that admin's account is on a server the agent cannot read |
+| The room still does not list the agent's account as a writer (`status().listed` is false) | No request the agent posts there can be answered. The line says what the start did: the post failed, the room did not come to list the agent, or `announce` is off | Check that the agent's account may write in the room. With `announce` off, set it on for one start |
+| No admin can be heard (`status().unheard.mayAnswer` covers every admin) | Nobody could say yes. An admin named in the config counts as unheard while the room does not list the account, whether or not the community has a member record for it | An admin posts once in the channel, which lists the account. If one has, that admin's account is on a server the agent cannot read |
 | The member records were not read to their end in 30 seconds | It cannot be told whether any admin would be heard | Start again. If it says the same, the grant cannot read the members space |
 
 A refused start stops cleanly: the connector is closed, the cell is removed, the lock is let go
@@ -297,11 +318,12 @@ The room is judged once, at the start. What changes later is in the log and in `
 
 While it runs, the door process writes what the connector knows to `surface-status.json` in the
 run's state folder, beside the file and moved into place. A change of state or of its reason is
-written at once; any other change no sooner than 30 seconds after the write before. `status`
+written at once, and so is a change in whether the room lists the agent; any other change no
+sooner than 30 seconds after the write before. `status`
 prints it under the door and cell lines:
 
 - the connector's state and, where it stopped, why, with the time it was written;
-- whether the room lists the agent as a writer;
+- whether the room lists the agent as a writer, and whether this start posted its one line;
 - how many members cannot be heard, by reason, and how many of them may answer a request; whether
   roles are withheld or the member records are out of date;
 - how many records were left out and how many answers were not counted (`status().dropped`);
@@ -345,6 +367,7 @@ both. Everything outside the block (`agentId`, `harness`, `persona`, `memory`, `
 | `mentionRequired` | Only answer when the agent is mentioned. Default true. |
 | `bots` | `none` ignores other bots; `mentions` hears the bots on `botRoster`, and no other, when they write the agent's mention. `mentions` with an empty roster is refused. Default `none`. |
 | `botLoopLimit` | How many bot messages in a row are answered before a person has to speak. 0 to 20, default 4. |
+| `announce` | At a start that finds the room does not list the agent as a writer, post one fixed line as the agent, which lists it (see The first start). Default `true`. |
 
 An account is a DID: `did:plc:` and 24 lower-case letters and digits, or `did:web:` and a
 lower-case host. A list names each account once. The file holds no token, grant or key: those are kept as under The sign-in grant. `lib/lab/pi-discord/__tests__/colibri-config.test.ts` covers what
@@ -510,8 +533,8 @@ behind a link, the second look before a stale lock is cleared, the client's name
 file, and the cursor store.
 `lib/lab/pi-discord/__tests__/colibri-start.test.ts` covers a start as far as it goes without
 Docker: the launcher's surface for a Colibri config, on the fake, behind a real door with an
-echo in the cell's place. A message reaches the agent and the reply is posted; each refusal and
-each warning; the answerers; a new grant written and redacted; a second process refused; a stop
+echo in the cell's place. A message reaches the agent and the reply is posted; the one line of a first start, and each case
+where none is posted; each refusal and each warning; the answerers; a new grant written and redacted; a second process refused; a stop
 that lets go of the lock and keeps the grant; and the status file.
 
 `lib/door/__tests__/colibri-http.stack.test.ts` runs the connector and the HTTP transport
@@ -526,9 +549,9 @@ holds its set-up, which obtains a grant with no browser for throwaway accounts.
 
 `lib/door/__tests__/colibri-consent.stack.test.ts` runs the same way against the same stack:
 `consent` with a pasted address and with its listener, a sign-in and a read of the room with the
-stored grant and key, the launcher's start on that grant (refused while a tool waits for an admin
-and the room does not list the agent; otherwise a person heard, the reply posted as a record in
-the room, and the status file in step), and `revoke`, after which the grant signs in no more. The person's yes at
+stored grant and key, the launcher's start on that grant (an account that has never posted starts, with its one line
+in the room; the next start posts nothing more, hears a person, posts the reply as a record in
+the room, and keeps the status file in step), and `revoke`, after which the grant signs in no more. The person's yes at
 the consent page is given over HTTP by the same set-up. The server answers with the scope that
 was asked, with the members space written out with the collections of its type.
 

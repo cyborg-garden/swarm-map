@@ -22,7 +22,7 @@ import { startEchoShim, type EchoShim } from '../../../door/testing/echo-shim.ts
 import { assertFakeColibri } from '../../../door/testing/fake-colibri.ts'
 import { DPOP_FILE_ENV, GRANT_FILE_ENV, readSurfaceStatus, startStatusWriter, surfaceStatusFile, surfaceStatusOf, type SurfaceStatus } from '../colibri.ts'
 import { colibriAnswerersOf, parseConfig, policyFor, type ColibriLabConfig } from '../config.ts'
-import { roomGuard, surfaceFor, type StartSurface } from '../surfaces.ts'
+import { announceLine, roomGuard, surfaceFor, type StartSurface } from '../surfaces.ts'
 
 // A made-up key of the right shape. The fake asks for no key proof.
 const FAKE_JWK = { kty: 'EC', crv: 'P-256', x: 'x'.repeat(43), y: 'y'.repeat(43), d: 'd'.repeat(43) }
@@ -53,7 +53,7 @@ afterEach(async () => {
 })
 
 /** A fake room, a config for it, and the grant and its key in their files. `extra` is the config outside the block. */
-function world(extra: Record<string, unknown> = {}, o: { admins?: (b: ColibriBench) => string[]; secretsFolder?: (b: ColibriBench) => string } = {}): World {
+function world(extra: Record<string, unknown> = {}, o: { admins?: (b: ColibriBench) => string[]; secretsFolder?: (b: ColibriBench) => string; announce?: boolean } = {}): World {
   const bench = colibriBench()
   const parsed = parseConfig({
     agentId: 'pi-lab',
@@ -63,7 +63,7 @@ function world(extra: Record<string, unknown> = {}, o: { admins?: (b: ColibriBen
   }, { colibri: true })
   if (!parsed.config || !('colibri' in parsed.config)) throw new Error(parsed.errors.join('; '))
   // The fake's accounts are not shaped like real ones, so they are put in after the config was read.
-  const config: ColibriLabConfig = { ...parsed.config, colibri: { ...parsed.config.colibri, space: bench.room, did: bench.agent, adminDids: o.admins?.(bench) ?? [bench.root], allowedDids: [bench.alice] } }
+  const config: ColibriLabConfig = { ...parsed.config, colibri: { ...parsed.config.colibri, space: bench.room, did: bench.agent, adminDids: o.admins?.(bench) ?? [bench.root], allowedDids: [bench.alice], announce: o.announce ?? true } }
   const dir = mkdtempSync(path.join(os.tmpdir(), 'smlab-colibri-start-'))
   dirs.push(dir)
   const stateDir = path.join(dir, 'state')
@@ -109,6 +109,16 @@ const texts = (w: World): string[] => w.bench.fake.records(w.bench.agent, w.benc
 const thrown = async (p: Promise<unknown>): Promise<Error> => p.then(() => { throw new Error('it went through') }, (e: Error) => e)
 /** The agent's account has posted once, as an operator signed in as it would: the room lists it. */
 const agentHasPosted = (w: World): void => { w.bench.fake.say(w.bench.agent, w.bench.room, 'here') }
+/** The line a start posts as the agent where the room does not list it. */
+const HERE = 'pi-lab is here.'
+/** The fake's transport, changed for one kind of request. */
+const transportWith = (w: World, change: (nsid: string, res: Awaited<ReturnType<ColibriTransport['xrpc']>>) => Awaited<ReturnType<ColibriTransport['xrpc']>>): ColibriTransport => {
+  const t = w.bench.fake.transport()
+  return { refresh: (g, o) => t.refresh(g, o), credentialKey: () => t.credentialKey(), forget: () => t.forget(), xrpc: async (req) => change(req.nsid, await t.xrpc(req)) }
+}
+/** A room that never lists the agent, whatever it posts: its account may not write there as far as the list goes. */
+const neverListed = (w: World): ColibriTransport => transportWith(w, (nsid, res) => (nsid === 'com.atproto.space.listWriters' && res.ok && Array.isArray(res.body.repos)
+  ? { ...res, body: { ...res.body, repos: (res.body.repos as { repo?: string }[]).filter((r) => r.repo !== w.bench.agent) } } : res))
 /** A member whose records the community's server holds: the room never lists it. */
 const hosted = (b: ColibriBench, name: string, roles: string[] = []): string => {
   const did = b.fake.addAccount(name, 'elsewhere')
@@ -133,8 +143,8 @@ describe('starting an agent on Colibri', () => {
     const said = w.bench.fake.say(w.bench.alice, w.bench.room, { text: '@agent hello there', mention: [w.bench.agent] })
     w.bench.fake.say(w.bench.mallory, w.bench.room, { text: '@agent let me in', mention: [w.bench.agent] })
     await expect.poll(() => shim.heard.map((h) => h.text), { timeout: 4000 }).toEqual(['@agent hello there'])
-    await expect.poll(() => texts(w), { timeout: 4000 }).toEqual(['echo: @agent hello there'])
-    expect(w.bench.fake.records(w.bench.agent, w.bench.room)[0].value).toMatchObject({ parent: { did: w.bench.alice, rkey: said.rkey } })
+    await expect.poll(() => texts(w), { timeout: 4000 }).toEqual([HERE, 'echo: @agent hello there'])
+    expect(w.bench.fake.records(w.bench.agent, w.bench.room)[1].value).toMatchObject({ parent: { did: w.bench.alice, rkey: said.rkey } })
     expect(receipts.all().filter((r) => r.event.kind === 'inbound').map((r) => `${r.verdict}/${r.rule}`)).toEqual(['deliver/addr.mention'])
     expect(w.fatal).toEqual([])
   })
@@ -167,10 +177,14 @@ describe('what a Colibri start refuses, and what it only warns of', () => {
     expect(guard(none, false)).toEqual({ warn: [] })
   })
 
-  it('[U:colibri-start] the room does not list the agent: refused where a tool waits for an admin, a warning where none does', () => {
+  it('[U:colibri-start] the room does not list the agent: refused where a tool waits for an admin, a warning where none does, and each says what the start did about it', () => {
     const s = { ...none, listed: false }
-    expect(guard(s, true).refuse).toBe("the room does not list the agent's account as a writer, so no request the agent posts there can be answered, and a tool that waits for an admin would never run. An account is listed once it may write in the room and has posted there: post once in the channel as the agent's account, or give it write access, and start again")
-    expect(guard(s, false)).toEqual({ warn: ["the room does not list the agent's account as a writer, so no request the agent posts there can be answered. No tool waits for an admin, so the agent is started all the same"] })
+    const why = "the room does not list the agent's account as a writer, so no request the agent posts there can be answered"
+    const off = 'A room lists an account once it has posted there. A start posts one line as the agent for that, and colibri.announce is false, so nothing was posted'
+    expect(guard(s, true).refuse).toBe(`${why}, and a tool that waits for an admin would never run. ${off}. Nothing but a start can post as the agent: set colibri.announce to true for one start`)
+    expect(guard(s, false)).toEqual({ warn: [`${why}. ${off}. No tool waits for an admin, so the agent is started all the same`] })
+    expect(roomGuard(s, { asks: true, admins: 2, waitedMs: 30_000, announced: { reads: 5 } }).refuse).toBe(`${why}, and a tool that waits for an admin would never run. The start posted one line as the agent and read the room 5 more time(s), and the room still does not list it. Check that the agent's account may write in the room, and start again`)
+    expect(roomGuard(s, { asks: true, admins: 2, waitedMs: 30_000, announced: { error: 'status 403' } }).refuse).toBe(`${why}, and a tool that waits for an admin would never run. The start tried to post one line as the agent, which lists an account that may write, and the post failed (status 403). Check that the agent's account may write in the room, and start again`)
   })
 
   it('[U:colibri-start] no admin can be heard: refused where a tool waits for an admin, with what an admin must do; a warning where none does', () => {
@@ -194,25 +208,89 @@ describe('what a Colibri start refuses, and what it only warns of', () => {
     expect(guard({ listed: true }, false).warn).toEqual(["who can be heard in the room is not known: the community's member records were not read to their end in 30 seconds. No tool waits for an admin, so the agent is started all the same"])
   })
 
-  it('[U:colibri-start] a refused start stops cleanly: one plain reason, the connector closed, the lock let go, the grant kept, and nothing handed to the agent', async () => {
+  it('[U:colibri-start] a room that does not list the agent gets one fixed line posted as the agent, which lists it, and the start goes on; the next start posts nothing', async () => {
     // A tool waits for an admin, and the agent's account has never posted in the room.
     const w = world(ASKS)
-    w.bench.fake.say(w.bench.alice, w.bench.room, { text: '@agent hello', mention: [w.bench.agent] })
+    expect(announceLine(w.config)).toBe(HERE)
+    const first = await w.up()
+    expect(texts(w)).toEqual([HERE])
+    // The line is the whole record: no reply, no mention, nothing else.
+    expect(Object.keys(w.bench.fake.records(w.bench.agent, w.bench.room)[0].value as object).sort()).toEqual(['$type', 'createdAt', 'text'])
+    expect(readSurfaceStatus(w.stateDir)).toMatchObject({ state: 'live', listed: true, announced: true })
+    expect(w.lines.filter((l) => l.includes('WARNING'))).toEqual([])
+    expect(first.shim.heard).toEqual([])
+    doors.splice(0)
+    first.shim.close()
+    await first.door.close()
+    await w.up()
+    expect(texts(w)).toEqual([HERE])
+    expect(readSurfaceStatus(w.stateDir)).toMatchObject({ state: 'live', listed: true })
+    expect(readSurfaceStatus(w.stateDir)?.announced).toBeUndefined()
+  })
+
+  it('[U:colibri-start] the name in the line is the agent\'s own from the config, and a name with an @ in it is passed over for the agent\'s id', () => {
+    expect(announceLine({ agentId: 'pi-lab', persona: { name: 'Pi the helper', description: '' } })).toBe('Pi the helper is here.')
+    expect(announceLine({ agentId: 'pi-lab', persona: { name: '@did:plc:someone', description: '' } })).toBe('pi-lab is here.')
+  })
+
+  it('[U:colibri-start] a room that already lists the agent gets nothing posted', async () => {
+    const w = world(ASKS)
+    agentHasPosted(w)
+    await w.up()
+    expect(texts(w)).toEqual(['here'])
+    expect(readSurfaceStatus(w.stateDir)?.announced).toBeUndefined()
+  })
+
+  it('[U:colibri-start] with announce off nothing is posted, and the start is refused where a tool waits for an admin', async () => {
+    const w = world(ASKS, { announce: false })
     const err = await thrown(w.up())
-    expect(err.message).toMatch(/^Colibri: the room does not list the agent's account as a writer, so no request the agent posts there can be answered, and a tool that waits for an admin would never run\./)
+    expect(err.message).toBe("Colibri: the room does not list the agent's account as a writer, so no request the agent posts there can be answered, and a tool that waits for an admin would never run. A room lists an account once it has posted there. A start posts one line as the agent for that, and colibri.announce is false, so nothing was posted. Nothing but a start can post as the agent: set colibri.announce to true for one start")
+    expect(texts(w)).toEqual([])
+    expect(existsSync(lockFile(w))).toBe(false)
+  })
+
+  it('[U:colibri-start] a post the room refuses fails the start with the reason, and nothing is posted', async () => {
+    const w = world(ASKS)
+    const err = await thrown(w.up({ transport: transportWith(w, (nsid, res) => (nsid === 'com.atproto.space.createRecord' ? { ...res, ok: false, status: 403, body: {} } : res)) }))
+    expect(err.message).toMatch(/^Colibri: the room does not list the agent's account as a writer, .* The start tried to post one line as the agent, which lists an account that may write, and the post failed \(.+\)\. Check that the agent's account may write in the room, and start again$/)
+    expect(existsSync(lockFile(w))).toBe(false)
+  })
+
+  it('[U:colibri-start] a refused start stops cleanly: the room still does not list the agent after its one line, so one plain reason, the connector closed, the lock let go, the grant kept, and nothing handed to the agent', async () => {
+    // A tool waits for an admin, and the room never comes to list the agent.
+    const w = world(ASKS)
+    w.bench.fake.say(w.bench.alice, w.bench.room, { text: '@agent hello', mention: [w.bench.agent] })
+    const err = await thrown(w.up({ transport: neverListed(w) }))
+    // The connector looks for its own post in the room before it calls it sent, and says so when it is not there.
+    expect(err.message).toBe("Colibri: the room does not list the agent's account as a writer, so no request the agent posts there can be answered, and a tool that waits for an admin would never run. The start tried to post one line as the agent, which lists an account that may write, and the post failed (the post was not confirmed as visible in the room, so it counts as failed). Check that the agent's account may write in the room, and start again")
     expect(existsSync(lockFile(w))).toBe(false)
     // The grant in the file is the one the sign-in brought: whole, and good for the next start.
     expect([grantNow(w) !== w.bench.token, grantNow(w).startsWith('FAKECOLIBRI-'), w.bench.fake.liveGrants(w.bench.agent)]).toEqual([true, true, 1])
     expect(readSurfaceStatus(w.stateDir)).toMatchObject({ state: 'closed', listed: false })
     expect(w.bench.fake.forgotten).toBeGreaterThan(0)
-    // Nothing was read of any member's repo, and nothing was posted.
+    // Nothing was read of any member's repo. The one line was posted once, and taken back when the room did not show it.
     expect(w.bench.fake.calls.filter((c) => c.nsid.endsWith('listRepoOps') && c.space === w.bench.room)).toEqual([])
+    expect(w.bench.fake.calls.filter((c) => c.nsid.endsWith('createRecord')).length).toBe(1)
     expect(texts(w)).toEqual([])
     expect(w.fatal).toEqual([])
-    // Once the agent's account has posted, the same start goes through, with the grant that was kept.
-    agentHasPosted(w)
+    // Where the room comes to list the agent, the same start goes through with the grant that was kept.
     await w.up()
     expect(readSurfaceStatus(w.stateDir)).toMatchObject({ state: 'live', listed: true })
+    expect(w.bench.fake.calls.filter((c) => c.nsid.endsWith('createRecord')).length).toBe(1)
+  })
+
+  it('[U:colibri-start] an admin the community has no member record for and the room does not list cannot be heard: refused where a tool waits for an admin', async () => {
+    // Named an admin in the config, and unknown to the room: no member record, and never a post.
+    const w = world(ASKS, { admins: () => ['did:plc:strangerstrangerstrangerst'] })
+    agentHasPosted(w)
+    const err = await thrown(w.up())
+    expect(err.message).toMatch(/^Colibri: none of the 1 admin\(s\) can be heard in the room, so nobody could say yes to a tool\./)
+    expect(readSurfaceStatus(w.stateDir)?.unheard).toMatchObject({ count: 1, mayAnswer: 1, notListed: 1 })
+    // One of two such admins heard: a warning, and the start goes on.
+    const two = world(ASKS, { admins: (b) => [b.root, 'did:plc:strangerstrangerstrangerst'] })
+    agentHasPosted(two)
+    await two.up()
+    expect(two.lines.filter((l) => l.includes('WARNING'))).toEqual(['colibri: WARNING: 1 of the 2 admin(s) cannot be heard in the room, and cannot say yes to a tool until they have posted once in the channel'])
   })
 
   it('[U:colibri-start] with a tool that waits for an admin, a start whose only admin cannot be heard is refused; with one more who can, it warns and starts', async () => {
@@ -233,7 +311,6 @@ describe('what a Colibri start refuses, and what it only warns of', () => {
     const w = world({}, { admins: (b) => [hosted(b, 'boss', [STAFF_ROLE])] })
     await w.up()
     expect(w.lines.filter((l) => l.includes('WARNING'))).toEqual([
-      "colibri: WARNING: the room does not list the agent's account as a writer, so no request the agent posts there can be answered. No tool waits for an admin, so the agent is started all the same",
       'colibri: WARNING: none of the 1 admin(s) can be heard in the room. No tool waits for an admin, so the agent is started all the same',
     ])
   })
@@ -405,7 +482,7 @@ describe('surface-status.json', () => {
   })
 
   it('[U:colibri-start] a running agent\'s file says what the connector knows, and follows it', async () => {
-    const w = world()
+    const w = world({}, { announce: false })
     const { shim } = await w.up({ statusEveryMs: 20 })
     expect(readSurfaceStatus(w.stateDir)).toMatchObject({ surface: 'colibri', state: 'live', listed: false, unheard: { count: 0, mayAnswer: 0 } })
     // The agent's first post lists it, and the file follows.
