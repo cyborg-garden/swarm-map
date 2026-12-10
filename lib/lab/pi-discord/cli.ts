@@ -17,7 +17,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { botsLine, channelIdsOf, channelRulesOf, harnessLines, harnessOf, parseConfig, policyFor, reducedRoomsOf, statusLine, toolsLine, type LabConfig } from './config.ts'
+import { botsLine, channelIdsOf, channelRulesOf, chatOf, harnessLines, harnessOf, parseConfig, policyFor, reducedRoomsOf, statusLine, toolsLine, type LabConfig } from './config.ts'
 import { DEFAULT_HARNESS, isLauncherHarness, LAUNCHER_HARNESSES } from './harnesses.ts'
 import { alive, prepareStateDir, readRun, REPO_ROOT, sealChecks, start, stopRun, type Check } from './launch.ts'
 import { buildImages, dockerProblems, docker, launcherImages } from './cell.ts'
@@ -47,15 +47,16 @@ async function dryRun(): Promise<void> {
   const config = loadConfig()
   const policy = policyFor(config)
   const d = config.discord
+  const chat = chatOf(config)
   const harness = harnessOf(config)
   say('config')
   for (const line of harnessLines(config)) say(line)
   const channels = channelIdsOf(config)
-  say(`  ok    agent ${config.agentId}: one server, ${channels.length === 1 ? 'one channel' : `${channels.length} channels, each a conversation of its own`}${d.mentionRequired ? ', answers only when mentioned' : ', answers without a mention'}`)
+  say(`  ok    agent ${config.agentId}: one server, ${channels.length === 1 ? 'one channel' : `${channels.length} channels, each a conversation of its own`}${chat.mentionRequired ? ', answers only when mentioned' : ', answers without a mention'}`)
   for (const id of channels.slice(1)) {
     const r = channelRulesOf(config, id)
     const tools = r.tools === 'inherit' ? 'the same tools' : r.tools === 'web-only' ? 'the web only' : 'no tools'
-    say(`  ok    also channel ${id}: ${d.anyoneInChannel ? 'hears anyone' : r.anyoneInChannel ? 'hears anyone, only when mentioned' : 'hears the same people'}, ${tools}`)
+    say(`  ok    also channel ${id}: ${chat.anyone ? 'hears anyone' : r.anyoneInChannel ? 'hears anyone, only when mentioned' : 'hears the same people'}, ${tools}`)
   }
   const reducedRooms = reducedRoomsOf(config)
   if (reducedRooms.length > 0) {
@@ -64,8 +65,8 @@ async function dryRun(): Promise<void> {
   const tools = toolsLine(config)
   say(`  ok    it introduces itself as "${config.persona.name}", and is told ${tools === 'tools: none' ? 'it has no tools' : 'which tools it has'}`)
   say(`  ok    persona: ${config.persona.document ? `a document of ${Buffer.byteLength(config.persona.document)} bytes, before what the rules say it can do` : 'its name and one line'}; notes for each room: ${config.memory?.notes ? 'on, kept by the door in the state folder' : 'off'}${config.tools?.keepScratch ? '; the scratch folder is kept across a stop' : ''}`)
-  say(`  ok    heard: ${d.adminUserIds.length} admin(s), ${d.allowedUserIds.length} other people, ${d.allowedRoleIds.length} role(s)${d.anyoneInChannel ? ', and anyone in the channel' : ''}`)
-  say(`  ${d.bots === 'mentions' && d.allowedBotIds.length === 0 ? 'note' : 'ok  '}  ${botsLine(config)}`)
+  say(`  ok    heard: ${chat.admins.length} admin(s), ${chat.allowedUsers.length} other people, ${chat.allowedRoles.length} role(s)${chat.anyone ? ', and anyone in the channel' : ''}`)
+  say(`  ${chat.bots === 'mentions' && chat.allowedBots.length === 0 ? 'note' : 'ok  '}  ${botsLine(config)}`)
   say(`  ${tools === 'tools: none' ? 'ok  ' : 'note'}  direct messages: refused; ${tools}`)
   say(d.readAllMessages
     ? '  note  this config asks Discord for the Message Content intent. Switch it ON for the bot in the Developer Portal, or the start is refused. The dry run connects to nothing, so it cannot check'
@@ -139,7 +140,7 @@ async function run(): Promise<void> {
   process.on('SIGINT', () => { void stop(0) })
   process.on('SIGTERM', () => { void stop(0) })
   try {
-    running = await start({ config, secrets, stateDir, log, onFatal: (code) => { log(`Discord refused the bot (code ${code}${code === 4014 ? ': it asked for the Message Content intent, which is not switched on for this bot in the Developer Portal' : ''}). Stopping.`); void stop(1) } })
+    running = await start({ config, secrets, stateDir, log, onFatal: (why) => { log(`${why}. Stopping.`); void stop(1) } })
   } catch (err) {
     fail(`start: ${[secrets.discordToken, secrets.modelKey, secrets.searchKey ?? ''].filter((s) => s.length >= 8).reduce((m, s) => m.split(s).join('[redacted]'), (err as Error).message)}`)
   }
