@@ -1,3 +1,5 @@
+import fs from 'fs'
+import path from 'path'
 import type { AuditEntry } from '@/lib/types'
 import type { Storage } from './storage'
 
@@ -29,7 +31,45 @@ export const AGENT_ACTOR = 'agent'
 export type ActorOpts = { who?: string }
 
 export class AuditService {
+  // The parsed log, kept for as long as the file's identity, size and
+  // modification time stay the same. Every append grows the file, so the next
+  // read after one parses it again. Entries are frozen and query() hands out a
+  // new array each time, so a caller cannot change what the next caller reads.
+  private parsed: { key: string; entries: readonly AuditEntry[] } | null = null
+
   constructor(private storage: Storage) {}
+
+  /**
+   * Every entry in file order. A missing file is an empty log. A file that
+   * cannot be read or parsed is an empty log too and is not kept, so it is
+   * read again on the next call.
+   */
+  private entries(): readonly AuditEntry[] {
+    const filePath = path.join(this.storage.getBaseDir(), AUDIT_FILE)
+    let key: string
+    try {
+      // Stat before reading: an append that lands between the two is parsed
+      // now under the older key, and the next call sees the new size.
+      const st = fs.statSync(filePath)
+      key = `${st.ino}:${st.size}:${st.mtimeMs}`
+    } catch {
+      this.parsed = null
+      return []
+    }
+    if (this.parsed?.key === key) return this.parsed.entries
+    this.parsed = null
+    try {
+      const entries = fs
+        .readFileSync(filePath, 'utf-8')
+        .split('\n')
+        .filter((line) => line.trim() !== '')
+        .map((line) => Object.freeze(JSON.parse(line) as AuditEntry))
+      this.parsed = { key, entries }
+      return entries
+    } catch {
+      return []
+    }
+  }
 
   append(input: AuditInput): void {
     const entry: AuditEntry = {
@@ -43,7 +83,7 @@ export class AuditService {
   }
 
   query(filters: AuditQuery): AuditEntry[] {
-    let entries = this.storage.readLines<AuditEntry>(AUDIT_FILE)
+    let entries = this.entries()
     if (filters.who) {
       entries = entries.filter((e) => e.who === filters.who)
     }
@@ -54,6 +94,6 @@ export class AuditService {
       const since = filters.since
       entries = entries.filter((e) => e.ts >= since)
     }
-    return entries.reverse()
+    return [...entries].reverse()
   }
 }
