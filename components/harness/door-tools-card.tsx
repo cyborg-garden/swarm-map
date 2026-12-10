@@ -3,8 +3,8 @@
 import { useState } from 'react'
 import { parseWebEntry, SUGGESTED_WEB } from '@/lib/core/tools/web'
 import { SHIPPED_ALLOW, SHIPPED_BLOCK } from '@/lib/core/tools/command-defaults'
-import { channelIdsOf, channelRulesOf } from '@/lib/lab/pi-discord/channels'
-import type { DiscordLabConfig, ToolsConfig } from '@/lib/lab/pi-discord/config'
+import { channelIdsOf, channelRulesOf, chatOf } from '@/lib/lab/pi-discord/channels'
+import type { LabConfig, ToolsConfig } from '@/lib/lab/pi-discord/config'
 import { DEFAULT_HARNESS, harnessFacts, hasCellTools, toolSupport, type LauncherHarness } from '@/lib/lab/pi-discord/harnesses'
 
 /**
@@ -108,7 +108,7 @@ export const namesIn = (text: string): string[] => text.split(/[\s,]+/).filter((
 const inputClass = 'rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-sm'
 
 export function DoorToolsCard({ rules, harness = DEFAULT_HARNESS, onChange, searchKeyFile, onSearchKeyFile }: {
-  rules: DiscordLabConfig
+  rules: LabConfig
   /** The agent's harness. The card offers the tools and the modes the launcher gives it, and no other. Left out, Pi. */
   harness?: LauncherHarness
   onChange: (tools: ToolsConfig) => void
@@ -117,7 +117,7 @@ export function DoorToolsCard({ rules, harness = DEFAULT_HARNESS, onChange, sear
   onSearchKeyFile?: (path: string) => void
 }) {
   const tools = rules.tools
-  const anyone = rules.discord.anyoneInChannel
+  const anyone = chatOf(rules).anyone
   const support = toolSupport(harness)
   const label = harnessFacts(harness).label
   const noCellTools = !hasCellTools(harness)

@@ -58,13 +58,13 @@ export function usd(v: number | null | undefined): string {
   return v == null ? '—' : `$${v.toFixed(2)}`
 }
 
-function when(iso?: string): string {
+export function when(iso?: string): string {
   if (!iso) return ''
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
 }
 
-async function failure(res: Response, fallback: string): Promise<{ error: string; details: string[] }> {
+export async function failure(res: Response, fallback: string): Promise<{ error: string; details: string[] }> {
   const body = await res.json().catch(() => ({}))
   return { error: body.error ?? fallback, details: Array.isArray(body.details) ? body.details : [] }
 }
@@ -240,7 +240,7 @@ export function DoorAgentPage({ harness }: { harness: Harness }) {
   )
 }
 
-function Card({ title, children }: { title: string; children: React.ReactNode }) {
+export function Card({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3">
       <h3 className="font-medium text-sm">{title}</h3>
@@ -249,7 +249,7 @@ function Card({ title, children }: { title: string; children: React.ReactNode })
   )
 }
 
-function Row({ label, value }: { label: string; value: React.ReactNode }) {
+export function Row({ label, value }: { label: string; value: React.ReactNode }) {
   return (
     <div className="flex justify-between gap-4 text-sm">
       <span className="text-muted-foreground">{label}</span>
@@ -330,7 +330,7 @@ function Overview({ view }: { view: DoorAgentView }) {
   )
 }
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+export function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
     <label className="block space-y-1">
       <span className="text-sm">{label}</span>
@@ -340,13 +340,13 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
   )
 }
 
-const inputClass = 'w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-sm'
+export const inputClass = 'w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-sm'
 
-function Text({ value, onChange, name, placeholder, describedBy }: { value: string; onChange: (v: string) => void; name: string; placeholder?: string; describedBy?: string }) {
+export function Text({ value, onChange, name, placeholder, describedBy }: { value: string; onChange: (v: string) => void; name: string; placeholder?: string; describedBy?: string }) {
   return <input type="text" name={name} value={value} placeholder={placeholder} aria-describedby={describedBy} onChange={(e) => onChange(e.target.value)} className={inputClass} />
 }
 
-function Amount({ value, onChange, name }: { value: number; onChange: (v: number) => void; name: string }) {
+export function Amount({ value, onChange, name }: { value: number; onChange: (v: number) => void; name: string }) {
   return (
     <input
       type="number" name={name} min={0} step="any" value={Number.isFinite(value) ? value : ''}
@@ -355,7 +355,7 @@ function Amount({ value, onChange, name }: { value: number; onChange: (v: number
   )
 }
 
-function Toggle({ label, hint, checked, onChange }: { label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void }) {
+export function Toggle({ label, hint, checked, onChange }: { label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void }) {
   return (
     <div className="flex items-start justify-between gap-4">
       <div>
@@ -524,7 +524,7 @@ function RulesForm({ view, running, saving, onSave }: {
   )
 }
 
-function Receipts({ id }: { id: string }) {
+export function Receipts({ id }: { id: string }) {
   const { data, loading, refetch } = useApi<{ receipts: Receipt[] }>(`/api/harnesses/${id}/door/receipts?last=100`)
   const [approvalsOnly, setApprovalsOnly] = useState(false)
   // An approval is every step of a tool call that waited for an admin: asked, each answer, and how it ended.
@@ -569,7 +569,7 @@ function Receipts({ id }: { id: string }) {
   )
 }
 
-function Logs({ id }: { id: string }) {
+export function Logs({ id }: { id: string }) {
   const [lines, setLines] = useState(100)
   const { data, loading, refetch } = useApi<{ logs: string }>(`/api/harnesses/${id}/logs?lines=${lines}`)
   return (

@@ -1,0 +1,491 @@
+/**
+ * A door agent on Colibri, from the dashboard: the choice in the form that
+ * makes an agent, and the agent's own page in each state it can be in.
+ *
+ * The page shows one line of status, three fields, one button for the next
+ * step and one card. It shows what the routes say, reads only their words,
+ * sends the header the routes ask for with every request that signs the bot
+ * in or out, and stops asking about a sign-in when it is settled or left.
+ * Every account, room and address here is made up.
+ */
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { Suspense } from 'react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import HarnessDetailPage from '@/app/(dashboard)/harnesses/[id]/page'
+import HarnessesPage from '@/app/(dashboard)/harnesses/page'
+import { DOOR_SIGN_IN_HEADER, DOOR_SIGN_IN_VALUE } from '@/lib/auth/own-page'
+import { parseConfig } from '@/lib/lab/pi-discord/config'
+import { START_REFUSALS, START_WARNINGS } from '@/lib/lab/pi-discord/colibri'
+import { COLIBRI_GUIDANCE, COLIBRI_OFF, CONSENT_GUIDANCE, LAUNCHER_REFUSED, REVOKE_GUIDANCE, CLEARED_NOT_ENDED } from '@/lib/services/door-colibri'
+import { DOOR_PAGE_HEADERS } from './add-door-agent-dialog'
+import { botAccountProblem, channelProblem, ColibriAgentPage, dryRunLine, SIGN_IN_POLL_MS } from './colibri-agent-page'
+
+const nav = vi.hoisted(() => ({ push: vi.fn() }))
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), loading: vi.fn() } }))
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: nav.push }) }))
+vi.mock('@/components/fleet/retired-rows', () => ({ RetiredRows: () => null }))
+vi.setConfig({ testTimeout: 20000 })
+
+const BOT = 'did:plc:agentagentagentagentagen'
+const ADMIN = 'did:plc:adminadminadminadminadmi'
+const ROOM = 'at:space/did:plc:orgoorgoorgoorgoorgoorgo/social.colibri.beta.channel.text/general'
+const CONSENT_PAGE = 'https://pds.example.com/oauth/authorize?client_id=made-up&request_uri=urn%3Amade-up'
+const ID = 'h_col_one'
+const ROW = {
+  id: ID, name: 'col-one', runtime: 'pi', status: 'stopped', platform: 'colibri', channel: ROOM,
+  persona: 'Answers questions.', models: [], tools: [], costToday: null, invocations: null, cpu: 0, mem: 0, lastSeen: 0, health: { errors: 0 },
+}
+const DRAFT_RULES = {
+  agentId: 'col-one', persona: { name: 'col-one', description: '' }, memory: { notes: true },
+  colibri: { space: '', did: '', adminDids: [] as string[], allowedDids: [], allowedRoleKeys: [], botRoster: [], mentionNames: [], anyoneInChannel: false, mentionRequired: true, bots: 'none', botLoopLimit: 4, announce: true },
+  budget: { monthlyUsd: 5 },
+  model: { baseUrl: '', id: '', usdPerMTokIn: 0, usdPerMTokOut: 0 },
+}
+const FILLED = { ...DRAFT_RULES.colibri, space: ROOM, did: BOT, adminDids: [ADMIN] }
+const MODEL = { baseUrl: 'https://model.example.com/v1', id: 'provider/model', usdPerMTokIn: 1, usdPerMTokOut: 5 }
+const RUNNING = { state: 'running', pid: 1, startedAt: '2026-11-16T12:00:00.000Z', cellSealed: true, sealCheckedAt: '2026-11-16T11:59:00.000Z', rulesInForce: true, startedBy: 'page' }
+const LIVE = { at: '2026-11-16T12:00:05.000Z', state: 'live', listed: true, announced: false, unheard: { count: 0, mayAnswer: 0, notListed: 0, noKey: 0, unreachable: 0, partial: false, stale: false }, failedPosts: 0, grantStored: true, refused: null, warned: [] }
+
+type Over = { colibri?: Record<string, unknown>; model?: Record<string, unknown>; keyFile?: string; status?: unknown; dryRun?: unknown; problems?: { rules: string[]; secrets: string[] }; signedIn?: boolean; consent?: Record<string, unknown>; room?: unknown; version?: number }
+/** What `GET .../door/colibri` answers, in one of the states the page can find an agent in. */
+function page(o: Over = {}) {
+  const signedIn = o.signedIn ?? false
+  return {
+    record: {
+      schema: 1, id: ID, name: 'col-one', runtime: 'pi', version: o.version ?? 3, updatedAt: '2026-11-16T12:00:00.000Z',
+      rules: { ...DRAFT_RULES, colibri: o.colibri ?? DRAFT_RULES.colibri, model: o.model ?? DRAFT_RULES.model },
+      secrets: { modelKeyFile: o.keyFile ?? '' },
+    },
+    status: o.status ?? { state: 'stopped', cellSealed: null, rulesInForce: null, startedBy: null },
+    harness: { runtime: 'pi', label: 'Pi', version: '1.5.2', oneRoomOnly: false, limits: ['No direct messages.'] },
+    usage: { month: '2026-11', spentThisMonthUsd: null, budgetMonthlyUsd: 5, costToday: null, invocations: null },
+    dryRun: o.dryRun ?? null,
+    problems: o.problems ?? { rules: [], secrets: [] },
+    supervisor: { command: "pm2 start '/data/door-agents/h_col_one/start.sh' --name 'door-col-one'" },
+    systemPrompt: null,
+    colibri: { signIn: { stored: signedIn }, consent: { state: 'none', signedIn, ...o.consent }, room: o.room ?? null },
+  }
+}
+const NEW = () => page({ problems: { rules: ['colibri.space: must be the channel\'s space', 'colibri.did: must be an account id', 'colibri.adminDids: name at least one admin', 'model.baseUrl: must be an https URL'], secrets: [] } })
+const NEEDS_MODEL = () => page({ colibri: FILLED, problems: { rules: ['model.baseUrl: must be an https URL', 'model.id: must be set'], secrets: [] } })
+const READY = (o: Over = {}) => page({ colibri: FILLED, model: MODEL, keyFile: '/keys/model', ...o })
+const SIGNED_IN = (o: Over = {}) => READY({ signedIn: true, ...o })
+
+type Sent = { url: string; method: string; headers: Record<string, string>; body?: unknown }
+let current: ReturnType<typeof page>
+let sent: Sent[]
+let asks: string[]
+let answers: Record<string, { status: number; body: unknown } | (() => { status: number; body: unknown })>
+let surfaces: string[]
+let opened: unknown[][]
+const native = { prompt: vi.fn(), confirm: vi.fn(), alert: vi.fn() }
+
+beforeEach(() => {
+  current = NEW()
+  sent = []
+  asks = []
+  answers = {}
+  surfaces = ['discord', 'colibri']
+  opened = []
+  nav.push.mockReset()
+  for (const [name, spy] of Object.entries(native)) { spy.mockReset(); vi.stubGlobal(name, spy) }
+  vi.stubGlobal('open', vi.fn((...args: unknown[]) => { opened.push(args); return null }))
+  HTMLDialogElement.prototype.showModal = vi.fn()
+  HTMLDialogElement.prototype.close = vi.fn()
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? 'GET'
+    if (method === 'GET') asks.push(url)
+    else sent.push({ url, method, headers: { ...(init?.headers as Record<string, string> | undefined) }, body: init?.body ? JSON.parse(String(init.body)) : undefined })
+    let status = 200
+    let body: unknown = {}
+    const fixed = answers[`${method} ${url}`]
+    if (fixed) ({ status, body } = typeof fixed === 'function' ? fixed() : fixed)
+    else if (url === '/api/harnesses') body = [ROW]
+    else if (url === '/api/harnesses/door' && method === 'GET') body = { surfaces }
+    else if (url === '/api/harnesses/door') { status = 201; body = { id: 'h_col_two', name: 'col-two', runtime: 'pi', surface: 'colibri' } }
+    else if (url === `/api/harnesses/${ID}`) body = method === 'DELETE' ? { removed: true } : ROW
+    else if (url === `/api/harnesses/${ID}/door/colibri`) body = current
+    else if (url === `/api/harnesses/${ID}/door/consent`) body = current.colibri.consent
+    else if (url === `/api/harnesses/${ID}/door/rules`) body = { applied: 'stored', record: current.record }
+    else if (url.startsWith(`/api/harnesses/${ID}/logs`)) body = { logs: 'door up', lines: 100, source: 'door' }
+    else if (url.startsWith(`/api/harnesses/${ID}/door/receipts`)) body = { receipts: [] }
+    else if (url === '/api/fleet/drift') body = { checkedAt: 0, agents: [] }
+    else if (url === '/api/integrity') body = { harnesses: [] }
+    else if (method === 'GET') { status = 409; body = { error: 'not for this agent' } }
+    return { ok: status < 400, status, statusText: '', json: async () => body }
+  }))
+})
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  // Nothing here asks through the browser's own pop-ups.
+  for (const spy of Object.values(native)) expect(spy).not.toHaveBeenCalled()
+})
+
+async function openPage(): Promise<ReturnType<typeof render>> {
+  let drawn!: ReturnType<typeof render>
+  await act(async () => { drawn = render(<ColibriAgentPage harness={ROW as never} />) })
+  await screen.findByText('Set-up')
+  return drawn
+}
+const field = (name: string): HTMLInputElement => document.querySelector(`input[name="${name}"]`) as HTMLInputElement
+const status = (): string => screen.getAllByRole('status')[0].textContent ?? ''
+const card = (): HTMLElement => screen.getByRole('alert')
+const primary = (): string[] => [...document.querySelectorAll('button[data-slot="button"]')].map((b) => b.textContent ?? '').filter((t) => ['Save', 'Sign in as the bot', 'Cancel', 'Start', 'Stop'].includes(t))
+/** Open a closed part as a click on its summary does in a browser: the part opens, and says that it did. */
+const openSection = (title: string) => {
+  const details = screen.getByText(title, { selector: 'summary' }).closest('details') as HTMLDetailsElement
+  details.open = true
+  fireEvent(details, new Event('toggle'))
+}
+const openMore = () => openSection('More')
+const confirm = (label: string) => fireEvent.click([...document.querySelectorAll('dialog button')].find((b) => b.textContent === label) as HTMLElement)
+const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
+const pageHeader = { 'X-SM-Door': 'sign-in' }
+
+describe('choosing where a new door agent will be', () => {
+  async function openDialog(): Promise<HTMLElement> {
+    render(<HarnessesPage />)
+    await screen.findByText('col-one')
+    fireEvent.click(screen.getByRole('button', { name: 'Add door agent' }))
+    return document.querySelector('dialog[data-door-agent-form]') as HTMLElement
+  }
+  const submit = (dialog: HTMLElement, name: string) => {
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Name', hidden: true }), { target: { value: name } })
+    fireEvent.submit(dialog.querySelector('form')!)
+  }
+
+  it('offers no choice where the server makes agents on Discord only', async () => {
+    surfaces = ['discord']
+    const dialog = await openDialog()
+    await waitFor(() => expect(asks).toContain('/api/harnesses/door'))
+    await wait(30)
+    expect(dialog.querySelector('input[name="surface"]')).toBeNull()
+    expect(dialog).not.toHaveTextContent(/Colibri/)
+  })
+
+  it('offers Discord and Colibri where the server makes both, Discord first and chosen, and says what Colibri is', async () => {
+    const dialog = await openDialog()
+    await waitFor(() => expect(dialog.querySelectorAll('input[name="surface"]')).toHaveLength(2))
+    const [discord, colibri] = [...dialog.querySelectorAll<HTMLInputElement>('input[name="surface"]')]
+    expect([discord.value, discord.checked, colibri.value, colibri.checked]).toEqual(['discord', true, 'colibri', false])
+    expect(dialog).toHaveTextContent(/Colibri, an open-source chat app\. Each channel is a private room\./)
+    // With Discord still chosen the rest of the form is the Discord one.
+    expect(dialog).toHaveTextContent(/Discord application/)
+  })
+
+  it('an agent on Discord is made as it always was: no surface in the body, and no page header', async () => {
+    const dialog = await openDialog()
+    await waitFor(() => expect(dialog.querySelectorAll('input[name="surface"]')).toHaveLength(2))
+    submit(dialog, 'pi-two')
+    await waitFor(() => expect(nav.push).toHaveBeenCalled())
+    expect(sent).toEqual([{ url: '/api/harnesses/door', method: 'POST', headers: { 'Content-Type': 'application/json' }, body: { name: 'pi-two', runtime: 'pi', description: '' } }])
+  })
+
+  it('with Colibri chosen the form is short, says what comes next, and sends the surface with the page header', async () => {
+    const dialog = await openDialog()
+    await waitFor(() => expect(dialog.querySelectorAll('input[name="surface"]')).toHaveLength(2))
+    fireEvent.click(dialog.querySelectorAll('input[name="surface"]')[1])
+    expect(dialog).not.toHaveTextContent(/Discord application|bot token/)
+    expect(dialog).toHaveTextContent(/the bot account, the channel, and who can approve/)
+    // The harness and the description are still there, under More, closed.
+    expect((dialog.querySelector('input[name="runtime"]') as HTMLElement).closest('details')?.open).toBe(false)
+    submit(dialog, 'col-two')
+    await waitFor(() => expect(nav.push).toHaveBeenCalledWith('/harnesses/h_col_two?tab=rules'))
+    expect(sent).toEqual([{ url: '/api/harnesses/door', method: 'POST', headers: { 'Content-Type': 'application/json', ...pageHeader }, body: { name: 'col-two', runtime: 'pi', description: '', surface: 'colibri' } }])
+  })
+
+  it('the header a page sends is the one the routes ask for', () => {
+    expect(Object.entries(DOOR_PAGE_HEADERS).map(([name, value]) => [name.toLowerCase(), value])).toEqual([[DOOR_SIGN_IN_HEADER, DOOR_SIGN_IN_VALUE]])
+  })
+})
+
+describe('the page of a door agent on Colibri', () => {
+  it('an agent on Colibri gets this page, and asks for nothing of the Discord one', async () => {
+    const params = Promise.resolve({ id: ID })
+    await act(async () => { render(<Suspense fallback={null}><HarnessDetailPage params={params} /></Suspense>); await params })
+    await screen.findByText('Set-up')
+    expect(screen.queryByRole('tab')).toBeNull()
+    expect(asks).not.toContain(`/api/harnesses/${ID}/door`)
+  })
+
+  it('new: one line of status, the three fields, Save, and nothing else until More is opened', async () => {
+    await openPage()
+    expect(status()).toBe('Not set up yet. Fill in the three things below, then save.')
+    expect([...document.querySelectorAll('input')].map((i) => i.name || i.placeholder)).toEqual(['colibri.did', 'colibri.space', 'did:plc:… then Enter'])
+    expect(primary()).toEqual(['Save'])
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByText('More').closest('details')?.open).toBe(false)
+    for (const jargon of [/\bDID\b/, /\bgrant\b/i, /\bconsent\b/i, /OAuth/i, /\bspace\b(?!\/)/]) expect(document.body.textContent).not.toMatch(jargon)
+  })
+
+  it('says plainly that a handle is not the account id, and that a web link is not taken yet', async () => {
+    await openPage()
+    fireEvent.change(field('colibri.did'), { target: { value: 'bot.example.com' } })
+    expect(screen.getByText(/That looks like a handle\. The account id is needed here/)).toBeInTheDocument()
+    fireEvent.change(field('colibri.space'), { target: { value: 'https://colibri.example.com/c/general' } })
+    expect(screen.getByText(/A web link cannot be used yet\. Paste the channel's reference/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    expect([botAccountProblem(BOT), botAccountProblem(''), channelProblem(ROOM), channelProblem('')]).toEqual([undefined, undefined, undefined, undefined])
+    expect(botAccountProblem('did:plc:short')).toMatch(/not a whole account id/)
+    expect(channelProblem('at:space/did:plc:orgoorgoorgoorgoorgoorgo/social.colibri.beta.community.members/self')).toMatch(/not a channel reference/)
+  })
+
+  it('saves the three fields as rules the launcher takes, against the version it loaded', async () => {
+    await openPage()
+    fireEvent.change(field('colibri.did'), { target: { value: ` ${BOT} ` } })
+    fireEvent.change(field('colibri.space'), { target: { value: ROOM } })
+    const approver = screen.getByPlaceholderText('did:plc:… then Enter')
+    fireEvent.change(approver, { target: { value: 'not-an-account' } })
+    fireEvent.keyDown(approver, { key: 'Enter' })
+    fireEvent.change(approver, { target: { value: ADMIN } })
+    fireEvent.keyDown(approver, { key: 'Enter' })
+    expect(status()).toBe('You have changes that are not saved.')
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(sent).toHaveLength(1))
+    const put = sent[0]
+    expect([put.url, put.method]).toEqual([`/api/harnesses/${ID}/door/rules`, 'PUT'])
+    const body = put.body as { rules: typeof DRAFT_RULES; secrets: unknown; version: number }
+    expect(body.version).toBe(3)
+    expect(body.rules.colibri).toMatchObject({ did: BOT, space: ROOM, adminDids: [ADMIN] })
+    expect(parseConfig({ ...body.rules, model: MODEL }, { colibri: true }).errors).toEqual([])
+  })
+
+  it('shows every reason a save was refused, in one card', async () => {
+    await openPage()
+    answers[`PUT /api/harnesses/${ID}/door/rules`] = { status: 422, body: { error: 'Not saved. The rules were refused', details: ['colibri.adminDids[0]: the agent\'s own account cannot be its admin'] } }
+    fireEvent.change(field('colibri.did'), { target: { value: BOT } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(card()).toHaveTextContent('Not saved. The rules were refused'))
+    expect(card()).toHaveTextContent('the agent\'s own account cannot be its admin')
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
+  })
+
+  it('saved, with the model still to choose: one card says so, and its button opens More at the model', async () => {
+    current = NEEDS_MODEL()
+    await openPage()
+    expect(status()).toBe('Almost there. One more thing is needed under More.')
+    expect(card()).toHaveTextContent('Fill in Model and budget. It is under More.')
+    expect(field('model.baseUrl')).toBeNull()
+    fireEvent.click(within(card()).getByRole('button', { name: 'Open More' }))
+    expect(field('model.baseUrl')).not.toBeNull()
+    expect(field('secrets.modelKeyFile')).not.toBeNull()
+    expect(document.querySelectorAll('input[type="password"]')).toHaveLength(0)
+  })
+
+  it('ready: the one button is Sign in, with one line that says to approve as the bot account', async () => {
+    current = READY()
+    await openPage()
+    expect(status()).toBe('Saved. Next: sign in as the bot.')
+    expect(primary()).toEqual(['Sign in as the bot'])
+    expect(screen.getByText('A new tab opens. Approve there as the bot account, not as yourself.')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('Sign in sends the page header, opens the address in a new tab with no way back, waits, and is signed in once the server says so', async () => {
+    current = READY()
+    await openPage()
+    answers[`POST /api/harnesses/${ID}/door/consent`] = () => {
+      current = READY({ consent: { state: 'waiting', url: CONSENT_PAGE, startedAt: '2026-11-16T12:00:00.000Z' } })
+      return { status: 202, body: current.colibri.consent }
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in as the bot' }))
+    await waitFor(() => expect(status()).toBe('Waiting for you to approve in the other tab…'))
+    expect(sent).toEqual([{ url: `/api/harnesses/${ID}/door/consent`, method: 'POST', headers: pageHeader, body: undefined }])
+    expect(opened).toEqual([[CONSENT_PAGE, '_blank', 'noopener,noreferrer']])
+    expect(primary()).toEqual(['Cancel'])
+    const again = screen.getByRole('link', { name: 'Open the sign-in tab again' })
+    expect([again.getAttribute('href'), again.getAttribute('target'), again.getAttribute('rel')]).toEqual([CONSENT_PAGE, '_blank', 'noopener noreferrer'])
+    // The address is where the link goes, and is not written on the page.
+    expect(document.body.textContent).not.toContain('request_uri')
+    current = SIGNED_IN({ consent: { state: 'stored', startedAt: '2026-11-16T12:00:00.000Z', endedAt: '2026-11-16T12:00:30.000Z' } })
+    await waitFor(() => expect(status()).toBe('Signed in as the bot. Ready to start.'), { timeout: SIGN_IN_POLL_MS + 2000 })
+    expect(primary()).toEqual(['Start'])
+    // Settled: it is not asked about again.
+    const asked = asks.filter((u) => u.endsWith('/door/consent')).length
+    await wait(SIGN_IN_POLL_MS + 300)
+    expect(asks.filter((u) => u.endsWith('/door/consent')).length).toBe(asked)
+  })
+
+  it('waiting: Cancel sends the page header, and a page that is left stops asking', async () => {
+    current = READY({ consent: { state: 'waiting', url: CONSENT_PAGE, startedAt: '2026-11-16T12:00:00.000Z' } })
+    const drawn = await openPage()
+    expect(status()).toBe('Waiting for you to approve in the other tab…')
+    await waitFor(() => expect(asks.filter((u) => u.endsWith('/door/consent')).length).toBeGreaterThan(0), { timeout: SIGN_IN_POLL_MS + 2000 })
+    answers[`DELETE /api/harnesses/${ID}/door/consent`] = () => {
+      current = READY({ consent: { state: 'cancelled', startedAt: '2026-11-16T12:00:00.000Z' } })
+      return { status: 200, body: current.colibri.consent }
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(status()).toBe('The sign-in was cancelled. Next: sign in as the bot.'))
+    expect(sent).toEqual([{ url: `/api/harnesses/${ID}/door/consent`, method: 'DELETE', headers: pageHeader, body: undefined }])
+
+    // Waiting again, then left: nothing is asked after that.
+    cleanup()
+    current = READY({ consent: { state: 'waiting', url: CONSENT_PAGE, startedAt: '2026-11-16T12:00:00.000Z' } })
+    const second = await openPage()
+    void drawn
+    second.unmount()
+    const before = asks.length
+    await wait(SIGN_IN_POLL_MS + 400)
+    expect(asks.length).toBe(before)
+  })
+
+  it.each([
+    ['wrong-account', 'That was another account, not the bot'],
+    ['timed-out', 'The sign-in did not go through'],
+    ['denied', 'The sign-in did not go through'],
+    ['server-not-found', 'The sign-in did not go through'],
+  ] as const)('a sign-in that failed with "%s" is one card with the route\'s own sentence, and Sign in is still the next step', async (code, title) => {
+    current = READY({ consent: { state: code === 'timed-out' ? 'timed-out' : 'failed', code, guidance: CONSENT_GUIDANCE[code], startedAt: '2026-11-16T12:00:00.000Z' } })
+    await openPage()
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
+    expect(within(card()).getByRole('heading')).toHaveTextContent(title)
+    expect(card()).toHaveTextContent(CONSENT_GUIDANCE[code])
+    expect(primary()).toEqual(['Sign in as the bot'])
+  })
+
+  it('signed in: the one button is Start, and Remove says to sign the bot out first', async () => {
+    current = SIGNED_IN()
+    await openPage()
+    expect(status()).toBe('Signed in as the bot. Ready to start.')
+    expect(primary()).toEqual(['Start'])
+    openMore()
+    openSection('Sign out or remove')
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeDisabled()
+    expect(screen.getByText(/Sign the bot out first\. Removing it now would leave the sign-in good at the bot account's server/)).toBeInTheDocument()
+    expect(sent).toEqual([])
+  })
+
+  it.each(['no-approver-heard', 'old-client', 'locked'] as const)('a start refused with "%s" is one card with that word\'s sentence, and none of the launcher\'s lines', async (code) => {
+    current = SIGNED_IN()
+    await openPage()
+    answers[`POST /api/harnesses/${ID}/start`] = () => {
+      current = SIGNED_IN({ dryRun: { at: '2026-11-16T12:01:00.000Z', result: 'not-ready', lines: [`${code}: ${COLIBRI_GUIDANCE[code]}`, LAUNCHER_REFUSED] } })
+      return { status: 422, body: { error: 'Not started. The dry run did not end "ready to start"', details: [`FAIL  the grant at /data/door-agents/${ID}/secrets/grant code=${code}`, 'RESULT: not ready'] } }
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(card()).toHaveTextContent(COLIBRI_GUIDANCE[code]))
+    expect(sent).toEqual([{ url: `/api/harnesses/${ID}/start`, method: 'POST', headers: {}, body: undefined }])
+    expect(within(card()).getByRole('heading')).toHaveTextContent('It did not start')
+    expect(card()).toHaveTextContent('One more thing comes after this.')
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
+    expect(document.body.textContent).not.toMatch(/secrets\/grant|FAIL|RESULT:/)
+  })
+
+  it('a dry run line with no word the page knows is shown as the one line the route gives', async () => {
+    current = SIGNED_IN({ dryRun: { at: '2026-11-16T12:01:00.000Z', result: 'not-ready', lines: [LAUNCHER_REFUSED] } })
+    await openPage()
+    expect(card()).toHaveTextContent(LAUNCHER_REFUSED)
+    expect(dryRunLine('made-up-word: do something')).toEqual({ text: 'made-up-word: do something' })
+    expect(dryRunLine(`scope: ${COLIBRI_GUIDANCE.scope}`)).toEqual({ code: 'scope', text: COLIBRI_GUIDANCE.scope })
+    // Every word of the launcher's is one the page knows.
+    for (const word of [...START_REFUSALS, ...START_WARNINGS]) expect(dryRunLine(`${word}: x`).code).toBe(word)
+  })
+
+  it('a start the room refused after the dry run is one card with the word\'s sentence', async () => {
+    current = SIGNED_IN({ room: { ...LIVE, state: 'closed', refused: { code: 'not-listed', guidance: COLIBRI_GUIDANCE['not-listed'] } } })
+    await openPage()
+    expect(within(card()).getByRole('heading')).toHaveTextContent('The last start was refused')
+    expect(card()).toHaveTextContent(COLIBRI_GUIDANCE['not-listed'])
+    expect(primary()).toEqual(['Start'])
+  })
+
+  it('running: the one button is Stop, asked about first, and one card says what it can and cannot hear', async () => {
+    current = SIGNED_IN({
+      status: RUNNING,
+      room: { ...LIVE, unheard: { ...LIVE.unheard, count: 1, mayAnswer: 1, notListed: 1 }, warned: [{ code: 'warn-approvers-unheard', guidance: COLIBRI_GUIDANCE['warn-approvers-unheard'] }] },
+    })
+    await openPage()
+    expect(status()).toMatch(/^Running since /)
+    expect(primary()).toEqual(['Stop'])
+    expect(screen.queryByRole('alert')).toBeNull()
+    const hearing = screen.getByText('What it can hear').parentElement as HTMLElement
+    expect(hearing).toHaveTextContent('The 1 person you listed, when they mention it.')
+    expect(hearing).toHaveTextContent('1 person you listed, 1 of whom can approve. Everyone else is ignored.')
+    expect(hearing).toHaveTextContent(COLIBRI_GUIDANCE['warn-approvers-unheard'])
+    // No account is named in it.
+    expect(hearing.textContent).not.toContain('did:')
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(sent).toEqual([])
+    confirm('Stop')
+    await waitFor(() => expect(sent).toEqual([{ url: `/api/harnesses/${ID}/stop`, method: 'POST', headers: {}, body: undefined }]))
+  })
+
+  it('Sign out is under More, asked about first, and sends the page header', async () => {
+    current = SIGNED_IN()
+    await openPage()
+    expect(screen.queryByRole('button', { name: 'Sign the bot out' })).toBeNull()
+    openMore()
+    openSection('Sign out or remove')
+    fireEvent.click(screen.getByRole('button', { name: 'Sign the bot out' }))
+    expect(sent).toEqual([])
+    answers[`POST /api/harnesses/${ID}/door/revoke`] = () => { current = READY(); return { status: 200, body: { outcome: 'revoked', signedIn: false } } }
+    confirm('Sign out')
+    await waitFor(() => expect(status()).toBe('Saved. Next: sign in as the bot.'))
+    expect(sent).toEqual([{ url: `/api/harnesses/${ID}/door/revoke`, method: 'POST', headers: { 'Content-Type': 'application/json', ...pageHeader }, body: {} }])
+  })
+
+  it('a sign-out that cannot be ended from here says so with the route\'s sentence, and offers to clear it here, asked about first', async () => {
+    current = SIGNED_IN()
+    await openPage()
+    openMore()
+    openSection('Sign out or remove')
+    answers[`POST /api/harnesses/${ID}/door/revoke`] = { status: 409, body: { error: REVOKE_GUIDANCE['grant-unreadable'], outcome: 'failed', code: 'grant-unreadable', guidance: REVOKE_GUIDANCE['grant-unreadable'], localClearing: true, signedIn: true } }
+    fireEvent.click(screen.getByRole('button', { name: 'Sign the bot out' }))
+    confirm('Sign out')
+    await waitFor(() => expect(card()).toHaveTextContent(REVOKE_GUIDANCE['grant-unreadable']))
+    answers[`POST /api/harnesses/${ID}/door/revoke`] = () => { current = READY(); return { status: 200, body: { outcome: 'cleared', signedIn: false, note: CLEARED_NOT_ENDED } } }
+    fireEvent.click(within(card()).getByRole('button', { name: 'Clear the sign-in here' }))
+    expect(sent).toHaveLength(1)
+    confirm('Clear')
+    await waitFor(() => expect(card()).toHaveTextContent(CLEARED_NOT_ENDED))
+    expect(sent[1]).toEqual({ url: `/api/harnesses/${ID}/door/revoke`, method: 'POST', headers: { 'Content-Type': 'application/json', ...pageHeader }, body: { local: true } })
+  })
+
+  it('Remove is under More, asked about first, and goes back to the fleet; a refusal is shown as the route says it', async () => {
+    current = READY()
+    await openPage()
+    openMore()
+    openSection('Sign out or remove')
+    answers[`DELETE /api/harnesses/${ID}`] = { status: 409, body: { error: 'Not removed. A sign-in as the bot is still stored for this agent' } }
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    expect(sent).toEqual([])
+    confirm('Remove')
+    await waitFor(() => expect(card()).toHaveTextContent('Not removed. A sign-in as the bot is still stored for this agent'))
+    delete answers[`DELETE /api/harnesses/${ID}`]
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    confirm('Remove')
+    await waitFor(() => expect(nav.push).toHaveBeenCalledWith('/harnesses'))
+    expect(sent.map((s) => [s.method, s.url, s.headers])).toEqual([['DELETE', `/api/harnesses/${ID}`, {}], ['DELETE', `/api/harnesses/${ID}`, {}]])
+  })
+
+  it('renders nothing that looks like a secret, in any state, with More and every part of it open', async () => {
+    const states = [NEW(), NEEDS_MODEL(), READY({ consent: { state: 'waiting', url: CONSENT_PAGE } }), SIGNED_IN(), SIGNED_IN({ status: RUNNING, room: LIVE })]
+    for (const state of states) {
+      current = state
+      await openPage()
+      openMore()
+      const parts = [...document.querySelectorAll('details details summary')].map((summary) => summary.textContent ?? '')
+      expect(parts).toEqual(['Model and budget', 'Who else it hears', 'Persona', 'Tools', 'Details', 'Log', 'Receipts', 'Run it under a supervisor', 'Sign out or remove'])
+      for (const part of parts) openSection(part)
+      await wait(20)
+      expect(field('model.baseUrl')).not.toBeNull()
+      const text = document.body.textContent ?? ''
+      for (const secretish of [/eyJ[A-Za-z0-9_-]{8,}/, /request_uri/, /secrets\/(grant|dpop)/, /dpop/i, /Bearer /, /-----BEGIN/, /sk-[A-Za-z0-9]{8,}/]) expect(text).not.toMatch(secretish)
+      expect(document.querySelectorAll('input[type="password"]')).toHaveLength(0)
+      cleanup()
+    }
+  })
+
+  it('with Colibri switched off the page says so in the route\'s sentence, shows no field, and can still remove the agent', async () => {
+    answers[`GET /api/harnesses/${ID}/door/colibri`] = { status: 409, body: { error: COLIBRI_OFF } }
+    await act(async () => { render(<ColibriAgentPage harness={ROW as never} />) })
+    await waitFor(() => expect(status()).toBe(COLIBRI_OFF))
+    expect(document.querySelectorAll('input')).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    confirm('Remove')
+    await waitFor(() => expect(nav.push).toHaveBeenCalledWith('/harnesses'))
+  })
+})
