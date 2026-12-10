@@ -56,6 +56,7 @@ import {
 } from './door-record'
 import { isDoorRuntime, type DoorRuntime, type DoorRuntimeAdapter, type DoorStarted, type DoorStatus, type DoorUsage } from './runtime-adapter'
 import type { Storage } from './storage'
+import { idFromName, nameForRow } from '@/lib/agent-identity'
 
 const HARNESSES_FILE = 'harnesses.json'
 // One line of ordinary text, the launcher's own rule for what an agent says about itself.
@@ -170,7 +171,7 @@ export function agentNameTaken(
   hermes: { nameTaken(name: string): boolean; list(): Array<{ id: string; name: string }> },
   name: string,
 ): boolean {
-  const id = 'h_' + name.replace(/-/g, '_')
+  const id = idFromName(name)
   return hermes.nameTaken(name) || hermes.list().some((h) => h.id === id || h.name === name)
 }
 
@@ -279,7 +280,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
   private project(row: Row): Harness {
     const id = row.id as string
     const record = this.readRecord(id)
-    const name = record?.name ?? row.name ?? id.replace(/^h_/, '').replace(/_/g, '-')
+    const name = record?.name ?? nameForRow({ id, name: row.name })
     const onColibri = record !== undefined && isColibriRecord(record)
     // A Colibri record while the switch is off is listed, with why it cannot be started.
     const unavailable = record === undefined ? undefined : surfaceProblem(record)

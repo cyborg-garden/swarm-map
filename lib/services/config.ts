@@ -1,12 +1,12 @@
 import fs from 'fs'
 import path from 'path'
-import os from 'os'
 import net from 'net'
 import type { Settings, Surface, ModelAutoUpdateSettings } from '@/lib/types'
 import type { Storage } from './storage'
 import { assertNoNewline } from '@/lib/env-helpers'
 import { defaultHarnessNames } from './default-harness-names'
 import { defaultDataDirSetting } from './data-dir'
+import { agentDataDir, idFromName } from '@/lib/agent-identity'
 
 /**
  * True when `value` is a bare IPv4 or IPv6 address (Node's net.isIP): the only
@@ -211,14 +211,6 @@ function defaultSettings(): Settings {
   return { ...DEFAULT_SETTINGS, dataDir: defaultDataDirSetting() }
 }
 
-// Agent data directory mapping
-function agentDataDir(harnessName: string): string {
-  if (harnessName === 'personal') {
-    return path.join(os.homedir(), '.hermes')
-  }
-  return path.join(os.homedir(), `.hermes-${harnessName}`)
-}
-
 // Parse a .env file, return key→value map (raw, unmasked — for internal use only)
 function parseEnvFile(envPath: string): Record<string, string> {
   const result: Record<string, string> = {}
@@ -294,7 +286,7 @@ export class ConfigService {
       const dataDir = agentDataDir(name)
       const envPath = path.join(dataDir, '.env')
       const env = parseEnvFile(envPath)
-      const harnessId = `h_${name.replace(/-/g, '_')}`
+      const harnessId = idFromName(name)
 
       if (env['MATTERMOST_TOKEN'] || env['MATTERMOST_URL']) {
         seenPlatforms.add('mattermost')

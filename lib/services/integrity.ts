@@ -43,6 +43,7 @@ import Database from 'better-sqlite3'
 import type { Harness } from '@/lib/types'
 import { adapterForRuntime, agentDataDirForName, tailLogFile } from './harness'
 import { DockerService } from './docker'
+import { nameFromId } from '@/lib/agent-identity'
 
 export type DbIntegrityStatus =
   | 'ok'
@@ -108,12 +109,8 @@ function writeFailureAlertWindowMs(): number {
 }
 
 // name-keyed like usage.ts: h_foo_bar → foo-bar → ~/.hermes-foo-bar
-function harnessIdToName(harnessId: string): string {
-  return harnessId.replace(/^h_/, '').replace(/_/g, '-')
-}
-
 function dataDirForHarnessId(harnessId: string): string {
-  return agentDataDirForName(harnessIdToName(harnessId))
+  return agentDataDirForName(nameFromId(harnessId))
 }
 
 // --- Transport seam (PR2) ---------------------------------------------------

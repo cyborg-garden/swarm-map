@@ -1,22 +1,14 @@
 import fs from 'fs'
 import path from 'path'
-import os from 'os'
 import { execFileSync } from 'child_process'
 import crypto from 'crypto'
 import type { MemoryScope } from '@/lib/types'
 import type { Storage } from './storage'
 import { resolveStateDbPath } from './db-path'
 import { defaultHarnessNames } from './default-harness-names'
+import { agentDataDir, idFromName } from '@/lib/agent-identity'
 
 const MEMORY_FILE = 'memory-scopes.json'
-
-// Agent data directory mapping
-function agentDataDir(harnessName: string): string {
-  if (harnessName === 'personal') {
-    return path.join(os.homedir(), '.hermes')
-  }
-  return path.join(os.homedir(), `.hermes-${harnessName}`)
-}
 
 // Get directory size in MB using du
 function dirSizeMb(dirPath: string): number {
@@ -52,7 +44,7 @@ function discoverMemoryScopes(harnessNames: string[]): MemoryScope[] {
 
     const sizeMb = hasMemories ? dirSizeMb(memoriesDir) : 0
 
-    const id = `h_${name.replace(/-/g, '_')}`
+    const id = idFromName(name)
     scopes.push({
       id: memoryId(name),
       name: name,

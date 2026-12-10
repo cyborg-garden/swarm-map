@@ -3,6 +3,7 @@ import path from 'path'
 import { services } from '@/lib/services'
 import { guessDataDir, yamlScalar } from '@/lib/services/harness'
 import { sectionBodyEnd } from '@/lib/services/cascade-writer'
+import { dataDirKeyForRow } from '@/lib/agent-identity'
 
 /**
  * Tuning writer — the guarded path for the few numeric runtime knobs HSM
@@ -312,12 +313,7 @@ export function spliceTuning(text: string, edits: TuningEdits): { ok: true; text
 export type TuningWriteResult = ({ ok: true; unchanged: boolean; values: TuningValues }) | Fail
 
 export function tuningDataDir(harness: { name: string; serviceName?: string }): string {
-  const containerName = harness.serviceName
-    ? harness.name === 'personal'
-      ? 'hermes-personal'
-      : `hermes-${harness.name}`
-    : harness.name
-  return guessDataDir(harness.serviceName ?? harness.name, containerName)
+  return guessDataDir(...dataDirKeyForRow(harness))
 }
 
 export function readHarnessTuning(harnessId: string): { ok: true; values: TuningValues } | Fail {

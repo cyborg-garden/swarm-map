@@ -34,6 +34,7 @@ import { execFileSync } from 'child_process'
 import type { DockerService } from './docker'
 import { isValidHarnessId } from './surface-admins'
 import type { Harness } from '@/lib/types'
+import { idFromName } from '@/lib/agent-identity'
 
 /**
  * `current`                — container's baked SHA equals build-source HEAD.
@@ -344,7 +345,7 @@ export type DriftTarget = {
 
 /** Same id derivation discover() uses, so targets line up with harness rows. */
 export function harnessIdForName(name: string): string {
-  return 'h_' + name.replace(/-/g, '_')
+  return idFromName(name)
 }
 
 /**
