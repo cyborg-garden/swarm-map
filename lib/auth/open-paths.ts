@@ -2,6 +2,9 @@
  * Every path the auth gate (proxy.ts) serves without a session. The gate reads
  * only this list, so this file is the whole of what is open.
  *
+ * Each path is open at its plain address only: the gate asks for a session
+ * anywhere else, and refuseRscAddress below does the same job in the handlers.
+ *
  * A reverse proxy in front of Swarm Map should refuse the agent paths: agents
  * call them over the private port. scripts/install-server.sh does that, and its
  * test holds its patterns to this list.
@@ -44,3 +47,15 @@ const agentPost: RegExp[] = [
 ]
 
 export const OPEN_PATHS = { excluded, publicGet, agentGet, agentPost } as const
+
+/**
+ * An open route whose path ends in an id calls this first. Such a route
+ * serves no id ending in `.rsc` and answers 404, as Next does for a route
+ * whose last segment is fixed, so every open route answers at one address.
+ *
+ * Returns the response to send, or null to carry on.
+ */
+export function refuseRscAddress(request: Request): Response | null {
+  if (!new URL(request.url).pathname.endsWith('.rsc')) return null
+  return Response.json({ error: 'Not found' }, { status: 404 })
+}

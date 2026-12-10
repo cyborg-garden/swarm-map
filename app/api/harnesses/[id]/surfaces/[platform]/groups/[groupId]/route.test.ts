@@ -120,3 +120,33 @@ describe('POST group-invite approval', () => {
     expect(approveGroupInvite).toHaveBeenCalledWith('h_sentinel', 'signal', 'abc+def==', '111')
   })
 })
+
+describe('a groupId ending in .rsc', () => {
+  const url = 'http://localhost:3000/api/harnesses/h_sentinel/surfaces/signal/groups/g1.rsc'
+  const plain = 'http://localhost:3000/api/harnesses/h_sentinel/surfaces/signal/groups/g1'
+
+  it('GET answers 404 and the check does not run', async () => {
+    isGroupAllowed.mockReturnValue(true)
+    const res = await GET(new Request(url), makeParams('h_sentinel', 'signal', 'g1.rsc'))
+    expect(res.status).toBe(404)
+    expect(isGroupAllowed).not.toHaveBeenCalled()
+  })
+
+  it('POST answers 404, approves nothing and recreates nothing', async () => {
+    approveGroupInvite.mockReturnValue({ ok: true, approved: true, updated: true, harnessId: 'h_sentinel' })
+    const request = new Request(url, { method: 'POST', body: JSON.stringify({ addedByUserId: '111' }) })
+    const res = await POST(request, makeParams('h_sentinel', 'signal', 'g1.rsc'))
+    expect(res.status).toBe(404)
+    expect(approveGroupInvite).not.toHaveBeenCalled()
+    expect(restart).not.toHaveBeenCalled()
+  })
+
+  it('the plain address still answers for GET and POST', async () => {
+    isGroupAllowed.mockReturnValue(true)
+    approveGroupInvite.mockReturnValue({ ok: true, approved: true, updated: false, harnessId: 'h_sentinel' })
+    expect(await (await GET(new Request(plain), makeParams('h_sentinel', 'signal', 'g1'))).json()).toEqual({ allowed: true })
+    const request = new Request(plain, { method: 'POST', body: JSON.stringify({ addedByUserId: '111' }) })
+    expect(await (await POST(request, makeParams('h_sentinel', 'signal', 'g1'))).json()).toEqual({ approved: true, already_allowed: true })
+  })
+})
+

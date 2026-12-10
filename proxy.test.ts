@@ -25,6 +25,13 @@ function req(path: string, method: string, cookie?: string): NextRequest {
   return new NextRequest(new URL(`http://localhost:3000${path}`), { method, headers })
 }
 
+/** A request carrying the mark Next puts on one not made at the route address. */
+function dataReq(path: string, method: string, cookie?: string, mark = '1'): NextRequest {
+  const request = req(path, method, cookie)
+  request.headers.set('x-nextjs-data', mark)
+  return request
+}
+
 /** NextResponse.next() carries the x-middleware-next marker; a block does not. */
 function passedThrough(res: Response): boolean {
   return res.headers.get('x-middleware-next') === '1'
@@ -74,6 +81,63 @@ describe('proxy auth gate — token SET', () => {
   )
   it('GET /api/health/docker → passes ungated (pre-auth readiness probe)', async () => {
     expect(passedThrough(await proxy(req('/api/health/docker', 'GET')))).toBe(true)
+  })
+  it('POST /api/health/docker → 401 (the probe is open for reads only)', async () => {
+    expect((await proxy(req('/api/health/docker', 'POST'))).status).toBe(401)
+  })
+  it.each(['/api/harnesses', '/api/keys', '/api/settings'])('HEAD %s → 401 (a read like GET)', async (p) => {
+    expect((await proxy(req(p, 'HEAD'))).status).toBe(401)
+  })
+  it('HEAD on an agent read path → passes ungated, like GET', async () => {
+    expect(passedThrough(await proxy(req(AGENT_GROUPS, 'HEAD')))).toBe(true)
+  })
+
+  // --- open paths answer at their plain address only ---
+  describe('a request Next marks as not made at the route address', () => {
+    const OPEN: Array<[string, string]> = [
+      ['GET', AGENT_GROUPS],
+      ['GET', AGENT_ADMIN],
+      ['GET', AGENT_POLICY],
+      ['POST', AGENT_GROUPS],
+      ['POST', '/api/auth/login'],
+      ['POST', '/api/auth/logout'],
+      ['GET', '/api/health/docker'],
+    ]
+
+    it.each(OPEN)('%s %s at its plain address passes with no session', async (method, p) => {
+      expect(passedThrough(await proxy(req(p, method)))).toBe(true)
+      expect(passedThrough(await proxy(req(`${p}?x=1`, method)))).toBe(true)
+    })
+    it.each(OPEN)('%s %s needs a session', async (method, p) => {
+      const res = await proxy(dataReq(p, method))
+      expect(res.status).toBe(401)
+      expect(passedThrough(res)).toBe(false)
+      expect((await proxy(dataReq(`${p}?x=1`, method))).status).toBe(401)
+    })
+    it.each(OPEN)('%s %s passes with a session, as that identity', async (method, p) => {
+      const res = await proxy(dataReq(p, method, await computeSessionValue(TOKEN)))
+      expect(passedThrough(res)).toBe(true)
+      expect(res.headers.get('x-middleware-request-x-sm-actor-id')).toBe('operator')
+    })
+    it.each(OPEN)('%s %s is refused with a session that does not verify', async (method, p) => {
+      expect((await proxy(dataReq(p, method, 'not-a-session'))).status).toBe(401)
+    })
+    it('any value of the mark counts, an empty one too', async () => {
+      for (const value of ['1', '0', 'false', '']) {
+        expect((await proxy(dataReq(AGENT_POLICY, 'GET', undefined, value))).status, JSON.stringify(value)).toBe(401)
+      }
+    })
+    it('a gated path is gated either way', async () => {
+      const good = await computeSessionValue(TOKEN)
+      expect((await proxy(dataReq('/api/harnesses', 'GET'))).status).toBe(401)
+      expect((await proxy(dataReq('/api/harnesses/create', 'POST'))).status).toBe(401)
+      expect(passedThrough(await proxy(dataReq('/api/harnesses', 'GET', good)))).toBe(true)
+      expect(passedThrough(await proxy(dataReq('/api/harnesses/create', 'POST', good)))).toBe(true)
+    })
+    it('OPTIONS passes as it does at the plain address', async () => {
+      expect(passedThrough(await proxy(req(AGENT_POLICY, 'OPTIONS')))).toBe(true)
+      expect(passedThrough(await proxy(dataReq(AGENT_POLICY, 'OPTIONS')))).toBe(true)
+    })
   })
 
   // --- all other reads are gated (they can leak operator-sensitive data) ---
@@ -160,6 +224,11 @@ describe('proxy auth gate — token UNSET (fail-closed)', () => {
   })
   it('GET /api/health/docker still passes — the wizard must check Docker before login', async () => {
     expect(passedThrough(await proxy(req('/api/health/docker', 'GET')))).toBe(true)
+  })
+  it('an open path not asked for at its route address → 503, like any gated request', async () => {
+    expect((await proxy(dataReq(AGENT_ADMIN, 'GET'))).status).toBe(503)
+    expect((await proxy(dataReq(AGENT_GROUPS, 'POST'))).status).toBe(503)
+    expect((await proxy(dataReq('/api/health/docker', 'GET'))).status).toBe(503)
   })
   it('GET /api/health/docker does NOT leak the gate to other health paths', async () => {
     expect((await proxy(req('/api/health', 'GET'))).status).toBe(503)
