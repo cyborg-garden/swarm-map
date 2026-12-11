@@ -47,14 +47,13 @@ describe('HarnessService.createOverlay', () => {
     expect(result).not.toHaveProperty('tier')
   })
 
-  // The stored `tools` list is what the Tools tab shows as switched on. A new
-  // row starts with none, so the tab shows what is discovered from the agent.
-  it('stores an empty tools list unless one is passed', async () => {
+  // Nothing stores a tools list: an agent's tools are set in its own config.
+  it('stores an empty tools list, whatever the caller passes', async () => {
     storage.write('harnesses.json', [])
     await service.createOverlay({ name: 'no-tools' })
-    await service.createOverlay({ name: 'some-tools', tools: ['t_abc'] })
+    await service.createOverlay({ name: 'some-tools', tools: ['t_abc'] } as Parameters<typeof service.createOverlay>[0])
     const rows = storage.read<{ name: string; tools: string[] }[]>('harnesses.json', [])
-    expect(rows.map((r) => [r.name, r.tools])).toEqual([['no-tools', []], ['some-tools', ['t_abc']]])
+    expect(rows.map((r) => [r.name, r.tools])).toEqual([['no-tools', []], ['some-tools', []]])
   })
 
   it('prevents duplicate names', async () => {

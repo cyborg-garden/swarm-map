@@ -130,9 +130,9 @@ describe('proxy auth gate — token SET', () => {
     it('a gated path is gated either way', async () => {
       const good = await computeSessionValue(TOKEN)
       expect((await proxy(dataReq('/api/harnesses', 'GET'))).status).toBe(401)
-      expect((await proxy(dataReq('/api/harnesses/create', 'POST'))).status).toBe(401)
+      expect((await proxy(dataReq('/api/harnesses/import', 'POST'))).status).toBe(401)
       expect(passedThrough(await proxy(dataReq('/api/harnesses', 'GET', good)))).toBe(true)
-      expect(passedThrough(await proxy(dataReq('/api/harnesses/create', 'POST', good)))).toBe(true)
+      expect(passedThrough(await proxy(dataReq('/api/harnesses/import', 'POST', good)))).toBe(true)
     })
     it('OPTIONS passes as it does at the plain address', async () => {
       expect(passedThrough(await proxy(req(AGENT_POLICY, 'OPTIONS')))).toBe(true)
@@ -174,18 +174,18 @@ describe('proxy auth gate — token SET', () => {
 
   // --- mutations always require the session ---
   it('POST with no cookie → 401', async () => {
-    const res = await proxy(req('/api/harnesses/create', 'POST'))
+    const res = await proxy(req('/api/harnesses/import', 'POST'))
     expect(res.status).toBe(401)
     expect((await res.json()).error).toBe('auth required')
   })
   it('POST with a tampered cookie → 401', async () => {
     const good = await computeSessionValue(TOKEN)
     const tampered = (good[0] === 'a' ? 'b' : 'a') + good.slice(1)
-    expect((await proxy(req('/api/harnesses/create', 'POST', tampered))).status).toBe(401)
+    expect((await proxy(req('/api/harnesses/import', 'POST', tampered))).status).toBe(401)
   })
   it('POST with a valid cookie → passes', async () => {
     const good = await computeSessionValue(TOKEN)
-    expect(passedThrough(await proxy(req('/api/harnesses/create', 'POST', good)))).toBe(true)
+    expect(passedThrough(await proxy(req('/api/harnesses/import', 'POST', good)))).toBe(true)
   })
   it('PUT / PATCH / DELETE with no cookie → 401', async () => {
     for (const m of ['PUT', 'PATCH', 'DELETE']) {
@@ -202,7 +202,7 @@ describe('proxy auth gate — token UNSET (fail-closed)', () => {
   beforeEach(() => { delete process.env.HSM_OPERATOR_TOKEN })
 
   it('POST with no cookie → 503 (auth not configured — never silently open)', async () => {
-    const res = await proxy(req('/api/harnesses/create', 'POST'))
+    const res = await proxy(req('/api/harnesses/import', 'POST'))
     expect(res.status).toBe(503)
     expect(passedThrough(res)).toBe(false)
   })
