@@ -722,11 +722,12 @@ function assertUserInitDir(userInitDir: string): string {
  * Create `userInitDir` and an empty file for each of USER_INIT_FILES, so both
  * exist before `docker compose up` (see userInitService). A file that is
  * already there is left as it is: it holds what the last run wrote. Returns
- * true when it had to create a file.
+ * true when a file is empty or had to be created, which means the user-init
+ * service has yet to fill it.
  */
 export function ensureUserInitFiles(userInitDir: string): boolean {
   fs.mkdirSync(assertUserInitDir(userInitDir), { recursive: true })
-  let created = false
+  let unfilled = false
   for (const f of USER_INIT_FILES) {
     const p = path.join(userInitDir, f)
     let st: fs.Stats | null = null
@@ -740,17 +741,22 @@ export function ensureUserInitFiles(userInitDir: string): boolean {
       fs.writeFileSync(p, '', { mode: 0o644, flag: 'wx' })
       // The mode above is cut by the process umask; set it exactly.
       fs.chmodSync(p, 0o644)
-      created = true
+      unfilled = true
+    } else if (st.size === 0) {
+      unfilled = true
     }
   }
-  return created
+  return unfilled
 }
 
 /**
  * The user-init directory a compose file mounts its two user files from, or
- * null when it has no such mounts. A line match on what userInitMounts writes.
+ * null when it has no such mounts. A line match on what userInitMounts writes,
+ * and only in a file that has a user-init service: a compose file that mounts
+ * its own passwd and group some other way is not this one's to manage.
  */
 export function composeUserInitDir(compose: string): string | null {
+  if (!/^ {2}user-init-[a-z0-9-]+:$/m.test(compose)) return null
   const dirs = USER_INIT_FILES.map((f) =>
     compose.match(new RegExp(`^ {6}- (/[^\\n:]*)/${f}:/etc/${f}:ro$`, 'm'))?.[1] ?? null)
   return dirs[0] !== null && dirs.every((d) => d === dirs[0]) ? dirs[0] : null
@@ -760,7 +766,7 @@ export function composeUserInitDir(compose: string): string | null {
  * Make sure the user files a compose file mounts exist, before any command
  * that starts its containers. A restore or a cleanup can leave them missing,
  * and Docker would then create directories in their place. Returns true when a
- * file was missing: the agent then needs the user-init service to run again,
+ * file was missing or empty: the agent then needs the user-init service to run,
  * which a plain restart of its container does not do. A compose file that
  * cannot be read, or has no user-init mounts, is left alone.
  */

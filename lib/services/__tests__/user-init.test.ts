@@ -316,6 +316,17 @@ describe('ensureUserInitFiles', () => {
       expect(st.size).toBe(0)
     }
     expect(fs.readdirSync(dir).sort()).toEqual(['group', 'passwd'])
+  })
+
+  // An empty file is one the user-init service has not filled yet: a caller
+  // must still run it, however many times it asks.
+  it('says a file is unfilled while it is empty, and not once both hold content', () => {
+    const dir = path.join(root, 'user-init')
+    expect(ensureUserInitFiles(dir)).toBe(true)
+    expect(ensureUserInitFiles(dir)).toBe(true)
+    fs.writeFileSync(path.join(dir, 'passwd'), 'hermes:x:1000:1000::/opt/data:/bin/sh\n')
+    expect(ensureUserInitFiles(dir)).toBe(true) // group is still empty
+    fs.writeFileSync(path.join(dir, 'group'), 'hermes:x:1000:\n')
     expect(ensureUserInitFiles(dir)).toBe(false)
   })
 
@@ -372,12 +383,32 @@ describe('the user-init directory of a compose file', () => {
   })
 
   it('is null unless both mounts name the same directory', () => {
-    expect(composeUserInitDir('      - /a/passwd:/etc/passwd:ro\n')).toBeNull()
-    expect(composeUserInitDir('      - /a/passwd:/etc/passwd:ro\n      - /b/group:/etc/group:ro\n')).toBeNull()
-    expect(composeUserInitDir('      - /a/passwd:/etc/passwd:ro\n      - /a/group:/etc/group:ro\n')).toBe('/a')
+    const S = 'services:\n  user-init-a:\n'
+    expect(composeUserInitDir(S + '      - /a/passwd:/etc/passwd:ro\n')).toBeNull()
+    expect(composeUserInitDir(S + '      - /a/passwd:/etc/passwd:ro\n      - /b/group:/etc/group:ro\n')).toBeNull()
+    expect(composeUserInitDir(S + '      - /a/passwd:/etc/passwd:ro\n      - /a/group:/etc/group:ro\n')).toBe('/a')
     // A writable or relative mount is not the generator's.
-    expect(composeUserInitDir('      - /a/passwd:/etc/passwd\n      - /a/group:/etc/group\n')).toBeNull()
-    expect(composeUserInitDir('      - a/passwd:/etc/passwd:ro\n      - a/group:/etc/group:ro\n')).toBeNull()
+    expect(composeUserInitDir(S + '      - /a/passwd:/etc/passwd\n      - /a/group:/etc/group\n')).toBeNull()
+    expect(composeUserInitDir(S + '      - a/passwd:/etc/passwd:ro\n      - a/group:/etc/group:ro\n')).toBeNull()
+  })
+
+  // A compose file that mounts a passwd and group of its own, with no
+  // user-init service, is not managed here: its files are never created,
+  // checked or used to change how it restarts.
+  it('is null for the same mounts in a file with no user-init service', () => {
+    const mounts = '      - /a/passwd:/etc/passwd:ro\n      - /a/group:/etc/group:ro\n'
+    expect(composeUserInitDir('services:\n  hermes-a:\n    volumes:\n' + mounts)).toBeNull()
+    expect(composeUserInitDir('services:\n  hermes-a:\n    volumes:\n      - /etc/passwd:/etc/passwd:ro\n      - /etc/group:/etc/group:ro\n')).toBeNull()
+    // A deeper or commented mention of the name is not a service.
+    expect(composeUserInitDir('services:\n  hermes-a:\n    # user-init-a:\n    labels:\n      user-init-a:\n' + mounts)).toBeNull()
+  })
+
+  it('ensureUserInitFilesForCompose leaves a hand-written file with its own user mounts alone', () => {
+    const dir = path.join(root, 'own')
+    const composeFile = path.join(root, 'docker-compose.yml')
+    fs.writeFileSync(composeFile, `services:\n  hermes-a:\n    volumes:\n      - ${dir}/passwd:/etc/passwd:ro\n      - ${dir}/group:/etc/group:ro\n`)
+    expect(ensureUserInitFilesForCompose(composeFile)).toBe(false)
+    expect(fs.existsSync(dir)).toBe(false)
   })
 
   it('ensureUserInitFilesForCompose puts missing files back and says so', () => {
@@ -386,6 +417,9 @@ describe('the user-init directory of a compose file', () => {
     fs.writeFileSync(composeFile, gen(IMAGE, { useStateVolume: false, userInitDir: dir }))
     expect(ensureUserInitFilesForCompose(composeFile)).toBe(true)
     expect(fs.readdirSync(dir).sort()).toEqual(['group', 'passwd'])
+    // Still empty: user-init has not run, so the answer stays yes.
+    expect(ensureUserInitFilesForCompose(composeFile)).toBe(true)
+    for (const f of USER_INIT_FILES) fs.writeFileSync(path.join(dir, f), 'x\n')
     expect(ensureUserInitFilesForCompose(composeFile)).toBe(false)
     fs.rmSync(path.join(dir, 'group'))
     expect(ensureUserInitFilesForCompose(composeFile)).toBe(true)
