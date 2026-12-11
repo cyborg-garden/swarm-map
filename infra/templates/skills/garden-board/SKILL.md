@@ -22,17 +22,17 @@ Boards and repos come from `config.json` next to this file. `--board work` is th
 
 | Ask | Run |
 |---|---|
-| "my work" / "what is <person> on" | `$B work <github-login-or-name>` |
+| "my work" / "what is [person] on" | `$B work <github-login-or-name>` |
 | "board summary", "what's blocked" | `$B summary` |
 | "what is #12 about", "describe #1 and #2" | `$B show 12 [--comments N]` |
 | "add a task / bounty" | `$B add "<title>" --type task\|bounty\|deliverable [--body "..."] [--stage Inbox] [--priority P1\|P2\|P3] [--source ...] [--assignee login]` |
 | "move #12 to In review", "make it P1" | `$B move 12 --stage "In review" [--priority P1]` |
-| "assign #12 to <login>" | `$B assign 12 <login>` (add `--remove` to unassign) |
+| "assign #12 to [login]" | `$B assign 12 <login>` (add `--remove` to unassign) |
 | "close #12, done" | `$B close 12 --reason completed\|not_planned [--comment "why"]` |
 | "comment on #12" | `$B comment 12 "text"` |
 | "take #12 off the board" | `$B unboard 12` |
-| "how is <person> tracking against their tasks and contract?" | `$B progress <login-or-name> [--since YYYY-MM-DD] [--until YYYY-MM-DD]` |
-| "<agent-login> is <person>'s agent account", "<person> works in <owner/name>" | `$B link <person> --alias <login> \| --repo <owner/name> [--remove]` (no flags: show links) |
+| "how is [person] tracking against their tasks and contract?" | `$B progress <login-or-name> [--since YYYY-MM-DD] [--until YYYY-MM-DD]` |
+| "[agent login] is [person]'s agent account", "[person] works in [owner/name]" | `$B link <person> --alias <login> \| --repo <owner/name> [--remove]` (no flags: show links) |
 
 Put `--board <name>` before the command: `$B --board ops summary`.
 
