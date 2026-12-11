@@ -140,6 +140,36 @@ describe('readComposeService', () => {
     expect(parsed.containerName).toBe('scout-alpha')
   })
 
+  it('reads the agent service, not a one-shot init service listed before it', () => {
+    const compose = [
+      'services:',
+      '  user-init-heron:',
+      '    image: ${COMPOSE_PROJECT_NAME}-hermes-heron',
+      '    pull_policy: never',
+      '    container_name: user-init-heron',
+      '  state-init-heron:',
+      '    build:',
+      '      context: /src/other',
+      '    container_name: state-init-heron',
+      '  hermes-heron:',
+      '    build:',
+      '      context: /src/hermes-agent-mt',
+      '      dockerfile: Dockerfile',
+      '    container_name: hermes-heron',
+    ].join('\n')
+    expect(readComposeService(compose)).toEqual({
+      service: 'hermes-heron',
+      buildContext: '/src/hermes-agent-mt',
+      containerName: 'hermes-heron',
+      image: null,
+    })
+  })
+
+  it('a file that holds only an init service still reads as that service', () => {
+    const compose = ['services:', '  state-init-heron:', '    image: example-org/x:v1'].join('\n')
+    expect(readComposeService(compose).service).toBe('state-init-heron')
+  })
+
   it('reads an image-only service and reports no build context', () => {
     const compose = ['services:', '  hermes-wren:', '    image: example-org/hermes-agent-mt:v1'].join('\n')
     expect(readComposeService(compose)).toMatchObject({

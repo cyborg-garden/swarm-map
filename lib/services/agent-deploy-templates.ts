@@ -6,7 +6,7 @@
 import { DISCORD_DM_USERS_VAR, SIGNAL_DENY_ALL_USERS } from '@/lib/surfaces/dm-allowlist'
 import { hsmBaseUrl } from './hsm-url'
 import { anthropicEnvVarForValue } from './keys'
-import { AGENT_PIDS_LIMIT, resolveApiBindHost, assertSharedVpnCompatible, ollamaSidecar, processUidGid, stateInitService, stateVolumeBlock, stateVolumeName, userInitMounts, userInitService } from './harness-compose'
+import { AGENT_PIDS_LIMIT, resolveApiBindHost, assertSharedVpnCompatible, ollamaSidecar, processUidGid, stateInitService, stateVolumeBlock, stateVolumeName, userInitEnvLines, userInitMounts, userInitService } from './harness-compose'
 import { applySharedVpnToCompose } from './shared-vpn'
 import { assertNoNewline } from '@/lib/env-helpers'
 
@@ -319,16 +319,21 @@ export function generateAgentCompose(
   // OLLAMA_BASE_URL written in bundled mode). Reuses the same sidecar definition
   // as the standalone generator (harness-compose.ts) — single source of truth.
   const ollamaBlock = bundledOllama ? ollamaSidecar(slug, agentDataDir, ollamaImage, '') : ''
+  // One-shot user-init service, native Linux engines only (see userInitService).
+  // The uid/gid it moves the agent user to are written into the hermes
+  // service's environment too, where they outrank the agent's .env: both
+  // services, and state-init, read the same two values from this file.
+  const userInitDir = options?.userInitDir ?? null
+  const userInit = userInitDir !== null
+  const { uid, gid } = processUidGid()
+  const userInitEnv = userInit ? userInitEnvLines(uid, gid) : ''
+  const userInitBlock = userInitDir !== null ? userInitService(slug, sourceBlock, userInitDir, uid, gid) : ''
+  const userInitVolumes = userInitDir !== null ? userInitMounts(userInitDir) : ''
   // One-shot DB-migration init service (named-volume symlink pattern, #204 PR2)
   // — same shared definition as the standalone generator, single source of
   // truth. The caller decides per agent (resolveUseStateVolume); see
   // ComposeOptions.useStateVolume.
-  const initBlock = useStateVolume ? stateInitService(slug, agentDataDir, sourceBlock) : ''
-  // One-shot user-init service, native Linux engines only (see userInitService).
-  const userInitDir = options?.userInitDir ?? null
-  const userInit = userInitDir !== null
-  const userInitBlock = userInitDir !== null ? userInitService(slug, agentDataDir, sourceBlock, userInitDir) : ''
-  const userInitVolumes = userInitDir !== null ? userInitMounts(userInitDir) : ''
+  const initBlock = useStateVolume ? stateInitService(slug, agentDataDir, sourceBlock, userInitEnv) : ''
   // With its user files in place the image's boot hooks run to the end, and
   // one of them needs a capability the agent did not have:
   const userInitCaps = userInit
@@ -358,7 +363,7 @@ ${hermesDepends}    extra_hosts:
       - "host.docker.internal:host-gateway"
     env_file:
       - ${agentDataDir}/.env
-    ports:
+${userInit ? `    environment:\n${userInitEnv}` : ''}    ports:
       - host_ip: "${resolveApiBindHost(apiBindHost)}"
         published: ${port}
         target: 8642

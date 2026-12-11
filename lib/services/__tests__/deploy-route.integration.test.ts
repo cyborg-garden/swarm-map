@@ -295,10 +295,30 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
         expect(st.isFile()).toBe(true)
         expect(st.size).toBe(0)
       }
+      // The uid and gid: the ones written to the agent's .env, once more in the
+      // compose file, where both services read them.
+      const env = fs.readFileSync(path.join(h.tmpHome, '.hermes-ui-native', '.env'), 'utf-8')
+      const ids = [env.match(/^HERMES_UID=\d+$/m)![0], env.match(/^HERMES_GID=\d+$/m)![0]]
+      expect(compose.split('\n').filter((l) => /^ {6}- HERMES_[UG]ID=/.test(l))).toEqual([...ids, ...ids].map((l) => `      - ${l}`))
+      // The service gets nothing else of the agent's.
+      expect(compose.slice(compose.indexOf('  user-init-ui-native:'), compose.indexOf('  hermes-ui-native:'))).not.toContain('.hermes-ui-native')
       // The files are outside the agent's data dir.
       expect(dir.startsWith(path.join(h.tmpHome, '.hermes-ui-native'))).toBe(false)
       // One probe answers both engine questions.
       expect(h.hostInfo).toHaveBeenCalledTimes(1)
+    })
+
+    it('user files that cannot be prepared: the deploy fails and leaves no agent behind', async () => {
+      setPlatform('linux')
+      h.hostInfo.mockReturnValue(NATIVE)
+      // Something that is not a regular file where a user file has to go.
+      fs.mkdirSync(path.join(h.tmpData, 'compose', 'ui-blocked', 'user-init', 'passwd'), { recursive: true })
+      const res = await deploy({ name: 'ui-blocked', provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })
+      expect(res.status).toBe(500)
+      expect((await res.json()).ok).toBe(false)
+      expect(fs.existsSync(path.join(h.tmpHome, '.hermes-ui-blocked'))).toBe(false)
+      expect(fs.existsSync(path.join(h.tmpData, 'compose', 'ui-blocked', 'docker-compose.yml'))).toBe(false)
+      expect(h.createOverlay).not.toHaveBeenCalled()
     })
 
     it('native Linux engine with the state volume forced on: still the service', async () => {

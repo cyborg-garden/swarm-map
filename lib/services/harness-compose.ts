@@ -570,17 +570,18 @@ ${embedded}
 /** The user database files the user-init service writes for the agent container. */
 export const USER_INIT_FILES = ['passwd', 'group'] as const
 
+/** Capabilities the user-init service keeps; see userInitService. */
+export const USER_INIT_CAPS = ['DAC_OVERRIDE'] as const
+
 /**
  * The script the user-init service runs, as plain POSIX sh (unescaped —
- * `userInitService` compose-escapes `$` on embed). USER_INIT_ETC /
- * USER_INIT_OUT exist ONLY so tests can run the real script against temp dirs;
- * in-container neither is set and the defaults (/etc, /out) apply.
+ * `userInitService` compose-escapes `$` on embed). Its two directories are
+ * fixed in the script, so nothing in the environment can point it elsewhere.
  *
- * It moves the image's `hermes` user onto the uid/gid the agent is asked to
- * run as, in this container's own writable filesystem, then copies the
- * resulting passwd and group files out. The uid/gid are resolved the way the
- * image's boot hook resolves them: HERMES_UID/HERMES_GID, else PUID/PGID,
- * accepted only in 1-65534, and a failing groupmod is not fatal.
+ * It moves the image's `hermes` user onto HERMES_UID/HERMES_GID in this
+ * container's own writable filesystem, then copies the resulting passwd and
+ * group files out. The ids are accepted on the image boot hook's terms: only
+ * in 1-65534, and a failing groupmod is not fatal.
  *
  * Each file is written in place and only when its content differs. In place,
  * because the agent container bind-mounts the file itself: a replaced file
@@ -588,11 +589,11 @@ export const USER_INIT_FILES = ['passwd', 'group'] as const
  * service runs again on every `docker compose up`, also beside a running agent.
  */
 export const USER_INIT_SCRIPT = `set -eu
-ETC="\${USER_INIT_ETC:-/etc}"
-OUT="\${USER_INIT_OUT:-/out}"
-valid() { case "$1" in ''|*[!0-9]*|??????*) return 1 ;; esac; [ "$1" -ge 1 ] && [ "$1" -le 65534 ]; }
-uid="\${HERMES_UID:-\${PUID:-}}"
-gid="\${HERMES_GID:-\${PGID:-}}"
+ETC=/etc
+OUT=/out
+valid() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; [ "$1" -ge 1 ] && [ "$1" -le 65534 ]; }
+uid="\${HERMES_UID:-}"
+gid="\${HERMES_GID:-}"
 if valid "$uid" && [ "$uid" != "$(id -u hermes)" ]; then
   usermod -u "$uid" hermes
 fi
@@ -610,6 +611,19 @@ echo "user-init: hermes is $(id -u hermes):$(id -g hermes)"
 `
 
 /**
+ * The image the user-init service runs: the one the hermes service runs.
+ *
+ * With an `image:` source that is the same line. With a `build:` source the
+ * hermes service builds an image that compose names `<project>-<service>`;
+ * user-init names that image and never builds or pulls one of its own, so a
+ * rebuild of the hermes service alone is also what user-init runs next.
+ */
+function userInitSource(agentName: string, sourceBlock: string): string {
+  if (/^ {4}image:\s/.test(sourceBlock)) return sourceBlock
+  return `    image: \${COMPOSE_PROJECT_NAME}-hermes-${agentName}\n    pull_policy: never`
+}
+
+/**
  * One-shot service that prepares the agent container's user database on a
  * native Linux engine.
  *
@@ -624,25 +638,34 @@ echo "user-init: hermes is $(id -u hermes):$(id -g hermes)"
  * on the right uid, and skips the usermod step. Its root filesystem stays
  * read-only and nothing in /etc becomes writable.
  *
- * It reuses the hermes service's own source block, so the files always come
- * from the image the agent runs, and it runs before every start of the agent
- * (`depends_on` with `service_completed_successfully`), so an image update
- * refreshes them. It gets the agent's env_file, which is where HERMES_UID and
- * HERMES_GID are. The data dir is not mounted: usermod re-owns the files in
- * the user's home, which is the data dir's mount point.
+ * It runs the image the hermes service runs (`userInitSource`), before every
+ * start of the agent (`depends_on` with `service_completed_successfully`), so
+ * the files come from that image in every restart mode.
+ *
+ * The service gets `uid` and `gid` in its own `environment:` and nothing else
+ * of the agent's: no env_file, no data dir, no network. generateAgentCompose
+ * writes the same two values into the hermes service's `environment:`, where
+ * they outrank the agent's .env, so the compose file is the one place both
+ * services read them from. /opt/data, the user's home, is an empty tmpfs:
+ * usermod re-owns what it finds there, and the image declares it a volume.
+ *
+ * It keeps one capability, DAC_OVERRIDE: the two files belong to the Swarm Map
+ * user and root writes them in place. Its root filesystem has to stay
+ * writable, because usermod rewrites /etc.
  *
  * `userInitDir` must already hold both files (`ensureUserInitFiles`): Docker
  * creates a missing bind-mount source as a directory. It belongs outside the
  * agent's data dir, so the agent cannot write the files that name its user.
  *
  * As with state-init, the service name must not start with `hermes-`, and all
- * shell `$` are escaped as `$$` on embed.
+ * shell `$` of the script are escaped as `$$` on embed.
  */
 export function userInitService(
   agentName: string,
-  agentDataDir: string,
   sourceBlock: string,
   userInitDir: string,
+  uid: string,
+  gid: string,
 ): string {
   const embedded = USER_INIT_SCRIPT
     .replace(/\$/g, '$$$$') // '$' → '$$' (compose interpolation escape)
@@ -651,19 +674,34 @@ export function userInitService(
     .join('\n')
     .trimEnd()
   return `  user-init-${agentName}:
-${sourceBlock}
+${userInitSource(agentName, sourceBlock)}
     container_name: user-init-${agentName}
     restart: "no"
-    env_file:
-      - ${agentDataDir}/.env
-    entrypoint:
+    network_mode: none
+    cap_drop:
+      - ALL
+    cap_add:
+${USER_INIT_CAPS.map((c) => `      - ${c}\n`).join('')}    security_opt:
+      - no-new-privileges:true
+    environment:
+${userInitEnvLines(uid, gid)}    entrypoint:
       - /bin/sh
       - -c
       - |
 ${embedded}
+    tmpfs:
+      - /opt/data
     volumes:
       - ${assertUserInitDir(userInitDir)}:/out
 `
+}
+
+/** The HERMES_UID/HERMES_GID `environment:` entries both services get. */
+export function userInitEnvLines(uid: string, gid: string): string {
+  for (const [name, v] of [['uid', uid], ['gid', gid]]) {
+    if (!/^[0-9]{1,5}$/.test(v)) throw new Error(`user-init: ${name} must be a number, got ${JSON.stringify(v)}`)
+  }
+  return `      - HERMES_UID=${uid}\n      - HERMES_GID=${gid}\n`
 }
 
 /** The hermes service's read-only mounts of the files user-init writes. */
@@ -683,10 +721,12 @@ function assertUserInitDir(userInitDir: string): string {
 /**
  * Create `userInitDir` and an empty file for each of USER_INIT_FILES, so both
  * exist before `docker compose up` (see userInitService). A file that is
- * already there is left as it is: it holds what the last run wrote.
+ * already there is left as it is: it holds what the last run wrote. Returns
+ * true when it had to create a file.
  */
-export function ensureUserInitFiles(userInitDir: string): void {
+export function ensureUserInitFiles(userInitDir: string): boolean {
   fs.mkdirSync(assertUserInitDir(userInitDir), { recursive: true })
+  let created = false
   for (const f of USER_INIT_FILES) {
     const p = path.join(userInitDir, f)
     let st: fs.Stats | null = null
@@ -700,8 +740,39 @@ export function ensureUserInitFiles(userInitDir: string): void {
       fs.writeFileSync(p, '', { mode: 0o644, flag: 'wx' })
       // The mode above is cut by the process umask; set it exactly.
       fs.chmodSync(p, 0o644)
+      created = true
     }
   }
+  return created
+}
+
+/**
+ * The user-init directory a compose file mounts its two user files from, or
+ * null when it has no such mounts. A line match on what userInitMounts writes.
+ */
+export function composeUserInitDir(compose: string): string | null {
+  const dirs = USER_INIT_FILES.map((f) =>
+    compose.match(new RegExp(`^ {6}- (/[^\\n:]*)/${f}:/etc/${f}:ro$`, 'm'))?.[1] ?? null)
+  return dirs[0] !== null && dirs.every((d) => d === dirs[0]) ? dirs[0] : null
+}
+
+/**
+ * Make sure the user files a compose file mounts exist, before any command
+ * that starts its containers. A restore or a cleanup can leave them missing,
+ * and Docker would then create directories in their place. Returns true when a
+ * file was missing: the agent then needs the user-init service to run again,
+ * which a plain restart of its container does not do. A compose file that
+ * cannot be read, or has no user-init mounts, is left alone.
+ */
+export function ensureUserInitFilesForCompose(composeFile: string): boolean {
+  let compose: string
+  try {
+    compose = fs.readFileSync(composeFile, 'utf-8')
+  } catch {
+    return false
+  }
+  const dir = composeUserInitDir(compose)
+  return dir !== null && ensureUserInitFiles(dir)
 }
 
 /**
@@ -1162,6 +1233,9 @@ export function setComposeImage(compose: string, image: string): string {
   const userInitIdx = lines.findIndex((l) => /^  user-init-[\w.-]+:\s*$/.test(l))
   if (userInitIdx >= 0 && userInitIdx + 1 < lines.length) {
     setServiceSource(lines, userInitIdx, image)
+    // Beside a build source user-init is told never to pull (userInitSource);
+    // a registry image has to be pulled like the agent's.
+    if (/^ {4}pull_policy: never\s*$/.test(lines[userInitIdx + 2] ?? '')) lines.splice(userInitIdx + 2, 1)
   }
   return lines.join('\n')
 }
