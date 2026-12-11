@@ -878,9 +878,9 @@ export class DockerService {
    * Wait up to `timeoutMs` for a just-started agent's gateway to answer, and
    * say where it got to. A container with a healthcheck is judged by Docker's
    * health, which comes from inside the container, where the gateway listens.
-   * A container without one (a compose file written before the agent compose
-   * had a healthcheck) is asked at `hostUrl`, through its published port, as
-   * before. A container that is missing or not running at the end of the
+   * A container without one (an agent built from source or run from another
+   * image, or a compose file written before the healthcheck existed) is asked
+   * at `hostUrl`, through its published port, as before. A container that is missing or not running at the end of the
    * wait is 'stopped'. Synchronous, like the other waits here.
    */
   waitAgentHealth(container: string, hostUrl: string, timeoutMs: number = 30000): ContainerHealth | 'stopped' {

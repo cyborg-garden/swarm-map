@@ -1804,9 +1804,12 @@ export class HarnessService {
   /**
    * Canary signal after a recreate: is the agent up and stable? A container
    * with a healthcheck is judged by Docker's health, which asks the gateway
-   * itself: "starting" until it first answers, "unhealthy" once it stops.
-   * Without one (a compose file from before the healthcheck, or an image
-   * that gets none), by container state: "starting" while very young, "unhealthy" when not running or
+   * itself: "healthy" when it answers; otherwise a restart loop is
+   * "unhealthy" (Docker resets health to "starting" on every start, so a
+   * crash loop could read "starting" for the whole start period), else
+   * Docker's "starting" or "unhealthy". Without one (a compose file from
+   * before the healthcheck, or an image that gets none), by container state:
+   * "starting" while very young, "unhealthy" when not running or
    * restart-looping, else "healthy".
    */
   agentHealth(id: string): { status: 'healthy' | 'starting' | 'unhealthy'; running: boolean; restartCount: number; uptimeSec: number | null } {
@@ -1820,9 +1823,9 @@ export class HarnessService {
     const started = state.startedAt ? Date.parse(state.startedAt) : NaN
     const uptimeSec = Number.isNaN(started) ? null : Math.max(0, Math.floor((this.now() - started) / 1000))
     // Young-but-running = still booting; restart-looping = unhealthy.
-    // Docker health asks the gateway itself, so it decides when present.
-    if (state.health) return { status: state.health, running: true, restartCount: state.restartCount, uptimeSec }
+    if (state.health === 'healthy') return { status: 'healthy', running: true, restartCount: state.restartCount, uptimeSec }
     if (state.restartCount > 2) return { status: 'unhealthy', running: true, restartCount: state.restartCount, uptimeSec }
+    if (state.health) return { status: state.health, running: true, restartCount: state.restartCount, uptimeSec }
     if (uptimeSec !== null && uptimeSec < 8) return { status: 'starting', running: true, restartCount: state.restartCount, uptimeSec }
     return { status: 'healthy', running: true, restartCount: state.restartCount, uptimeSec }
   }

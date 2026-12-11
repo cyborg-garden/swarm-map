@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest'
-import { deployHealthLine } from '@/lib/deploy-health-line'
+import { deployHealthLine, deployHeading } from '@/lib/deploy-health-line'
 
 describe('deployHealthLine (the wizard sentence after a deploy)', () => {
   it('healthy: running on its port, and the check passed', () => {
@@ -20,5 +20,14 @@ describe('deployHealthLine (the wizard sentence after a deploy)', () => {
   })
   it('a response without health (an older server) reads as still starting', () => {
     expect(deployHealthLine({ slug: 'sci', port: 8642, healthy: false })).toMatch(/still starting/)
+  })
+})
+
+describe('deployHeading', () => {
+  it('a stopped container is not announced as a success', () => {
+    expect(deployHeading('stopped')).toEqual({ text: 'Agent created, but not running', tone: 'neutral' })
+  })
+  it.each(['healthy', 'starting', 'unhealthy', undefined] as const)('%s: deployed', (health) => {
+    expect(deployHeading(health)).toEqual({ text: 'Agent deployed!', tone: 'success' })
   })
 })

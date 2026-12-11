@@ -1,4 +1,14 @@
 /**
+ * The heading of the setup wizard's result box after a deploy. A container
+ * that is not running is not announced as a success.
+ */
+export function deployHeading(health?: 'healthy' | 'starting' | 'unhealthy' | 'stopped'): { text: string; tone: 'success' | 'neutral' } {
+  return health === 'stopped'
+    ? { text: 'Agent created, but not running', tone: 'neutral' }
+    : { text: 'Agent deployed!', tone: 'success' }
+}
+
+/**
  * The sentence the setup wizard shows after a deploy, from the deploy
  * response's `healthy` and `health` (see POST /api/setup/deploy). A response
  * without `health` reads as still starting.

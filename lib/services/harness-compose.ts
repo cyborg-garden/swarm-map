@@ -1283,6 +1283,7 @@ export function setComposeImage(compose: string, image: string): string {
     throw new Error('setComposeImage: no hermes-<name> service found in compose')
   }
   setServiceSource(lines, svcIdx, image)
+  syncAgentHealthcheck(lines, svcIdx, { image })
   // The state-init service reuses the hermes source block by construction
   // (#204 PR2) — rewrite it too so a CD image pin doesn't leave the init
   // container on a stale (possibly garbage-collected) ref. Optional: pre-PR2
@@ -1301,6 +1302,29 @@ export function setComposeImage(compose: string, image: string): string {
     if (/^ {4}pull_policy: never\s*$/.test(lines[userInitIdx + 2] ?? '')) lines.splice(userInitIdx + 2, 1)
   }
   return lines.join('\n')
+}
+
+/**
+ * Add or remove AGENT_HEALTHCHECK on the hermes service (key at `svcIdx`) so
+ * it matches what `source` gets from the generators. Only that exact block is
+ * removed, and one is added only after `command: gateway` where the service
+ * has no healthcheck of its own, so a hand-written check is left alone and a
+ * repeat call changes nothing.
+ */
+function syncAgentHealthcheck(lines: string[], svcIdx: number, source: { image: string } | { build: string }): void {
+  let end = svcIdx + 1
+  while (end < lines.length && !/^ {0,2}\S/.test(lines[end])) end++
+  const block = AGENT_HEALTHCHECK.split('\n')
+  const at = lines.findIndex((_l, i) => i > svcIdx && i < end && lines.slice(i, i + block.length).join('\n') === AGENT_HEALTHCHECK)
+  const wanted = agentRunsGatewayApi(source)
+  if (!wanted) {
+    if (at >= 0) lines.splice(at, block.length)
+    return
+  }
+  // Ours already there, or one written by hand: leave it.
+  if (lines.slice(svcIdx + 1, end).some((l) => /^ {4}healthcheck:/.test(l))) return
+  const command = lines.findIndex((l, i) => i > svcIdx && i < end && /^ {4}command: gateway\s*$/.test(l))
+  if (command >= 0) lines.splice(command + 1, 0, ...block)
 }
 
 /** Replace the source block (first line under a service key) with `image: <ref>`. */
