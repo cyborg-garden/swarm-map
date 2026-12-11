@@ -361,6 +361,33 @@ describe('Settings PUT — shared VPN', () => {
     expect(res.status).toBe(200)
   })
 
+  // Starting gluetun and waiting for its health no longer holds the event
+  // loop, so another save can land during the wait. The join must not then
+  // write from what it read before the wait.
+  it.each([
+    ['the .env', () => {
+      fs.writeFileSync(path.join(agentDir, '.env'), `API_SERVER_PORT=${PORT}\nVPN_ENABLED=false\nDM_POLICY=open\n`)
+      const t = new Date(Date.now() + 5000)
+      fs.utimesSync(path.join(agentDir, '.env'), t, t)
+    }],
+    ['the compose file', () => { fs.writeFileSync(composeFile, readCompose() + '# edited meanwhile\n') }],
+  ])('a save that changes %s during the gluetun wait makes the join a 409, writing nothing', async (_what, concurrentSave) => {
+    vi.mocked(services.docker.waitHealthy).mockImplementationOnce(async () => {
+      concurrentSave()
+      return true
+    })
+    const composeBefore = readCompose()
+    const envBefore = readEnv()
+    const res = await PUT(put({ ...BASE, sharedVpn: 'private' }), params())
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toMatch(/changed while this save was in flight/)
+    // Only the concurrent save's own change is on disk.
+    expect(readCompose().startsWith(composeBefore.replace(/# edited meanwhile\n$/, ''))).toBe(true)
+    expect(composeSharedVpnState(readCompose(), NAME)).not.toBe('on')
+    expect(readEnv() === envBefore || readEnv().includes('DM_POLICY=open')).toBe(true)
+    expect(services.harness.restart).not.toHaveBeenCalled()
+  })
+
   it('does not move the agent when the group gluetun never becomes healthy (bad key)', async () => {
     vi.mocked(services.docker.waitHealthy).mockResolvedValueOnce(false)
     const compose = readCompose()

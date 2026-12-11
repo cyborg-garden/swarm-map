@@ -35,9 +35,11 @@ describe('DockerService is shell-free (F1–F5)', () => {
     expect(fs.existsSync(sentinel)).toBe(false)
   })
 
-  it('pullImage does not execute an injected command via image (F4)', () => {
+  it('pullImage does not execute an injected command via image (F4)', async () => {
     const sentinel = sentinelPath('pull')
-    docker.pullImage(`busybox; touch ${sentinel} #`)
+    // The whole string is one image reference, which docker refuses as invalid.
+    const result = await docker.pullImage(`busybox; touch ${sentinel} #`)
+    expect(result.ok).toBe(false)
     expect(fs.existsSync(sentinel)).toBe(false)
   })
 
@@ -47,13 +49,10 @@ describe('DockerService is shell-free (F1–F5)', () => {
     expect(fs.existsSync(sentinel)).toBe(false)
   })
 
-  it('start does not execute an injected command via service', () => {
+  it('start does not execute an injected command via service', async () => {
     const sentinel = sentinelPath('start')
-    try {
-      docker.start(`/nonexistent.yml`, `svc; touch ${sentinel} #`)
-    } catch {
-      /* start throws on docker failure — irrelevant; we only care about the sentinel */
-    }
+    // docker compose fails on the missing file; only the sentinel matters.
+    await expect(docker.start(`/nonexistent.yml`, `svc; touch ${sentinel} #`)).rejects.toThrow()
     expect(fs.existsSync(sentinel)).toBe(false)
   })
 })

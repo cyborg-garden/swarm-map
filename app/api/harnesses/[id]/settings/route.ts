@@ -1067,8 +1067,8 @@ export async function PUT(
     // allowlist resolvers, so a concurrent PUT may have toggled the VPN since
     // this request's snapshot. The .env pre-write recheck below only runs when
     // the .env changes; a compose write needs it too, or a stale
-    // whole-document PUT silently undoes the other toggle. Everything from
-    // here to the writes is synchronous.
+    // whole-document PUT silently undoes the other toggle. A join awaits the
+    // group's gluetun below, so the check runs again after that wait.
     if ((sharedVpnChanged || regenerates) && settingsVersion(envPath, id) !== snapshotVersion) {
       return NextResponse.json(
         {
@@ -1140,6 +1140,23 @@ export async function PUT(
               + `On the host, check \`docker logs ${vpnContainerName(group)}\` and that the key file has one KEY=value per line.`,
           },
           { status: 502 },
+        )
+      }
+      // Starting the group's gluetun and waiting for its health can take
+      // minutes, and other requests are served meanwhile. The writes below
+      // use the settings and the compose read before the wait, so a save that
+      // landed during it is a conflict. Everything from here to the writes is
+      // synchronous.
+      const composeNow = sharedHarness?.composeFile && fs.existsSync(sharedHarness.composeFile)
+        ? fs.readFileSync(sharedHarness.composeFile, 'utf-8')
+        : null
+      if (settingsVersion(envPath, id) !== snapshotVersion || composeNow !== sharedCompose) {
+        return NextResponse.json(
+          {
+            error: 'Settings changed while this save was in flight — reload and re-apply your edit.',
+            currentVersion: settingsVersion(envPath, id),
+          },
+          { status: 409 },
         )
       }
     }

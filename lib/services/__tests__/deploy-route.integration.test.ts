@@ -191,6 +191,68 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
     })
   })
 
+  // A failed start hands back the research keys this deploy assigned. The
+  // start can run for minutes, so a key may be reassigned meanwhile: then
+  // only this agent's id comes off it.
+  describe('research keys on a failed start', () => {
+    type K = { id: string; provider: string; assignedTo: string[]; maskedValue: string; health: string }
+    let store: K[]
+    beforeEach(() => {
+      store = [{ id: 'k_brave', provider: 'brave', assignedTo: ['h_other'], maskedValue: 'B…1', health: 'good' }]
+      h.list.mockImplementation(() => structuredClone(store) as never)
+      h.setAssignment.mockImplementation(((id: string, to: string[]) => { store.find((k) => k.id === id)!.assignedTo = [...to]; return [] }) as never)
+      h.update.mockImplementation(((id: string, patch: { assignedTo: string[] }) => { store.find((k) => k.id === id)!.assignedTo = [...patch.assignedTo] }) as never)
+    })
+    afterEach(() => {
+      h.list.mockReset()
+      h.list.mockReturnValue([{ id: 'k_known', provider: 'anthropic', assignedTo: [], maskedValue: 'sk-a…123', health: 'good' }])
+      h.setAssignment.mockReset()
+      h.update.mockReset()
+    })
+
+    it('puts the key back as it was when nothing changed it meanwhile', async () => {
+      h.execAsync.mockImplementation(async (_f: string, args: string[]) => {
+        expect(store[0].assignedTo).toEqual(['h_other', 'h_keyback'])
+        if (args.includes('up')) throw new Error('no such image')
+        return ''
+      })
+      const res = await deploy({ name: 'keyback', provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })
+      expect(res.status).toBe(500)
+      expect(store[0].assignedTo).toEqual(['h_other'])
+    })
+
+    it('keeps a reassignment made while the container was starting, and takes only this agent off', async () => {
+      h.execAsync.mockImplementation(async (_f: string, args: string[]) => {
+        if (args.includes('up')) {
+          store[0].assignedTo = ['h_keyback2', 'h_third'] // someone reassigned the key meanwhile
+          throw new Error('no such image')
+        }
+        return ''
+      })
+      const res = await deploy({ name: 'keyback2', provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })
+      expect(res.status).toBe(500)
+      expect(store[0].assignedTo).toEqual(['h_third'])
+    })
+  })
+
+  // A second deploy of a name already being deployed is refused. The guard is
+  // on the agent's name as it will be stored, so spellings that become the same
+  // name are one deploy.
+  it('refuses a second deploy of the same agent name while one is in flight, whatever its spelling', async () => {
+    let releaseUp!: () => void
+    h.execAsync.mockImplementation(async (_f: string, args: string[]) => {
+      if (args.includes('up')) await new Promise<void>((r) => { releaseUp = r })
+      return ''
+    })
+    const first = deploy({ name: 'twin-agent', provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })
+    await vi.waitFor(() => expect(releaseUp).toBeTypeOf('function'))
+    const second = await deploy({ name: 'Twin Agent', provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })
+    expect(second.status).toBe(409)
+    expect((await second.json()).error).toMatch(/already being deployed/)
+    releaseUp()
+    expect((await first).status).toBe(200)
+  })
+
   // The gateway listens on loopback inside the container, so the published
   // port answers nothing from the host. The deploy reads Docker's health,
   // which comes from the healthcheck that runs inside the container.

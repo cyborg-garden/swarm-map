@@ -6,7 +6,7 @@
 // empty clone; deleting it targeted the wrong dir. Reachable once personal has
 // been persisted as an overlay (e.g. after setting its model cascade).
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { HarnessService } from '../harness'
+import { HarnessService, AgentBeingRemovedError } from '../harness'
 import { Storage } from '../storage'
 import { DockerService } from '../docker'
 import { AuditService } from '../audit'
@@ -80,6 +80,66 @@ describe('HarnessService — personal data dir (D1)', () => {
     expect(fs.existsSync(personalDir)).toBe(true)
   })
 
+  // Copying a migrated source's databases can wait minutes on a one-shot
+  // container, and other requests write the agent list meanwhile.
+  it('duplicateOverlay() adds only its own row to the list as it is after the copy', async () => {
+    const dir = path.join(homeDir, '.hermes-foo')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, '.env'), 'API_SERVER_PORT=8642\n')
+    storage.write('harnesses.json', [{ id: 'h_foo', name: 'foo' }, { id: 'h_bar', name: 'bar' }])
+    let release!: () => void
+    const hydrate = vi.spyOn(service as unknown as { hydrateMigratedDbCopies: () => Promise<void> }, 'hydrateMigratedDbCopies')
+      .mockImplementation(() => new Promise<void>((r) => { release = r }))
+
+    const duplicating = service.duplicateOverlay('h_foo', 'foo-copy')
+    await vi.waitFor(() => expect(hydrate).toHaveBeenCalled())
+    // Meanwhile: h_bar is deleted and another agent is added.
+    storage.write('harnesses.json', [{ id: 'h_foo', name: 'foo', persona: 'edited meanwhile' }, { id: 'h_new', name: 'new' }])
+    release()
+    expect((await duplicating)?.id).toBe('h_foo_copy')
+
+    const rows = storage.read<Array<{ id: string; persona?: string }>>('harnesses.json', [])
+    expect(rows.map((h) => h.id)).toEqual(['h_foo', 'h_new', 'h_foo_copy'])
+    expect(rows[0].persona).toBe('edited meanwhile')
+  })
+
+  // While a delete stops the container, a restart or start of the same agent
+  // would bring back a container the delete then forgets.
+  it('remove(): restart and start of the agent are refused until the delete is over', async () => {
+    const composeFile = path.join(tmpDir, 'compose', 'foo', 'docker-compose.yml')
+    fs.mkdirSync(path.dirname(composeFile), { recursive: true })
+    fs.writeFileSync(composeFile, 'services:\n  hermes-foo:\n    image: x\n')
+    storage.write('harnesses.json', [{ id: 'h_foo', name: 'foo', composeFile, serviceName: 'hermes-foo' }])
+    let release!: () => void
+    const docker = (service as unknown as { docker: DockerService }).docker
+    vi.mocked(docker.down).mockImplementation(() => new Promise<void>((r) => { release = r }))
+    vi.mocked(docker.restart).mockResolvedValue()
+    vi.mocked(docker.start).mockResolvedValue()
+
+    const removing = service.remove('h_foo', true)
+    await vi.waitFor(() => expect(docker.down).toHaveBeenCalled())
+    await expect(service.restart('h_foo', 'quick')).rejects.toBeInstanceOf(AgentBeingRemovedError)
+    await expect(service.start('h_foo')).rejects.toBeInstanceOf(AgentBeingRemovedError)
+    expect(docker.restart).not.toHaveBeenCalled()
+    expect(docker.start).not.toHaveBeenCalled()
+    release()
+    await removing
+    // Over: the agent is simply gone, and the mark is cleared.
+    await expect(service.restart('h_foo', 'quick')).rejects.not.toBeInstanceOf(AgentBeingRemovedError)
+  })
+
+  it('remove() waits for the state volume removal and reports it as it ended', async () => {
+    storage.write('harnesses.json', [{ id: 'h_foo', name: 'foo' }])
+    const docker = (service as unknown as { docker: DockerService }).docker
+    vi.mocked(docker.removeVolume).mockImplementation(() => new Promise<void>((_r, reject) => {
+      setTimeout(() => reject(Object.assign(new Error('Command failed: docker volume rm'), { stderr: 'Error: get hermes-state-foo: no such volume' })), 5)
+    }))
+    expect((await service.remove('h_foo', true)).volumeRemoved).toBe(false)
+    vi.mocked(docker.removeVolume).mockImplementation(() => new Promise<void>((r) => setTimeout(r, 5)))
+    storage.write('harnesses.json', [{ id: 'h_foo', name: 'foo' }])
+    expect((await service.remove('h_foo', true)).volumeRemoved).toBe(true)
+  })
+
   // `compose down` runs without blocking, so other requests write the agent
   // list while it runs. remove() must not write back the list it read before.
   it('remove() keeps a change another request made to the agent list while the container stopped', async () => {
@@ -92,7 +152,13 @@ describe('HarnessService — personal data dir (D1)', () => {
     vi.mocked(docker.down).mockImplementation(() => new Promise<void>((r) => { release = r }))
 
     const removing = service.remove('h_foo', true)
+    let settled = false
+    void removing.then(() => { settled = true })
     await vi.waitFor(() => expect(docker.down).toHaveBeenCalled())
+    await new Promise((r) => setTimeout(r, 10))
+    // remove() waits for the container to stop before it forgets the agent.
+    expect(settled).toBe(false)
+    expect(storage.read<Array<{ id: string }>>('harnesses.json', []).map((h) => h.id)).toContain('h_foo')
     storage.write('harnesses.json', [
       ...storage.read<Record<string, unknown>[]>('harnesses.json', []).filter((h) => h.id !== 'h_bar'),
       { id: 'h_bar', name: 'bar', persona: 'edited meanwhile' },

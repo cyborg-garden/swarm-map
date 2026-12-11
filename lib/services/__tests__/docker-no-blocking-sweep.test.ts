@@ -41,7 +41,7 @@ const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf-8')
 describe('no blocking child process on the long Docker paths', () => {
   const docker = read('lib/services/docker.ts')
   const DOCKER_METHODS = [
-    'syncBuildSource', 'restart', 'runRestart', 'start', 'upNoRecreate', 'waitHealthy',
+    'syncBuildSource', 'runSyncBuildSource', 'restart', 'runRestart', 'start', 'upNoRecreate', 'waitHealthy',
     'stop', 'down', 'removeVolume', 'runOneShot', 'pullImage', 'waitAgentHealth', 'mutating',
   ]
   it.each(DOCKER_METHODS)('DockerService.%s', (name) => {

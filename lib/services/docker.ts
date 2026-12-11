@@ -131,7 +131,8 @@ async function readAsync<T>(read: DockerRead<T>): Promise<T> {
  * and resolve with its stdout. The asynchronous counterpart of
  * `execFileSync(file, args, { stdio: 'pipe', timeout: timeoutMs })`: stdin
  * is closed at once, and a non-zero exit rejects with execFile's error
- * ("Command failed: <cmd>\n<stderr>", with `stdout` and `stderr` on it).
+ * ("Command failed: <cmd>\n<stderr>"), with the output as `stdout` and
+ * `stderr` on it, as execFileSync's error has.
  *
  * The call is over at `timeoutMs` whatever the child does: the child is
  * signalled, its pipes are closed on this side, and the promise rejects
@@ -144,10 +145,11 @@ export function execAsync(file: string, args: string[], timeoutMs: number): Prom
   return new Promise<string>((resolve, reject) => {
     const limit: { timer?: ReturnType<typeof setTimeout> } = {}
     let done = false
-    const child = execFile(file, args, { encoding: 'utf8' }, (err, out) => {
+    const child = execFile(file, args, { encoding: 'utf8' }, (err, out, errOut) => {
       done = true
       clearTimeout(limit.timer)
-      if (err) reject(err)
+      // execFile's error carries neither stream; execFileSync's did.
+      if (err) reject(Object.assign(err, { stdout: out, stderr: errOut }))
       else resolve(out)
     })
     child.unref()
@@ -175,6 +177,9 @@ export function execAsync(file: string, args: string[], timeoutMs: number): Prom
     limit.timer.unref()
   })
 }
+
+/** The build-source sync in progress for each checkout (by real path); see syncBuildSource. */
+const buildSourceSyncs = new Map<string, Promise<void>>()
 
 /** Wait `ms` without blocking the event loop. */
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -616,7 +621,27 @@ export class DockerService {
    * counted with `rev-list`, and an abbreviation can become ambiguous as the
    * repo grows.
    */
-  async syncBuildSource(sourceDir: string): Promise<{ branch: string; commit: string; commitFull: string; upstream: string }> {
+  syncBuildSource(sourceDir: string): Promise<{ branch: string; commit: string; commitFull: string; upstream: string }> {
+    // Two rebuilds can share one checkout (the global hermesDir). Their git
+    // steps would otherwise run at once, and the second's fetch or merge
+    // fails on the first's lock. One sync per checkout at a time.
+    let key: string
+    try {
+      key = fs.realpathSync(sourceDir)
+    } catch {
+      key = path.resolve(sourceDir)
+    }
+    const before = buildSourceSyncs.get(key) ?? Promise.resolve()
+    const run = before.then(() => this.runSyncBuildSource(sourceDir))
+    const settled = run.then(() => {}, () => {})
+    buildSourceSyncs.set(key, settled)
+    void settled.then(() => {
+      if (buildSourceSyncs.get(key) === settled) buildSourceSyncs.delete(key)
+    })
+    return run
+  }
+
+  private async runSyncBuildSource(sourceDir: string): Promise<{ branch: string; commit: string; commitFull: string; upstream: string }> {
     const git = async (args: string[]) =>
       (await execAsync('git', ['-C', sourceDir, ...args], 120000)).trim()
 

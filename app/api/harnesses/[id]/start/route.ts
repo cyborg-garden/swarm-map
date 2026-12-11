@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
+import { AgentBeingRemovedError } from '@/lib/services/harness'
 import { doorAgentId, doorErrorResponse, requireHarness } from '@/lib/harness-ref'
 import { actorName } from '@/lib/auth/identity'
 
@@ -25,6 +26,9 @@ export async function POST(
     await services.harness.start(id, { who: actorName(request) })
     return NextResponse.json({ ok: true })
   } catch (err) {
+    if (err instanceof AgentBeingRemovedError) {
+      return NextResponse.json({ error: err.message }, { status: 409 })
+    }
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Start failed' },
       { status: 500 }

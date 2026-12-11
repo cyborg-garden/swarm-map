@@ -408,6 +408,68 @@ describe('DockerService', () => {
     })
   })
 
+  // Two rebuilds can share one checkout. Their git steps never run at once
+  // there (the second's fetch or merge would fail on the first's lock), and
+  // checkouts that differ do not wait for each other.
+  describe('syncBuildSource runs one sync per checkout at a time', () => {
+    let dirA: string
+    let dirB: string
+    /** Each git call as [dir, 'start' | 'end'], in the order they happened. */
+    let events: Array<[string, string]>
+    beforeEach(() => {
+      dirA = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-src-a-'))
+      dirB = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-src-b-'))
+      events = []
+      mockExecFile.mockImplementation((_f: string, args: string[], _o: unknown, cb: (e: Error | null, out: string) => void) => {
+        const dir = args[1]
+        const a = args.join(' ')
+        events.push([dir, 'start'])
+        const out = a.includes('--is-inside-work-tree') ? 'true'
+          : a.includes('--abbrev-ref HEAD') ? 'main'
+            : a.includes('@{u}') ? 'origin/main'
+              : a.includes('rev-parse') ? 'a'.repeat(40) : ''
+        setTimeout(() => { events.push([dir, 'end']); cb(null, out) }, 2)
+        return { unref: vi.fn(), kill: vi.fn(), stdout: null, stderr: null, stdin: { end: vi.fn() } }
+      })
+    })
+    afterEach(() => {
+      fs.rmSync(dirA, { recursive: true, force: true })
+      fs.rmSync(dirB, { recursive: true, force: true })
+    })
+    /** The index of the first and last git event for `dir`. */
+    const span = (dir: string) => {
+      const idx = events.map((e, i) => (e[0] === dir ? i : -1)).filter((i) => i >= 0)
+      return [idx[0], idx[idx.length - 1]]
+    }
+
+    it('one checkout: the second sync starts after the first has finished, even under another spelling of the path', async () => {
+      const second = `${dirA}${path.sep}.${path.sep}`
+      await Promise.all([docker.syncBuildSource(dirA), docker.syncBuildSource(second)])
+      const [, firstEnd] = span(dirA)
+      const [secondStart] = span(second)
+      expect(secondStart).toBeGreaterThan(firstEnd)
+    })
+
+    it('a failed sync does not hold up the next one on the same checkout', async () => {
+      mockExecFile.mockImplementationOnce((_f: string, _a: string[], _o: unknown, cb: (e: Error | null, out: string) => void) => {
+        setTimeout(() => cb(new Error('not a git repository'), ''), 2)
+        return { unref: vi.fn(), kill: vi.fn(), stdout: null, stderr: null, stdin: { end: vi.fn() } }
+      })
+      const first = docker.syncBuildSource(dirA)
+      const second = docker.syncBuildSource(dirA)
+      await expect(first).rejects.toThrow(/not a git repo/)
+      await expect(second).resolves.toMatchObject({ branch: 'main' })
+    })
+
+    it('two checkouts: the syncs run side by side', async () => {
+      await Promise.all([docker.syncBuildSource(dirA), docker.syncBuildSource(dirB)])
+      const [aStart, aEnd] = span(dirA)
+      const [bStart] = span(dirB)
+      expect(aStart).toBeLessThan(bStart)
+      expect(bStart).toBeLessThan(aEnd)
+    })
+  })
+
   describe('rebuild stamps build provenance into the image (HERMES_GIT_SHA)', () => {
     // Without this arg the Dockerfile's `ARG HERMES_GIT_SHA` stays empty and
     // /opt/hermes/.hermes_build_sha is never written — which is why, on
@@ -585,13 +647,15 @@ describe('DockerService', () => {
       expect(c.stdin.end).toHaveBeenCalled()
     })
 
-    it("rejects with the command's own error when it fails", async () => {
-      const err = Object.assign(new Error('Command failed: docker pull x\nmanifest unknown'), { stderr: 'manifest unknown' })
-      mockExecFile.mockImplementation((_f: string, _a: string[], _o: unknown, cb: (e: Error | null, out: string) => void) => {
-        void Promise.resolve().then(() => cb(err, ''))
+    it("rejects with the command's own error when it fails, its output on it", async () => {
+      const err = new Error('Command failed: docker volume rm v\nError: no such volume')
+      mockExecFile.mockImplementation((_f: string, _a: string[], _o: unknown, cb: (e: Error | null, out: string, errOut: string) => void) => {
+        void Promise.resolve().then(() => cb(err, 'partial', 'Error: no such volume'))
         return child()
       })
-      await expect(execAsync('docker', ['pull', 'x'], 1000)).rejects.toBe(err)
+      const rejected = await execAsync('docker', ['volume', 'rm', 'v'], 1000).catch((e: unknown) => e)
+      expect(rejected).toBe(err)
+      expect(rejected).toMatchObject({ stdout: 'partial', stderr: 'Error: no such volume' })
     })
 
     it('at its time limit: rejects with ETIMEDOUT, kills the child and closes its pipes', async () => {

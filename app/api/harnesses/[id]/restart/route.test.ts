@@ -43,6 +43,14 @@ describe('POST /api/harnesses/[id]/restart', () => {
     expect(mockHarness.restart).toHaveBeenCalledWith('h_x', 'recreate', { who: 'unknown' })
   })
 
+  it('409s while the agent is being deleted', async () => {
+    const { AgentBeingRemovedError } = await import('@/lib/services/harness')
+    mockHarness.restart.mockRejectedValueOnce(new AgentBeingRemovedError('h_x'))
+    const res = await post({ mode: 'quick' })
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toMatch(/being deleted/)
+  })
+
   it('409s for a busy agent and restarts nothing', async () => {
     mockHarness.activity.mockReturnValue({ busy: true, lastActivityAt: NOW - 12_000 })
     const res = await post({ mode: 'rebuild' })

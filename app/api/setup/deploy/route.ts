@@ -55,13 +55,25 @@ export async function POST(request: Request) {
   // Research keys assigned from the key store before the container starts —
   // rolled back (registry only; the agent dir is deleted) if the deploy fails.
   let assignedKeys: KeyAssignmentResult[] = []
+  // The agent id those keys were assigned to.
+  let assignedTo: string | undefined
   // Set once this request holds the name in `deploying`; released in finally.
   let deployingSlug: string | undefined
   const rollbackKeys = () => {
     for (const k of assignedKeys) {
+      if (k.action !== 'assigned' || !k.keyId || !assignedTo) continue
       // Registry-only on purpose: the agent dir is being deleted, so there is
       // no .env to keep in step (setAssignment would recreate it).
-      if (k.action === 'assigned' && k.keyId) services.keys.update(k.keyId, { assignedTo: k.previous ?? [] })
+      // The deploy can run for many minutes after the assignment, and the key
+      // can be reassigned meanwhile. The list before the deploy goes back only
+      // while the key still holds exactly what this deploy set; otherwise only
+      // this agent's id is taken out of what it holds now.
+      const previous = k.previous ?? []
+      const now = services.keys.list().find((key) => key.id === k.keyId)?.assignedTo ?? []
+      const set = [...previous, assignedTo]
+      const unchanged = now.length === set.length && set.every((h) => now.includes(h))
+      if (unchanged) services.keys.update(k.keyId, { assignedTo: previous })
+      else if (now.includes(assignedTo)) services.keys.update(k.keyId, { assignedTo: now.filter((h) => h !== assignedTo) })
     }
     assignedKeys = []
   }
@@ -527,6 +539,7 @@ If this is your very first startup ever, introduce yourself briefly in your home
     // The harness id is deterministic (createOverlay: h_<slug, - → _>).
     const predictedHarnessId = idFromName(slug)
     try {
+      assignedTo = predictedHarnessId
       assignedKeys = assignBasePackageKeys(services.keys, predictedHarnessId, basePackage, {
         skipProviders: braveKey ? ['brave'] : [],
         who,
