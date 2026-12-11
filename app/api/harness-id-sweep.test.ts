@@ -187,7 +187,6 @@ const OTHER_FIELDS: Record<string, string> = {
   './harnesses/[id]/surfaces/[platform]/groups/[groupId]/route.ts': 'addedByUserId',
   './harnesses/[id]/surfaces/connect/route.ts': 'config ids platform resolved',
   './harnesses/[id]/surfaces/disconnect/route.ts': 'platform',
-  './harnesses/[id]/tools/route.ts': 'tools',
   './harnesses/[id]/tuning/route.ts': 'expected values',
   './harnesses/[id]/usecase/reapply/route.ts': 'templateId',
   './harnesses/door/route.ts': 'name runtime description surface',

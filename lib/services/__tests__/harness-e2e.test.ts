@@ -141,14 +141,12 @@ describe('Harness E2E', () => {
       expect(overlay.models).toContain('claude-sonnet-4')
     })
 
-    it('reads skills from skills directory', async () => {
+    it('stores no tools list: the agent\'s tools come from its own config', async () => {
       storage.write('harnesses.json', [])
-      const result = await service.importFromDir(agentDir, 'imported-agent')
-      const overlays = storage.read<any[]>('harnesses.json', [])
-      const overlay = overlays.find((h: any) => h.name === 'imported-agent')
-      expect(overlay).toBeDefined()
-      expect(overlay.tools).toContain('web_search')
-      expect(overlay.tools).toContain('code_exec')
+      await service.importFromDir(agentDir, 'imported-agent')
+      const overlays = storage.read<Array<{ name: string; tools: string[] }>>('harnesses.json', [])
+      const overlay = overlays.find((h) => h.name === 'imported-agent')
+      expect(overlay?.tools).toEqual([])
     })
 
     it('reads port from .env and sets channel', async () => {

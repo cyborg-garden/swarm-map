@@ -39,8 +39,8 @@ vi.mock('@/lib/services', () => ({ services: holder.svc }))
 
 import { requireHarness, refuseUnknownHarnesses } from '@/lib/harness-ref'
 import { DELETE as deleteAgent, GET as getAgent } from '../[id]/route'
-import { PUT as putTools } from '../[id]/tools/route'
 import { POST as startAgent } from '../[id]/start/route'
+import { PUT as putTracking } from '../[id]/models/tracking/route'
 import { GET as getAdmins, PUT as putAdmins } from '../[id]/surfaces/[platform]/admins/route'
 import { GET as getIsAdmin } from '../[id]/surfaces/[platform]/admins/[userId]/route'
 import { GET as getGroup, POST as postGroup } from '../[id]/surfaces/[platform]/groups/[groupId]/route'
@@ -140,8 +140,9 @@ describe.each([
   })
 
   it('write and lifecycle routes change nothing', async () => {
-    const tools = await putTools(json('PUT', { tools: [] }), params({ id: 'h_old' }))
-    expect(tools.status).toBe(409)
+    const tracking = await putTracking(json('PUT', {}), params({ id: 'h_old' }))
+    expect(tracking.status).toBe(409)
+    expect(await tracking.json()).toMatchObject({ reason })
     const start = await startAgent(json('POST', {}), params({ id: 'h_old' }))
     expect(start.status).toBe(409)
     expect(rows()).toEqual([row, HERON])
@@ -180,9 +181,9 @@ describe.each([
 
   it('the other agent in the file is not affected', async () => {
     expect(requireHarness('h_heron').harness?.id).toBe('h_heron')
-    const tools = await putTools(json('PUT', { tools: [] }), params({ id: 'h_heron' }))
-    expect(tools.status).toBe(200)
-    expect(rows()).toEqual([row, { ...HERON, tools: [] }])
+    const tracking = await putTracking(json('PUT', {}), params({ id: 'h_heron' }))
+    expect(tracking.status).toBe(200)
+    expect(rows()).toEqual([row, { ...HERON, modelTracking: {} }])
     const invite = await postGroup(json('POST', { addedByUserId: OWNER }), params({ id: 'heron', platform: 'discord', groupId: 'c2' }))
     expect(await invite.json()).toMatchObject({ approved: true })
   })

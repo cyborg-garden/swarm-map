@@ -42,6 +42,17 @@ describe('HarnessService tools update via updateConfig', () => {
     expect(harness.tools).toEqual(['t_safe1', 't_safe2'])
   })
 
+  it('loads a stored row that carries a tools list', () => {
+    storage.write('harnesses.json', [
+      { id: 'h_test', name: 'test', tools: ['t_safe1', 't_safe2'] },
+    ])
+    const harness = service.get('h_test')
+    expect(harness).toBeDefined()
+    expect(harness!.tools).toEqual(['t_safe1', 't_safe2'])
+    // Reading leaves the stored list as it is.
+    expect(storage.read<Array<{ tools: string[] }>>('harnesses.json', [])[0].tools).toEqual(['t_safe1', 't_safe2'])
+  })
+
   it('returns undefined for non-existent harness', () => {
     storage.write('harnesses.json', [])
     const result = service.updateConfig('h_nonexistent', { tools: ['t_safe1'] })
