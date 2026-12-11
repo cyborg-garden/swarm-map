@@ -833,7 +833,8 @@ export function generateStandaloneCompose(
 ): string {
   const { imageOrBuild, defaultImage, vpnEnabled, camofoxImage, vncBindHost, controlBindHost, apiBindHost, bundledOllama, ollamaImage, memory, cpus, extraMounts, extraEnv, extraAptPackages, sharedVpn, useStateVolume } = options ?? {}
   const { uid, gid } = processUidGid()
-  const resolved = imageOrBuild ?? { image: defaultImage || 'ghcr.io/cyborg-garden/hermes-agent-mt:latest' }
+  const resolved = imageOrBuild ?? { image: defaultImage || `${PUBLISHED_AGENT_IMAGE}:latest` }
+  const healthcheck = agentHealthcheckLines(resolved)
   const sourceBlock = 'image' in resolved
     ? `    image: ${resolved.image}`
     : `    build:\n      context: ${resolved.build}\n      dockerfile: Dockerfile`
@@ -849,15 +850,15 @@ export function generateStandaloneCompose(
   if (sharedVpn !== undefined && sharedVpn !== null) {
     assertSharedVpnCompatible({ vpnEnabled, bundledOllama })
     return applySharedVpnToCompose(
-      generatePlainCompose(agentName, port, agentDataDir, sourceBlock, bundledOllama, ollamaImage, memory, cpus, mountLines, envLines, hermesSourceBlock, apiBindHost, useStateVolume, uid, gid),
+      generatePlainCompose(agentName, port, agentDataDir, sourceBlock, bundledOllama, ollamaImage, memory, cpus, mountLines, envLines, hermesSourceBlock, apiBindHost, useStateVolume, uid, gid, healthcheck),
       agentName, port, sharedVpn)
   }
 
   if (vpnEnabled) {
-    return generateVpnCompose(agentName, port, agentDataDir, sourceBlock, camofoxImage, vncBindHost, controlBindHost, bundledOllama, ollamaImage, memory, cpus, mountLines, envLines, hermesSourceBlock, apiBindHost, useStateVolume, uid, gid)
+    return generateVpnCompose(agentName, port, agentDataDir, sourceBlock, camofoxImage, vncBindHost, controlBindHost, bundledOllama, ollamaImage, memory, cpus, mountLines, envLines, hermesSourceBlock, apiBindHost, useStateVolume, uid, gid, healthcheck)
   }
 
-  return generatePlainCompose(agentName, port, agentDataDir, sourceBlock, bundledOllama, ollamaImage, memory, cpus, mountLines, envLines, hermesSourceBlock, apiBindHost, useStateVolume, uid, gid)
+  return generatePlainCompose(agentName, port, agentDataDir, sourceBlock, bundledOllama, ollamaImage, memory, cpus, mountLines, envLines, hermesSourceBlock, apiBindHost, useStateVolume, uid, gid, healthcheck)
 }
 
 /**
@@ -928,6 +929,60 @@ export function resolveApiBindHost(configured?: string): string {
  * room. Both compose generators use this one value.
  */
 export const AGENT_PIDS_LIMIT = 2048
+
+/**
+ * The hermes service's Docker healthcheck (4-space indented), the same in
+ * every generated variant that gets one (see agentRunsGatewayApi).
+ *
+ * The container can keep running after the gateway inside it has stopped, so
+ * container state alone does not say whether an agent works. The image has no
+ * HEALTHCHECK of its own. This one asks the gateway's unauthenticated /health
+ * from inside the container, where it listens: the image binds the API server
+ * to loopback by default (API_SERVER_HOST), so the host-published port reaches
+ * nothing and a check from the host cannot tell a live gateway from a dead
+ * one. The port is the one the gateway reads from its environment
+ * (API_SERVER_PORT, default 8642); `$$` is a literal `$` for compose, expanded
+ * by the shell in the container. On the shared VPN the check runs in the
+ * group's namespace and reaches the agent's own pinned port.
+ *
+ * The first boot installs dependencies and can take minutes, so failures in
+ * the start period do not count: a booting agent is "starting", and turns
+ * "healthy" at the first answer. After that, three missed checks in a row
+ * make it "unhealthy".
+ */
+export const AGENT_HEALTHCHECK = `    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null --max-time 5 http://127.0.0.1:$\${API_SERVER_PORT:-8642}/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 10m`
+
+/** The repository of the published agent image. */
+export const PUBLISHED_AGENT_IMAGE = 'ghcr.io/cyborg-garden/hermes-agent-mt'
+
+/**
+ * Whether an agent from this source is known to run the gateway's API server,
+ * and so gets AGENT_HEALTHCHECK. The API server starts only with an
+ * API_SERVER_KEY; Swarm Map writes none, and the published image's boot hook
+ * generates one on every first boot. An image from any other source (a
+ * `build:` checkout, a locally built image, another repository) may lack that
+ * hook, and its check would never pass, so it gets no healthcheck and is
+ * judged by container state. Exact repository match, any tag or digest.
+ */
+export function agentRunsGatewayApi(source: { image: string } | { build: string }): boolean {
+  if (!('image' in source)) return false
+  let ref = source.image
+  const at = ref.indexOf('@')
+  if (at >= 0) ref = ref.slice(0, at)
+  const colon = ref.indexOf(':', ref.lastIndexOf('/') + 1)
+  if (colon >= 0) ref = ref.slice(0, colon)
+  return ref === PUBLISHED_AGENT_IMAGE
+}
+
+/** AGENT_HEALTHCHECK and its newline for a source that gets it, else nothing. */
+export function agentHealthcheckLines(source: { image: string } | { build: string }): string {
+  return agentRunsGatewayApi(source) ? `${AGENT_HEALTHCHECK}\n` : ''
+}
 
 /**
  * Render the hermes service's `deploy.resources.limits` block (4-space
@@ -1004,6 +1059,7 @@ function generatePlainCompose(
   stateVolumeOption?: boolean | null,
   uid = '10000',
   gid = '10000',
+  healthcheck = '',
 ): string {
   // Only an explicit false turns the layout off; undefined and null are ON.
   const useStateVolume = stateVolumeOption !== false
@@ -1057,7 +1113,7 @@ ${extraEnvLines}    ports:
       - ${agentDataDir}:/opt/data
 ${useStateVolume ? `      - ${stateVolumeName(agentName)}:/state
 ` : ''}${extraMountLines}    command: gateway
-    cap_drop:
+${healthcheck}    cap_drop:
       - ALL
     cap_add:
       - CHOWN
@@ -1092,6 +1148,7 @@ function generateVpnCompose(
   stateVolumeOption?: boolean | null,
   uid = '10000',
   gid = '10000',
+  healthcheck = '',
 ): string {
   // Only an explicit false turns the layout off; undefined and null are ON.
   const useStateVolume = stateVolumeOption !== false
@@ -1193,7 +1250,7 @@ ${extraEnvLines}    volumes:
       - ${agentDataDir}:/opt/data
 ${useStateVolume ? `      - ${stateVolumeName(agentName)}:/state
 ` : ''}${extraMountLines}    command: gateway
-    cap_drop:
+${healthcheck}    cap_drop:
       - ALL
     cap_add:
       - CHOWN
@@ -1226,6 +1283,7 @@ export function setComposeImage(compose: string, image: string): string {
     throw new Error('setComposeImage: no hermes-<name> service found in compose')
   }
   setServiceSource(lines, svcIdx, image)
+  syncAgentHealthcheck(lines, svcIdx, { image })
   // The state-init service reuses the hermes source block by construction
   // (#204 PR2) — rewrite it too so a CD image pin doesn't leave the init
   // container on a stale (possibly garbage-collected) ref. Optional: pre-PR2
@@ -1244,6 +1302,29 @@ export function setComposeImage(compose: string, image: string): string {
     if (/^ {4}pull_policy: never\s*$/.test(lines[userInitIdx + 2] ?? '')) lines.splice(userInitIdx + 2, 1)
   }
   return lines.join('\n')
+}
+
+/**
+ * Add or remove AGENT_HEALTHCHECK on the hermes service (key at `svcIdx`) so
+ * it matches what `source` gets from the generators. Only that exact block is
+ * removed, and one is added only after `command: gateway` where the service
+ * has no healthcheck of its own, so a hand-written check is left alone and a
+ * repeat call changes nothing.
+ */
+function syncAgentHealthcheck(lines: string[], svcIdx: number, source: { image: string } | { build: string }): void {
+  let end = svcIdx + 1
+  while (end < lines.length && !/^ {0,2}\S/.test(lines[end])) end++
+  const block = AGENT_HEALTHCHECK.split('\n')
+  const at = lines.findIndex((_l, i) => i > svcIdx && i < end && lines.slice(i, i + block.length).join('\n') === AGENT_HEALTHCHECK)
+  const wanted = agentRunsGatewayApi(source)
+  if (!wanted) {
+    if (at >= 0) lines.splice(at, block.length)
+    return
+  }
+  // Ours already there, or one written by hand: leave it.
+  if (lines.slice(svcIdx + 1, end).some((l) => /^ {4}healthcheck:/.test(l))) return
+  const command = lines.findIndex((l, i) => i > svcIdx && i < end && /^ {4}command: gateway\s*$/.test(l))
+  if (command >= 0) lines.splice(command + 1, 0, ...block)
 }
 
 /** Replace the source block (first line under a service key) with `image: <ref>`. */

@@ -6,7 +6,7 @@
 import { DISCORD_DM_USERS_VAR, SIGNAL_DENY_ALL_USERS } from '@/lib/surfaces/dm-allowlist'
 import { hsmBaseUrl } from './hsm-url'
 import { anthropicEnvVarForValue } from './keys'
-import { AGENT_PIDS_LIMIT, resolveApiBindHost, assertSharedVpnCompatible, ollamaSidecar, processUidGid, stateInitService, stateVolumeBlock, stateVolumeName, userInitEnvLines, userInitMounts, userInitService } from './harness-compose'
+import { agentHealthcheckLines, AGENT_PIDS_LIMIT, resolveApiBindHost, assertSharedVpnCompatible, ollamaSidecar, processUidGid, stateInitService, stateVolumeBlock, stateVolumeName, userInitEnvLines, userInitMounts, userInitService } from './harness-compose'
 import { applySharedVpnToCompose } from './shared-vpn'
 import { assertNoNewline } from '@/lib/env-helpers'
 
@@ -371,7 +371,7 @@ ${googleMcpPorts}    volumes:
       - ${agentDataDir}:/opt/data
 ${useStateVolume ? `      - ${stateVolumeName(slug)}:/state
 ` : ''}${userInitVolumes}${googleMcpVolumes}    command: gateway
-    cap_drop:
+${agentHealthcheckLines(imageOrBuild)}    cap_drop:
       - ALL
     cap_add:
       - SETUID

@@ -33,7 +33,7 @@ import path from 'path'
 import { execFileSync } from 'child_process'
 import type { DockerService } from './docker'
 import { isValidHarnessId } from './surface-admins'
-import type { Harness } from '@/lib/types'
+import { containerUp, type Harness } from '@/lib/types'
 import { idFromName } from '@/lib/agent-identity'
 
 /**
@@ -385,7 +385,7 @@ export function driftTargets(opts: {
       service: h.serviceName ?? null,
       container: h.serviceName ?? null,
       composeFile: h.composeFile ?? null,
-      running: h.status === 'running',
+      running: containerUp(h.status),
     })
   }
 

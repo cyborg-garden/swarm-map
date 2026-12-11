@@ -12,6 +12,7 @@ vi.mock('@/lib/services', () => ({
 }))
 
 import { normalizeImageRef, migrateLegacyImageRefs } from '@/lib/services/image-migration'
+import { generateAgentCompose } from '@/lib/services/agent-deploy-templates'
 
 // The rename chain, oldest first. ORIGINAL and MID are both DEAD GHCR
 // namespaces (packages do not follow repo transfers); only CURRENT receives
@@ -155,6 +156,19 @@ describe('migrateLegacyImageRefs', () => {
     expect(second.settingsChanged).toBe(false)
     expect(second.composeMigrated).toEqual([])
     expect(updateSettings).not.toHaveBeenCalled()
+  })
+
+  it('a generated compose moved onto the published image gains its healthcheck, once', () => {
+    getSettings.mockReturnValue({ dataDir: tmp, defaultImage: `${CURRENT}:latest` })
+    const dir = path.join(tmp, 'compose', 'gen')
+    fs.mkdirSync(dir, { recursive: true })
+    const p = path.join(dir, 'docker-compose.yml')
+    const legacy = generateAgentCompose('gen', 8642, '/home/u/.hermes-gen', { image: `${LEGACY}:latest` })
+    expect(legacy).not.toContain('healthcheck:')
+    fs.writeFileSync(p, legacy, 'utf-8')
+    migrateLegacyImageRefs()
+    migrateLegacyImageRefs()
+    expect(fs.readFileSync(p, 'utf-8')).toBe(generateAgentCompose('gen', 8642, '/home/u/.hermes-gen', { image: `${CURRENT}:latest` }))
   })
 
   it('skips local-build composes and survives a missing compose dir', () => {

@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { deployHealthLine, deployHeading } from '@/lib/deploy-health-line'
 import { StepIndicator } from '@/components/wizard/step-indicator'
 import { SurfaceConnectDialog } from '@/components/surfaces/surface-connect-dialog'
 import type { SignalCapturedConfig, CapturedConfig } from '@/hooks/useSurfaceRegister'
@@ -145,7 +146,7 @@ export default function WizardPage() {
   const [step, setStep] = useState(1)
   const [state, setState] = useState<WizardState>(INITIAL_STATE)
   const [deploying, setDeploying] = useState(false)
-  const [deployResult, setDeployResult] = useState<{ ok: boolean; error?: string; port?: number; healthy?: boolean; harnessId?: string } | null>(null)
+  const [deployResult, setDeployResult] = useState<{ ok: boolean; error?: string; port?: number; healthy?: boolean; health?: 'healthy' | 'starting' | 'unhealthy' | 'stopped'; harnessId?: string } | null>(null)
   const [dockerAvailable, setDockerAvailable] = useState<boolean | null>(null)
   const [dockerChecking, setDockerChecking] = useState(true)
   const [dockerError, setDockerError] = useState<string | null>(null)
@@ -1070,12 +1071,14 @@ export default function WizardPage() {
         {/* Deploy success */}
         {dockerAvailable && step === 5 && deployResult?.ok && (
           <div className="space-y-4">
-            <div className="rounded-lg bg-green-500/10 border border-green-500/30 p-4">
-              <p className="font-semibold text-green-700 dark:text-green-400">Agent deployed!</p>
+            <div className={deployHeading(deployResult.health).tone === 'success'
+              ? 'rounded-lg bg-green-500/10 border border-green-500/30 p-4'
+              : 'rounded-lg bg-muted border border-[var(--border)] p-4'}>
+              <p className={deployHeading(deployResult.health).tone === 'success'
+                ? 'font-semibold text-green-700 dark:text-green-400'
+                : 'font-semibold'}>{deployHeading(deployResult.health).text}</p>
               <p className="text-sm text-muted-foreground mt-1">
-                <span className="font-mono">{slug}</span> is running on port{' '}
-                <span className="font-mono">{deployResult.port}</span>.{' '}
-                {deployResult.healthy ? 'Health check passed.' : 'Health check timed out — agent may still be starting.'}
+                {deployHealthLine({ slug, port: deployResult.port, healthy: deployResult.healthy, health: deployResult.health })}
               </p>
             </div>
             {signalConnectFailed && (

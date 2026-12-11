@@ -38,7 +38,7 @@ const h = vi.hoisted(() => ({
   add: vi.fn(),
   createOverlay: vi.fn(async () => ({ id: 'h_x' })),
   dockerStart: vi.fn(),
-  healthCheck: vi.fn(() => false),
+  waitAgentHealth: vi.fn(() => 'starting'),
 }))
 
 vi.mock('child_process', () => ({
@@ -61,7 +61,7 @@ vi.mock('@/lib/services/usecase-templates', () => ({
 
 vi.mock('@/lib/services', () => ({
   services: {
-    docker: { isAvailable: () => true, pullImage: () => ({ ok: true }), healthCheck: h.healthCheck, start: h.dockerStart, invalidateReads: () => {} },
+    docker: { isAvailable: () => true, pullImage: () => ({ ok: true }), waitAgentHealth: h.waitAgentHealth, start: h.dockerStart, invalidateReads: () => {} },
     config: { getSettings: () => ({ ...h.settings, dataDir: h.tmpData }) },
     keys: { getDecryptedValue: h.getDecryptedValue, list: h.list, update: h.update, setAssignment: h.setAssignment, add: h.add },
     harness: { createOverlay: h.createOverlay, list: () => [], nameTaken: () => false },

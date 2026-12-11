@@ -2,6 +2,8 @@ import type { HarnessStatus } from '@/lib/types'
 
 const colors: Record<HarnessStatus, string> = {
   running: 'bg-[var(--success)]',
+  starting: 'bg-amber-500',
+  unhealthy: 'bg-[var(--danger)]',
   idle: 'bg-[var(--text-secondary)]',
   stopped: 'border border-[var(--text-secondary)] bg-transparent',
   error: 'bg-[var(--danger)]',

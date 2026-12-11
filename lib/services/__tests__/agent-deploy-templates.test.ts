@@ -228,7 +228,8 @@ describe('generateAgentCompose', () => {
   it('publishes the agent API port on an explicit apiBindHost', () => {
     const c = generateAgentCompose(args.slug, args.port, args.agentDataDir, args.imageOrBuild, { apiBindHost: '100.64.0.9' })
     expect(c).toMatch(/^ {6}- host_ip: "100\.64\.0\.9"\n {8}published: 8642\n {8}target: 8642$/m)
-    expect(c).not.toContain('127.0.0.1')
+    // No loopback publish. (The healthcheck's in-container 127.0.0.1 is not a publish.)
+    expect(c).not.toContain('host_ip: "127.0.0.1"')
     const empty = generateAgentCompose(args.slug, args.port, args.agentDataDir, args.imageOrBuild, { apiBindHost: '' })
     expect(empty).toContain('      - host_ip: "127.0.0.1"\n')
     for (const bad of ['[::1]', 'a: b', 'localhost', '127.0.0.1, target: 22']) {

@@ -2,7 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import os from 'os'
 import { execSync } from 'child_process'
-import type { Harness, HarnessStatus, RestartMode, Settings } from '@/lib/types'
+import { containerUp, type Harness, type HarnessStatus, type RestartMode, type Settings } from '@/lib/types'
 import {
   agentDataDir,
   composeServiceName,
@@ -17,7 +17,7 @@ import {
 } from '@/lib/agent-identity'
 import { generateDefaultConfig } from '@/lib/templates/config-yaml'
 import type { Storage } from './storage'
-import type { DockerService } from './docker'
+import type { ContainerHealth, DockerService } from './docker'
 import { SYSTEM_ACTOR, type ActorOpts, type AuditService } from './audit'
 import { installPackToDir, type PackInstallResult } from './pack-install'
 import type { ConfigService } from './config'
@@ -430,9 +430,11 @@ function resolveImageOrBuild(settings?: { useLocalBuild?: boolean; hermesDir?: s
   return undefined
 }
 
-function stateToStatus(state: string): HarnessStatus {
+// A running container is reported by its Docker health when it has a
+// healthcheck (starting, unhealthy), and as running otherwise.
+function stateToStatus(state: string, health?: ContainerHealth): HarnessStatus {
   switch (state) {
-    case 'running': return 'running'
+    case 'running': return health === 'starting' || health === 'unhealthy' ? health : 'running'
     case 'exited': return 'stopped'
     case 'restarting': return 'error'
     case 'created': return 'idle'
@@ -1126,6 +1128,7 @@ export class HarnessService {
     // Use the project name "hermes-swarm" since that's how both files are deployed
     const liveContainers: Record<string, {
       state: string
+      health?: ContainerHealth
       ports: Array<{ published: number; target: number }>
       composeFile: string
       serviceName: string
@@ -1147,6 +1150,7 @@ export class HarnessService {
         const composeFile = c.composeFile ?? matchingFiles[0]
         liveContainers[c.name] = {
           state: c.state,
+          health: c.health,
           ports: c.ports,
           composeFile,
           serviceName: c.service,
@@ -1162,6 +1166,7 @@ export class HarnessService {
           if (EXCLUDED_SERVICES.has(c.service)) continue
           liveContainers[c.name] = {
             state: c.state,
+            health: c.health,
             ports: [],
             composeFile,
             serviceName: c.service,
@@ -1215,7 +1220,7 @@ export class HarnessService {
         id,
         name,
         runtime: effAdapter.runtime,
-        status: stateToStatus(live.state),
+        status: stateToStatus(live.state, live.health),
         health: { errors: 0 },
         persona: persona || overlay.persona || `Hermes agent: ${name}`,
         lastSeen: Date.now(),
@@ -1272,7 +1277,7 @@ export class HarnessService {
 
       // Override status based on restart tracker
       if (isRestarting(id)) {
-        if (harness.status === 'running') {
+        if (containerUp(harness.status)) {
           clearRestarting(id) // build completed successfully
         } else {
           harness.status = 'restarting'
@@ -1797,9 +1802,15 @@ export class HarnessService {
   }
 
   /**
-   * Canary signal after a recreate: is the container up and stable? Honest about
-   * "starting" (running but very young) vs "healthy" vs "unhealthy" (not running
-   * / restart-looping). No assumption of an HTTP health endpoint.
+   * Canary signal after a recreate: is the agent up and stable? A container
+   * with a healthcheck is judged by Docker's health, which asks the gateway
+   * itself: "healthy" when it answers; otherwise a restart loop is
+   * "unhealthy" (Docker resets health to "starting" on every start, so a
+   * crash loop could read "starting" for the whole start period), else
+   * Docker's "starting" or "unhealthy". Without one (a compose file from
+   * before the healthcheck, or an image that gets none), by container state:
+   * "starting" while very young, "unhealthy" when not running or
+   * restart-looping, else "healthy".
    */
   agentHealth(id: string): { status: 'healthy' | 'starting' | 'unhealthy'; running: boolean; restartCount: number; uptimeSec: number | null } {
     const harness = this.get(id)
@@ -1812,7 +1823,9 @@ export class HarnessService {
     const started = state.startedAt ? Date.parse(state.startedAt) : NaN
     const uptimeSec = Number.isNaN(started) ? null : Math.max(0, Math.floor((this.now() - started) / 1000))
     // Young-but-running = still booting; restart-looping = unhealthy.
+    if (state.health === 'healthy') return { status: 'healthy', running: true, restartCount: state.restartCount, uptimeSec }
     if (state.restartCount > 2) return { status: 'unhealthy', running: true, restartCount: state.restartCount, uptimeSec }
+    if (state.health) return { status: state.health, running: true, restartCount: state.restartCount, uptimeSec }
     if (uptimeSec !== null && uptimeSec < 8) return { status: 'starting', running: true, restartCount: state.restartCount, uptimeSec }
     return { status: 'healthy', running: true, restartCount: state.restartCount, uptimeSec }
   }
@@ -2179,7 +2192,7 @@ export class HarnessService {
     return { removed: true, stopped, filesDeleted, volumeRemoved }
   }
 
-  async createOverlay(input: { name: string; platform?: string; channel?: string; models?: string[]; selection?: Selection; searchBackend?: string } & ActorOpts): Promise<Partial<Harness>> {
+  async createOverlay(input: { name: string; platform?: string; channel?: string; models?: string[]; selection?: Selection; searchBackend?: string; port?: number } & ActorOpts): Promise<Partial<Harness>> {
     // Force a lowercase slug so all docker identifiers + data/compose dirs are
     // consistent (see toHarnessSlug — capital names break docker on case-
     // insensitive filesystems). Creation-time only: existing overlays keep
@@ -2201,9 +2214,11 @@ export class HarnessService {
     const swarmMapDataDir = resolveComposeRoot(settings)
     const composeBaseDir = path.join(swarmMapDataDir, 'compose')
 
-    // Pick next available port — seed reserved ports from persisted overlays so
-    // an allocated-but-not-yet-started agent is never re-handed out.
-    const port = nextAvailablePort({
+    // The port the caller has already published (the deploy writes its own
+    // compose before registering), else the next available one, seeded from
+    // persisted overlays so an allocated-but-not-yet-started agent is never
+    // re-handed out.
+    const port = input.port ?? nextAvailablePort({
       composeBaseDir,
       reservedPorts: overlays.map((h) => h.apiPort).filter((p): p is number => typeof p === 'number'),
     })
@@ -2492,7 +2507,7 @@ If this is your very first startup ever, introduce yourself briefly in your home
    */
   restartRunning(opts: { force?: boolean } & ActorOpts = {}): { restarted: string[]; skipped: string[]; errors: Record<string, string> } {
     this.docker.invalidateReads()
-    const running = this.list().filter((h) => h.status === 'running')
+    const running = this.list().filter((h) => containerUp(h.status))
     const restarted: string[] = []
     const skipped: string[] = []
     const errors: Record<string, string> = {}
