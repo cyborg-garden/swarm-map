@@ -739,8 +739,8 @@ def test_us_phone_with_country_code():
 
 
 def test_fiction_555_phones_flag_by_default_but_config_can_excuse_them():
-    """Strict by default (the 555 range was an allowlist entry in osint-engine,
-    not a built-in); a repo opts in with deterministic.allow_fiction_phones."""
+    """Strict by default (the 555 range was once a per-repo allowlist
+    entry, not a built-in); a repo opts in with deterministic.allow_fiction_phones."""
     assert _labels("SIGNAL_ACCOUNT=+15551234567") != []
     cfg = {"allow_fiction_phones": True}
     assert _labels("SIGNAL_ACCOUNT=+15551234567", cfg=cfg) == []
