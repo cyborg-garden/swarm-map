@@ -24,7 +24,7 @@ export async function POST(request: Request) {
   if (body.assignedTo?.length && body.value) {
     for (const harnessId of body.assignedTo) {
       services.keys.writeKeyToEnv(harnessId, body.provider, body.value, { name: body.name, envVar: body.envVar, identifier: body.identifier }, { who })
-      restarts.push(...restartEach([harnessId], 'recreate', (h, mode) => services.harness.restart(h, mode, { who })))
+      restarts.push(...await restartEach([harnessId], 'recreate', (h, mode) => services.harness.restart(h, mode, { who })))
     }
   }
 

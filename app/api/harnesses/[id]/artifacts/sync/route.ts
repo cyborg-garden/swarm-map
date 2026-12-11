@@ -23,7 +23,7 @@ export async function POST(
   const dryRun = body?.dryRun === true
   const force = body?.force === true
   try {
-    const result = services.harness.syncArtifacts(id, {
+    const result = await services.harness.syncArtifacts(id, {
       dryRun,
       force,
       surface: body?.surface,

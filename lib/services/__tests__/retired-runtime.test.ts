@@ -215,18 +215,18 @@ describe('a stored row with a retired runtime', () => {
       expect(service.list().filter((h) => h.id === 'h_old')).toHaveLength(0)
     })
 
-    it('start, stop, restart and composeTarget never reach Docker', () => {
-      expect(() => service.start('h_old')).toThrow()
-      expect(() => service.stop('h_old')).toThrow()
-      expect(() => service.restart('h_old', 'quick')).toThrow()
+    it('start, stop, restart and composeTarget never reach Docker', async () => {
+      await expect(service.start('h_old')).rejects.toThrow()
+      await expect(service.stop('h_old')).rejects.toThrow()
+      await expect(service.restart('h_old', 'quick')).rejects.toThrow()
       expect(service.composeTarget('h_old')).toBeUndefined()
       expect(docker.start).not.toHaveBeenCalled()
       expect(docker.stop).not.toHaveBeenCalled()
       expect(docker.restart).not.toHaveBeenCalled()
     })
 
-    it('forgetting the row touches no container, and the container then appears as plain Hermes', () => {
-      const result = service.remove('h_old', true)
+    it('forgetting the row touches no container, and the container then appears as plain Hermes', async () => {
+      const result = await service.remove('h_old', true)
       expect(result).toEqual({ removed: true, stopped: false, filesDeleted: false, volumeRemoved: false })
       expect(docker.down).not.toHaveBeenCalled()
       expect(docker.stop).not.toHaveBeenCalled()
@@ -243,11 +243,11 @@ describe('a stored row with a retired runtime', () => {
       expect(service.updateConfig('h_old', { channel: 'edited' })?.channel).toBe('edited')
     })
 
-    it('control: without the retired row the same container IS listed and stoppable', () => {
+    it('control: without the retired row the same container IS listed and stoppable', async () => {
       // Proves the checks above can fail: this is what "treated as Hermes" looks like.
       storage.write('harnesses.json', [{ id: 'h_old', name: 'old', runtime: 'hermes' }])
       expect(service.get('h_old')).toMatchObject({ runtime: 'hermes', status: 'running' })
-      service.stop('h_old')
+      await service.stop('h_old')
       expect(docker.stop).toHaveBeenCalledTimes(1)
     })
   })
@@ -281,10 +281,10 @@ describe('a stored row with a retired runtime', () => {
     expect(service.listRetired()).toEqual([])
   })
 
-  it('start, stop and restart refuse and never reach Docker', () => {
-    expect(() => service.start('h_old')).toThrow()
-    expect(() => service.stop('h_old')).toThrow()
-    expect(() => service.restart('h_old', 'quick')).toThrow()
+  it('start, stop and restart refuse and never reach Docker', async () => {
+    await expect(service.start('h_old')).rejects.toThrow()
+    await expect(service.stop('h_old')).rejects.toThrow()
+    await expect(service.restart('h_old', 'quick')).rejects.toThrow()
     expect(service.composeTarget('h_old')).toBeUndefined()
     expect(docker.start).not.toHaveBeenCalled()
     expect(docker.stop).not.toHaveBeenCalled()
@@ -304,8 +304,8 @@ describe('a stored row with a retired runtime', () => {
     expect(fs.readFileSync(path.join(tmpDir, 'harnesses.json'), 'utf-8')).toBe(before)
   })
 
-  it('remove() only forgets the row: no Docker call, no file or volume removed, even with deleteFiles', () => {
-    const result = service.remove('h_old', true)
+  it('remove() only forgets the row: no Docker call, no file or volume removed, even with deleteFiles', async () => {
+    const result = await service.remove('h_old', true)
     expect(result).toEqual({ removed: true, stopped: false, filesDeleted: false, volumeRemoved: false })
     expect(docker.down).not.toHaveBeenCalled()
     expect(docker.stop).not.toHaveBeenCalled()
@@ -317,10 +317,10 @@ describe('a stored row with a retired runtime', () => {
     expect(service.get('h_heron')).toBeDefined()
   })
 
-  it('control: the same remove() on a real Hermes row DOES delete its files', () => {
+  it('control: the same remove() on a real Hermes row DOES delete its files', async () => {
     // Proves the decoy check above can fail: without the guard, these go.
     fs.mkdirSync(path.join(tmpDir, '.hermes-heron'))
-    const result = service.remove('h_heron', true)
+    const result = await service.remove('h_heron', true)
     expect(result.filesDeleted).toBe(true)
     expect(fs.existsSync(path.join(tmpDir, '.hermes-heron'))).toBe(false)
   })

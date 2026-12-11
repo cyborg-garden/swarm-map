@@ -135,15 +135,15 @@ describe('restart busy guard in HarnessService', () => {
     })
   })
 
-  it('marks a forced restart in the audit log, and leaves a plain one unmarked', () => {
+  it('marks a forced restart in the audit log, and leaves a plain one unmarked', async () => {
     storage.write('settings.json', { dataDir: tmpDir })
     const composePath = path.join(tmpDir, 'compose', 'gamma', 'docker-compose.yml')
     fs.mkdirSync(path.dirname(composePath), { recursive: true })
     fs.writeFileSync(composePath, 'services:\n  hermes-gamma:\n    image: x\n')
     storage.write('harnesses.json', [{ id: 'h_gamma', name: 'gamma' }])
 
-    service.restart('h_gamma', 'quick')
-    service.restart('h_gamma', 'quick', { forced: true })
+    await service.restart('h_gamma', 'quick')
+    await service.restart('h_gamma', 'quick', { forced: true })
 
     const entries = storage.readLines<{ what: string; meta?: unknown }>('audit.jsonl')
     expect(entries.map((e) => [e.what, e.meta])).toEqual([
@@ -161,26 +161,26 @@ describe('restart busy guard in HarnessService', () => {
       vi.mocked(docker.inspectState).mockReturnValue({ running: true, status: 'running', restartCount: 0, startedAt: new Date(now - 3_600_000).toISOString() })
     })
 
-    it('skips busy agents and reports them', () => {
-      const result = service.restartRunning()
+    it('skips busy agents and reports them', async () => {
+      const result = await service.restartRunning()
       expect(result).toEqual({ restarted: ['h_idle'], skipped: ['h_busy'], errors: {} })
       expect(docker.restart).toHaveBeenCalledTimes(1)
       expect(docker.restart).toHaveBeenCalledWith('/c.yml', 'hermes-idle', 'quick')
     })
 
-    it('drops held Docker answers before it decides which agents are running', () => {
+    it('drops held Docker answers before it decides which agents are running', async () => {
       const order: string[] = []
       vi.mocked(docker.invalidateReads).mockImplementation(() => { order.push('invalidate') })
       vi.mocked(service.list).mockImplementation(() => {
         order.push('list')
         return [harness('idle')]
       })
-      service.restartRunning()
+      await service.restartRunning()
       expect(order.slice(0, 2)).toEqual(['invalidate', 'list'])
     })
 
-    it('restarts busy agents too when forced, and marks those as forced', () => {
-      const result = service.restartRunning({ force: true })
+    it('restarts busy agents too when forced, and marks those as forced', async () => {
+      const result = await service.restartRunning({ force: true })
       expect(result).toEqual({ restarted: ['h_busy', 'h_idle'], skipped: [], errors: {} })
       const entries = storage.readLines<{ target: string; meta?: unknown }>('audit.jsonl')
       expect(entries.map((e) => [e.target, e.meta])).toEqual([

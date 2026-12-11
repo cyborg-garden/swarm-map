@@ -209,7 +209,7 @@ export async function POST(
       // Recreate so the adapter's startup-cached allow-list reloads. Only on an
       // actual change (never the idempotent already-present path) so a
       // per-message caller can't trigger a restart loop.
-      try { services.harness.restart(id, 'recreate', { who: actorName(request) }) } catch {}
+      try { await services.harness.restart(id, 'recreate', { who: actorName(request) }) } catch {}
     } else {
       // Already present — write unchanged (idempotent), no recreate
       fs.writeFileSync(envPath, content, { mode: 0o600 })
@@ -231,7 +231,7 @@ export async function POST(
     fs.writeFileSync(envPath, content, { mode: 0o600 })
     // Recreate only if a group was actually removed (loop-safe).
     if (newGroups.length !== currentGroups.length) {
-      try { services.harness.restart(id, 'recreate', { who: actorName(request) }) } catch {}
+      try { await services.harness.restart(id, 'recreate', { who: actorName(request) }) } catch {}
     }
     return NextResponse.json({ success: true })
   }

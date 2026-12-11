@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { DockerService, HOST_INFO_TIMEOUT_MS } from '../docker'
+import { DockerService, HOST_INFO_TIMEOUT_MS, execAsync } from '../docker'
 import { generateAgentCompose } from '../agent-deploy-templates'
 
 // DockerService is shell-free: it invokes execFileSync/spawn with an argv array
@@ -31,6 +31,20 @@ vi.mock('child_process', () => ({
 
 // Join a [cmd, args] call into a single string for substring assertions.
 const joined = (call: unknown[]) => [call[0], ...((call[1] as string[]) ?? [])].join(' ')
+
+/**
+ * Answer every callback-style execFile call (the non-blocking calls:
+ * execAsync) with `answer(file, args)`: a string is stdout, an Error is a
+ * failed command. The callback runs on a later microtask, as it does for a
+ * real child, and the call returns a fake child.
+ */
+function stubExecFile(answer: (file: string, args: string[]) => string | Error) {
+  mockExecFile.mockImplementation((file: string, args: string[], _opts: unknown, cb: (err: Error | null, out: string) => void) => {
+    const r = answer(file, args)
+    void Promise.resolve().then(() => (r instanceof Error ? cb(r, '') : cb(null, r)))
+    return { unref: vi.fn(), kill: vi.fn(), stdout: { unref: vi.fn() }, stderr: { unref: vi.fn() }, stdin: { end: vi.fn() } }
+  })
+}
 
 describe('DockerService', () => {
   let docker: DockerService
@@ -320,30 +334,32 @@ describe('DockerService', () => {
     // right value based on the subcommand (matched against the joined argv).
     function stubCleanGit(opts?: { dirty?: string; branch?: string; noUpstream?: boolean; nonFf?: boolean }) {
       const branch = opts?.branch ?? 'main'
-      mockExecFileSync.mockImplementation((_cmd: string, args: string[]) => {
+      stubExecFile((_cmd, args) => {
         const a = args.join(' ')
-        if (a.includes('rev-parse --is-inside-work-tree')) return Buffer.from('true')
-        if (a.includes('status --porcelain')) return Buffer.from(opts?.dirty ?? '')
-        if (a.includes('rev-parse --abbrev-ref HEAD')) return Buffer.from(branch)
+        if (a.includes('rev-parse --is-inside-work-tree')) return 'true'
+        if (a.includes('status --porcelain')) return opts?.dirty ?? ''
+        if (a.includes('rev-parse --abbrev-ref HEAD')) return branch
         if (a.includes('symbolic-full-name @{u}')) {
-          if (opts?.noUpstream) throw new Error('no upstream')
-          return Buffer.from(`origin/${branch}`)
+          if (opts?.noUpstream) return new Error('no upstream')
+          return `origin/${branch}`
         }
-        if (a.includes('fetch')) return Buffer.from('')
+        if (a.includes('fetch')) return ''
         if (a.includes('merge --ff-only')) {
-          if (opts?.nonFf) throw new Error('not possible to fast-forward')
-          return Buffer.from('Updating')
+          if (opts?.nonFf) return new Error('not possible to fast-forward')
+          return 'Updating'
         }
-        if (a.includes('rev-parse --short HEAD')) return Buffer.from('abc1234')
-        if (a.includes('rev-parse HEAD')) return Buffer.from('a'.repeat(40))
-        return Buffer.from('')
+        if (a.includes('rev-parse --short HEAD')) return 'abc1234'
+        if (a.includes('rev-parse HEAD')) return 'a'.repeat(40)
+        return ''
       })
     }
 
-    it('fetches and fast-forwards the source, then builds', () => {
+    it('fetches and fast-forwards the source, then builds', async () => {
       stubCleanGit()
-      docker.restart('/path/compose.yml', 'audrey', 'rebuild', undefined, '/src/hermes')
-      const calls = mockExecFileSync.mock.calls.map(joined)
+      await docker.restart('/path/compose.yml', 'audrey', 'rebuild', undefined, '/src/hermes')
+      // Every git call runs without blocking the event loop.
+      expect(mockExecFileSync).not.toHaveBeenCalled()
+      const calls = mockExecFile.mock.calls.map(joined)
       expect(calls.some((c) => c.includes('git -C /src/hermes fetch'))).toBe(true)
       expect(calls.some((c) => c.includes('git -C /src/hermes merge --ff-only origin/main'))).toBe(true)
       // build still fires (first chain step)
@@ -354,39 +370,39 @@ describe('DockerService', () => {
       )
     })
 
-    it('FAILS LOUD and does NOT build when the source is dirty', () => {
+    it('FAILS LOUD and does NOT build when the source is dirty', async () => {
       stubCleanGit({ dirty: ' M lib/foo.ts' })
-      expect(() => docker.restart('/c.yml', 'audrey', 'rebuild', undefined, '/src/hermes')).toThrow(/uncommitted changes/)
+      await expect(docker.restart('/c.yml', 'audrey', 'rebuild', undefined, '/src/hermes')).rejects.toThrow(/uncommitted changes/)
       expect(mockSpawn).not.toHaveBeenCalled()
     })
 
-    it('FAILS LOUD and does NOT build when the source cannot fast-forward', () => {
+    it('FAILS LOUD and does NOT build when the source cannot fast-forward', async () => {
       stubCleanGit({ nonFf: true })
-      expect(() => docker.restart('/c.yml', 'audrey', 'rebuild', undefined, '/src/hermes')).toThrow(/cannot fast-forward|diverged/)
+      await expect(docker.restart('/c.yml', 'audrey', 'rebuild', undefined, '/src/hermes')).rejects.toThrow(/cannot fast-forward|diverged/)
       expect(mockSpawn).not.toHaveBeenCalled()
     })
 
-    it('FAILS LOUD when the source has no upstream tracking branch', () => {
+    it('FAILS LOUD when the source has no upstream tracking branch', async () => {
       stubCleanGit({ noUpstream: true })
-      expect(() => docker.restart('/c.yml', 'audrey', 'rebuild', undefined, '/src/hermes')).toThrow(/no upstream/)
+      await expect(docker.restart('/c.yml', 'audrey', 'rebuild', undefined, '/src/hermes')).rejects.toThrow(/no upstream/)
       expect(mockSpawn).not.toHaveBeenCalled()
     })
 
-    it('FAILS LOUD when the source is in detached HEAD', () => {
+    it('FAILS LOUD when the source is in detached HEAD', async () => {
       stubCleanGit({ branch: 'HEAD' })
-      expect(() => docker.restart('/c.yml', 'audrey', 'rebuild', undefined, '/src/hermes')).toThrow(/detached HEAD/)
+      await expect(docker.restart('/c.yml', 'audrey', 'rebuild', undefined, '/src/hermes')).rejects.toThrow(/detached HEAD/)
       expect(mockSpawn).not.toHaveBeenCalled()
     })
 
-    it('does NOT sync for non-build modes (quick/recreate)', () => {
-      docker.restart('/c.yml', 'audrey', 'quick', undefined, '/src/hermes')
-      const calls = mockExecFileSync.mock.calls.map(joined)
+    it('does NOT sync for non-build modes (quick/recreate)', async () => {
+      await docker.restart('/c.yml', 'audrey', 'quick', undefined, '/src/hermes')
+      const calls = [...mockExecFileSync.mock.calls, ...mockExecFile.mock.calls].map(joined)
       expect(calls.some((c) => c.includes('git -C'))).toBe(false)
     })
 
-    it('does NOT sync when no build source is provided (image-only harness)', () => {
-      docker.restart('/c.yml', 'audrey', 'rebuild')
-      const calls = mockExecFileSync.mock.calls.map(joined)
+    it('does NOT sync when no build source is provided (image-only harness)', async () => {
+      await docker.restart('/c.yml', 'audrey', 'rebuild')
+      const calls = [...mockExecFileSync.mock.calls, ...mockExecFile.mock.calls].map(joined)
       expect(calls.some((c) => c.includes('git -C'))).toBe(false)
       expect(mockSpawn).toHaveBeenCalled()
     })
@@ -400,15 +416,15 @@ describe('DockerService', () => {
     const FULL = 'a'.repeat(40)
 
     function stubGit() {
-      mockExecFileSync.mockImplementation((_cmd: string, args: string[]) => {
+      stubExecFile((_cmd, args) => {
         const a = args.join(' ')
-        if (a.includes('rev-parse --is-inside-work-tree')) return Buffer.from('true')
-        if (a.includes('status --porcelain')) return Buffer.from('')
-        if (a.includes('rev-parse --abbrev-ref HEAD')) return Buffer.from('main')
-        if (a.includes('symbolic-full-name @{u}')) return Buffer.from('origin/main')
-        if (a.includes('rev-parse --short HEAD')) return Buffer.from(FULL.slice(0, 7))
-        if (a.includes('rev-parse HEAD')) return Buffer.from(FULL)
-        return Buffer.from('')
+        if (a.includes('rev-parse --is-inside-work-tree')) return 'true'
+        if (a.includes('status --porcelain')) return ''
+        if (a.includes('rev-parse --abbrev-ref HEAD')) return 'main'
+        if (a.includes('symbolic-full-name @{u}')) return 'origin/main'
+        if (a.includes('rev-parse --short HEAD')) return FULL.slice(0, 7)
+        if (a.includes('rev-parse HEAD')) return FULL
+        return ''
       })
     }
 
@@ -422,9 +438,9 @@ describe('DockerService', () => {
       return undefined
     }
 
-    it('passes the FULL sha (not the abbreviation) on the rebuild build step', () => {
+    it('passes the FULL sha (not the abbreviation) on the rebuild build step', async () => {
       stubGit()
-      docker.restart('/c.yml', 'audrey', 'rebuild', undefined, '/src/hermes')
+      await docker.restart('/c.yml', 'audrey', 'rebuild', undefined, '/src/hermes')
       const argv = mockSpawn.mock.calls[0][1] as string[]
       expect(buildArgOf(argv, 'HERMES_GIT_SHA')).toBe(FULL)
       // A short sha can become ambiguous as the repo grows, and drift.ts
@@ -432,32 +448,32 @@ describe('DockerService', () => {
       expect(buildArgOf(argv, 'HERMES_GIT_SHA')).toHaveLength(40)
     })
 
-    it('passes it on the purge build step too, alongside --no-cache', () => {
+    it('passes it on the purge build step too, alongside --no-cache', async () => {
       stubGit()
-      docker.restart('/c.yml', 'audrey', 'purge', undefined, '/src/hermes')
+      await docker.restart('/c.yml', 'audrey', 'purge', undefined, '/src/hermes')
       const argv = mockSpawn.mock.calls[0][1] as string[]
       expect(argv).toContain('--no-cache')
       expect(buildArgOf(argv, 'HERMES_GIT_SHA')).toBe(FULL)
     })
 
-    it('keeps the build-arg before the service name so compose parses it as a flag', () => {
+    it('keeps the build-arg before the service name so compose parses it as a flag', async () => {
       stubGit()
-      docker.restart('/c.yml', 'audrey', 'rebuild', undefined, '/src/hermes')
+      await docker.restart('/c.yml', 'audrey', 'rebuild', undefined, '/src/hermes')
       const argv = mockSpawn.mock.calls[0][1] as string[]
       expect(argv.indexOf('--build-arg')).toBeLessThan(argv.lastIndexOf('audrey'))
       expect(argv[argv.length - 1]).toBe('audrey')
     })
 
-    it('omits the build-arg entirely when there is no build source to read a sha from', () => {
+    it('omits the build-arg entirely when there is no build source to read a sha from', async () => {
       // Better no provenance than a fabricated/empty sha baked into the image.
-      docker.restart('/c.yml', 'audrey', 'rebuild')
+      await docker.restart('/c.yml', 'audrey', 'rebuild')
       const argv = mockSpawn.mock.calls[0][1] as string[]
       expect(argv).not.toContain('--build-arg')
     })
 
-    it('does not put a build-arg on the stop/up steps', () => {
+    it('does not put a build-arg on the stop/up steps', async () => {
       stubGit()
-      docker.restart('/c.yml', 'audrey', 'rebuild', undefined, '/src/hermes')
+      await docker.restart('/c.yml', 'audrey', 'rebuild', undefined, '/src/hermes')
       fireExit(0, 0)
       fireExit(1, 0)
       expect(mockSpawn.mock.calls[1][1]).not.toContain('--build-arg')
@@ -485,9 +501,11 @@ describe('DockerService', () => {
   })
 
   describe('start()', () => {
-    it('runs exactly `compose -f <file> up -d <service>`: no project, no env file', () => {
-      docker.start('/c.yml', 'svc')
-      const argv = mockExecFileSync.mock.calls[0][1] as string[]
+    it('runs exactly `compose -f <file> up -d <service>`: no project, no env file', async () => {
+      stubExecFile(() => '')
+      await docker.start('/c.yml', 'svc')
+      expect(mockExecFileSync).not.toHaveBeenCalled()
+      const argv = mockExecFile.mock.calls[0][1] as string[]
       expect(argv).toEqual(['compose', '-f', '/c.yml', 'up', '-d', 'svc'])
     })
   })
@@ -516,10 +534,12 @@ describe('DockerService', () => {
       expect(spawned()[0]).toBe(mode === 'recreate' ? 'stop' : 'build')
     })
 
-    it('start(): creates the missing files before `up`', () => {
-      mockExecFileSync.mockImplementationOnce(() => { expect(files()).toEqual(['group', 'passwd']); return Buffer.from('') })
-      docker.start(composeFile, 'hermes-sci')
-      expect(mockExecFileSync).toHaveBeenCalledTimes(1)
+    it('start(): creates the missing files before `up`', async () => {
+      const seen: string[][] = []
+      stubExecFile(() => { seen.push(files()); return '' })
+      await docker.start(composeFile, 'hermes-sci')
+      expect(mockExecFile).toHaveBeenCalledTimes(1)
+      expect(seen).toEqual([['group', 'passwd']])
     })
 
     it('quick with the files missing: stop then up, so user-init runs and fills them', () => {
@@ -539,12 +559,60 @@ describe('DockerService', () => {
       expect(fs.readFileSync(path.join(dir, 'user-init', 'passwd'), 'utf-8')).toBe('hermes:x:1000:1000::/opt/data:/bin/sh\n')
     })
 
-    it('a compose file without the service: nothing is created', () => {
+    it('a compose file without the service: nothing is created', async () => {
       fs.writeFileSync(composeFile, generateAgentCompose('sci', 8642, '/home/u/.hermes-sci', { image: 'ghcr.io/x:latest' }))
-      docker.restart(composeFile, 'hermes-sci', 'quick')
-      docker.start(composeFile, 'hermes-sci')
+      stubExecFile(() => '')
+      await docker.restart(composeFile, 'hermes-sci', 'quick')
+      await docker.start(composeFile, 'hermes-sci')
       expect(fs.readdirSync(dir)).toEqual(['docker-compose.yml'])
       expect(spawned()).toEqual(['restart'])
+    })
+  })
+
+  // The non-blocking counterpart of execFileSync used by every long step.
+  describe('execAsync', () => {
+    const child = () => ({ unref: vi.fn(), kill: vi.fn(), stdout: { unref: vi.fn(), destroy: vi.fn() }, stderr: { unref: vi.fn(), destroy: vi.fn() }, stdin: { end: vi.fn() } })
+
+    it('runs the argv without a shell, closes stdin, and resolves with stdout', async () => {
+      const c = child()
+      mockExecFile.mockImplementation((_f: string, _a: string[], _o: unknown, cb: (e: Error | null, out: string) => void) => {
+        void Promise.resolve().then(() => cb(null, 'out\n'))
+        return c
+      })
+      await expect(execAsync('docker', ['compose', '-f', '/a b.yml', 'up', '-d'], 1000)).resolves.toBe('out\n')
+      expect(mockExecFile.mock.calls[0][0]).toBe('docker')
+      expect(mockExecFile.mock.calls[0][1]).toEqual(['compose', '-f', '/a b.yml', 'up', '-d'])
+      expect(c.stdin.end).toHaveBeenCalled()
+    })
+
+    it("rejects with the command's own error when it fails", async () => {
+      const err = Object.assign(new Error('Command failed: docker pull x\nmanifest unknown'), { stderr: 'manifest unknown' })
+      mockExecFile.mockImplementation((_f: string, _a: string[], _o: unknown, cb: (e: Error | null, out: string) => void) => {
+        void Promise.resolve().then(() => cb(err, ''))
+        return child()
+      })
+      await expect(execAsync('docker', ['pull', 'x'], 1000)).rejects.toBe(err)
+    })
+
+    it('at its time limit: rejects with ETIMEDOUT, kills the child and closes its pipes', async () => {
+      vi.useFakeTimers()
+      try {
+        const c = child()
+        mockExecFile.mockImplementation(() => c) // never answers
+        const p = execAsync('docker', ['compose', 'up', '-d'], 120000)
+        const outcome = p.then(() => 'resolved', (e: { code?: string; message: string }) => e)
+        await vi.advanceTimersByTimeAsync(119999)
+        expect(c.kill).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+        const e = await outcome
+        expect(e).toMatchObject({ code: 'ETIMEDOUT' })
+        expect((e as Error).message).toMatch(/timed out after 120 s: docker compose up -d/)
+        expect(c.kill).toHaveBeenCalled()
+        expect(c.stdout.destroy).toHaveBeenCalled()
+        expect(c.stderr.destroy).toHaveBeenCalled()
+      } finally {
+        vi.useRealTimers()
+      }
     })
   })
 

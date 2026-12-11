@@ -63,8 +63,8 @@ describe('HarnessService lifecycle compose fallback', () => {
     expect(docker.stop).toHaveBeenCalledWith(expected, 'hermes-gamma')
   })
 
-  it('still throws when no compose file exists anywhere', () => {
+  it('still throws when no compose file exists anywhere', async () => {
     storage.write('harnesses.json', [{ id: 'h_ghost', name: 'ghost' }])
-    expect(() => service.restart('h_ghost', 'quick')).toThrow(/no compose file configured/)
+    await expect(service.restart('h_ghost', 'quick')).rejects.toThrow(/no compose file configured/)
   })
 })

@@ -70,7 +70,7 @@ export async function PUT(
   let restarted: boolean | undefined
   if (result.dmEnvUpdated) {
     try {
-      services.harness.restart(result.harnessId, 'recreate', { who: actorName(request) })
+      await services.harness.restart(result.harnessId, 'recreate', { who: actorName(request) })
       restarted = true
     } catch {
       restarted = false // no compose file yet; a later start picks up the .env

@@ -138,8 +138,8 @@ describe('Settings PUT — shared VPN', () => {
     fs.writeFileSync(path.join(swarmDir, 'vpn', 'public', 'gluetun.env'), 'VPN_SERVICE_PROVIDER=mullvad\n', { mode: 0o600 })
     vi.clearAllMocks()
     const order: string[] = []
-    vi.mocked(services.docker.upNoRecreate).mockImplementation((_f: string, p: string) => { order.push('up:' + p) })
-    vi.mocked(services.harness.restart).mockImplementation(() => { order.push('recreate') })
+    vi.mocked(services.docker.upNoRecreate).mockImplementation(async (_f: string, p: string) => { order.push('up:' + p) })
+    vi.mocked(services.harness.restart).mockImplementation(async () => { order.push('recreate') })
     const res = await PUT(put({ ...BASE, sharedVpn: 'public' }), params())
     expect(res.status).toBe(200)
     expect(readCompose()).toBe(applySharedVpnToCompose(original, NAME, PORT, 'public'))
@@ -362,7 +362,7 @@ describe('Settings PUT — shared VPN', () => {
   })
 
   it('does not move the agent when the group gluetun never becomes healthy (bad key)', async () => {
-    vi.mocked(services.docker.waitHealthy).mockReturnValueOnce(false)
+    vi.mocked(services.docker.waitHealthy).mockResolvedValueOnce(false)
     const compose = readCompose()
     const res = await PUT(put({ ...BASE, sharedVpn: 'private' }), params())
     expect(res.status).toBe(502)

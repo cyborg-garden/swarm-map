@@ -1125,11 +1125,11 @@ export async function PUT(
         // container, whose next `up` would recreate gluetun and cut every
         // joined agent off.
         if (existing === null) fs.writeFileSync(vpn.composeFile, next, { mode: 0o600, flag: 'wx' })
-        services.docker.upNoRecreate(vpn.composeFile, vpnProjectName(group))
+        await services.docker.upNoRecreate(vpn.composeFile, vpnProjectName(group))
         // `up` returns once the container exists, not once the tunnel works
         // (a bad key crash-loops it). Only move the agent into a namespace
         // whose gluetun reports healthy.
-        if (!services.docker.waitHealthy(vpnContainerName(group))) throw new Error('not healthy')
+        if (!(await services.docker.waitHealthy(vpnContainerName(group)))) throw new Error('not healthy')
       } catch {
         // Fixed message on purpose: docker compose's error can quote lines of
         // the env_file, which here is the WireGuard key file.
@@ -1329,7 +1329,7 @@ export async function PUT(
   let restarted = false
   if (!envUnchanged || vpnChanged || resourcesChanged || sharedVpnChanged) {
     try {
-      services.harness.restart(id, 'recreate', { who: actorName(request) })
+      await services.harness.restart(id, 'recreate', { who: actorName(request) })
       restarted = true
     } catch {
       // A shared-VPN change returns 502 just below; its message covers this.

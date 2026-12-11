@@ -10,7 +10,7 @@ import { ensureUserInitFilesForCompose } from './harness-compose'
 
 const execFileAsync = promisify(execFile)
 
-// SECURITY: every subprocess in this file is invoked via execFileSync/spawn with
+// SECURITY: every subprocess in this file is invoked via execFile/execFileSync/spawn with
 // an argv ARRAY and no shell. Never reintroduce a string command run through
 // /bin/sh (execSync, `sh -c`, exec) — settings-derived values (composeFile,
 // image, hermesDir, service) reach these calls and a shell would make any
@@ -120,38 +120,64 @@ function readSync<T>(read: DockerRead<T>): T {
  */
 async function readAsync<T>(read: DockerRead<T>): Promise<T> {
   try {
-    const stdout = await new Promise<string>((resolve, reject) => {
-      const limit: { timer?: ReturnType<typeof setTimeout> } = {}
-      let done = false
-      const child = execFile('docker', read.args, { encoding: 'utf8' }, (err, out) => {
-        done = true
-        clearTimeout(limit.timer)
-        if (err) reject(err)
-        else resolve(out)
-      })
-      child.unref()
-      for (const pipe of [child.stdout, child.stderr]) {
-        (pipe as { unref?: () => void } | null)?.unref?.()
-      }
-      if (done) return
-      limit.timer = setTimeout(() => {
-        reject(new Error('docker read passed its time limit'))
-        try {
-          child.kill()
-          for (const pipe of [child.stdout, child.stderr]) {
-            (pipe as { destroy?: () => void } | null)?.destroy?.()
-          }
-        } catch {
-          // The read is already over; a child that cannot be signalled changes nothing.
-        }
-      }, read.timeoutMs)
-      limit.timer.unref()
-    })
-    return read.parse(stdout)
+    return read.parse(await execAsync('docker', read.args, read.timeoutMs))
   } catch {
     return read.failed()
   }
 }
+
+/**
+ * Run `file` with an argv array (no shell) without blocking the event loop,
+ * and resolve with its stdout. The asynchronous counterpart of
+ * `execFileSync(file, args, { stdio: 'pipe', timeout: timeoutMs })`: stdin
+ * is closed at once, and a non-zero exit rejects with execFile's error
+ * ("Command failed: <cmd>\n<stderr>", with `stdout` and `stderr` on it).
+ *
+ * The call is over at `timeoutMs` whatever the child does: the child is
+ * signalled, its pipes are closed on this side, and the promise rejects
+ * with an ETIMEDOUT error. execFile's own callback waits for the pipes to
+ * close, and a process the child started can hold them open long after the
+ * child is gone. The child, its pipes and the timer are unref'd, so a call
+ * in flight never holds the process open.
+ */
+export function execAsync(file: string, args: string[], timeoutMs: number): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const limit: { timer?: ReturnType<typeof setTimeout> } = {}
+    let done = false
+    const child = execFile(file, args, { encoding: 'utf8' }, (err, out) => {
+      done = true
+      clearTimeout(limit.timer)
+      if (err) reject(err)
+      else resolve(out)
+    })
+    child.unref()
+    for (const pipe of [child.stdout, child.stderr]) {
+      (pipe as { unref?: () => void } | null)?.unref?.()
+    }
+    // execFileSync gives the child an empty stdin; execFile leaves it open.
+    ;(child.stdin as { end?: () => void } | null | undefined)?.end?.()
+    if (done) return
+    limit.timer = setTimeout(() => {
+      done = true
+      reject(Object.assign(
+        new Error(`Command timed out after ${Math.round(timeoutMs / 1000)} s: ${[file, ...args].join(' ')}`),
+        { code: 'ETIMEDOUT', killed: true },
+      ))
+      try {
+        child.kill()
+        for (const pipe of [child.stdout, child.stderr]) {
+          (pipe as { destroy?: () => void } | null)?.destroy?.()
+        }
+      } catch {
+        // The call is already over; a child that cannot be signalled changes nothing.
+      }
+    }, timeoutMs)
+    limit.timer.unref()
+  })
+}
+
+/** Wait `ms` without blocking the event loop. */
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 const availableRead: DockerRead<boolean> = {
   args: ['version'],
@@ -276,6 +302,20 @@ const statsRead: DockerRead<Record<string, ContainerStats>> = {
   failed: () => ({}),
 }
 
+type InspectedState = { running: boolean; status: string; restartCount: number; startedAt: string; health?: ContainerHealth }
+
+// NOTE: RestartCount is a TOP-LEVEL field in `docker inspect`, not under .State.
+// `{{.State.RestartCount}}` errors the whole template → the call throws → the
+// state is null → /api/harnesses/:id/health reports every agent unhealthy.
+function inspectStateArgs(service: string): string[] {
+  return ['inspect', service, '--format', '{{.State.Running}}|{{.State.Status}}|{{.RestartCount}}|{{.State.StartedAt}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}']
+}
+
+function parseInspectedState(stdout: string): InspectedState {
+  const [running, status, rc, startedAt, health] = stdout.trim().split('|')
+  return { running: running === 'true', status: status || 'unknown', restartCount: parseInt(rc, 10) || 0, startedAt: startedAt || '', ...healthField(health) }
+}
+
 type SnapshotEntry = {
   /** When the read that gave `data` returned. */
   ts: number
@@ -397,10 +437,10 @@ export class DockerService {
   }
 
   /** Run a state-changing step with the read snapshot dropped before and after it, thrown or not. */
-  private mutating<T>(step: () => T): T {
+  private async mutating<T>(step: () => T | Promise<T>): Promise<T> {
     this.invalidateReads()
     try {
-      return step()
+      return await step()
     } finally {
       this.invalidateReads()
     }
@@ -576,15 +616,13 @@ export class DockerService {
    * counted with `rev-list`, and an abbreviation can become ambiguous as the
    * repo grows.
    */
-  syncBuildSource(sourceDir: string): { branch: string; commit: string; commitFull: string; upstream: string } {
-    const git = (args: string[]) =>
-      execFileSync('git', ['-C', sourceDir, ...args], { stdio: 'pipe', timeout: 120000 })
-        .toString()
-        .trim()
+  async syncBuildSource(sourceDir: string): Promise<{ branch: string; commit: string; commitFull: string; upstream: string }> {
+    const git = async (args: string[]) =>
+      (await execAsync('git', ['-C', sourceDir, ...args], 120000)).trim()
 
     // Must be a git work tree.
     try {
-      if (git(['rev-parse', '--is-inside-work-tree']) !== 'true') {
+      if (await git(['rev-parse', '--is-inside-work-tree']) !== 'true') {
         throw new Error('not a git work tree')
       }
     } catch (err) {
@@ -595,14 +633,14 @@ export class DockerService {
 
     // Refuse to build over uncommitted local changes — could ship un-pushed
     // edits, and a stash here could silently drop someone's WIP.
-    const dirty = git(['status', '--porcelain'])
+    const dirty = await git(['status', '--porcelain'])
     if (dirty) {
       throw new Error(
         `rebuild: build source ${sourceDir} has uncommitted changes — refusing to build (would ship un-synced code). Commit/stash/clean it, then rebuild.`,
       )
     }
 
-    const branch = git(['rev-parse', '--abbrev-ref', 'HEAD'])
+    const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD'])
     if (branch === 'HEAD') {
       throw new Error(
         `rebuild: build source ${sourceDir} is in detached HEAD — refusing to build. Check out the intended branch, then rebuild.`,
@@ -612,7 +650,7 @@ export class DockerService {
     // Resolve the configured upstream tracking ref (e.g. origin/main).
     let upstream: string
     try {
-      upstream = git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])
+      upstream = await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])
     } catch {
       throw new Error(
         `rebuild: build source ${sourceDir} (branch ${branch}) has no upstream tracking branch — refusing to build. Set one with \`git branch --set-upstream-to\`, then rebuild.`,
@@ -620,25 +658,25 @@ export class DockerService {
     }
 
     // Fetch then fast-forward only. A non-ff (diverged history) fails loud.
-    git(['fetch'])
+    await git(['fetch'])
     try {
-      git(['merge', '--ff-only', upstream])
+      await git(['merge', '--ff-only', upstream])
     } catch {
       throw new Error(
         `rebuild: build source ${sourceDir} (branch ${branch}) cannot fast-forward to ${upstream} — local history has diverged. Refusing to build. Reconcile manually, then rebuild.`,
       )
     }
 
-    const commitFull = git(['rev-parse', 'HEAD'])
-    const commit = git(['rev-parse', '--short', 'HEAD'])
+    const commitFull = await git(['rev-parse', 'HEAD'])
+    const commit = await git(['rev-parse', '--short', 'HEAD'])
     return { branch, commit, commitFull, upstream }
   }
 
-  restart(composeFile: string, service: string, mode: RestartMode, projectName?: string, buildSource?: string | null): void {
-    this.mutating(() => this.runRestart(composeFile, service, mode, projectName, buildSource))
+  restart(composeFile: string, service: string, mode: RestartMode, projectName?: string, buildSource?: string | null): Promise<void> {
+    return this.mutating(() => this.runRestart(composeFile, service, mode, projectName, buildSource))
   }
 
-  private runRestart(composeFile: string, service: string, mode: RestartMode, projectName?: string, buildSource?: string | null): void {
+  private async runRestart(composeFile: string, service: string, mode: RestartMode, projectName?: string, buildSource?: string | null): Promise<void> {
     const projArgs = projectName ? ['-p', projectName] : []
 
     // A compose file with the user-init service bind-mounts two files, which
@@ -661,7 +699,7 @@ export class DockerService {
     // `unknown-no-provenance`.
     const buildArgs: string[] = []
     if ((mode === 'rebuild' || mode === 'purge') && buildSource) {
-      const synced = this.syncBuildSource(buildSource)
+      const synced = await this.syncBuildSource(buildSource)
       buildArgs.push('--build-arg', `HERMES_GIT_SHA=${synced.commitFull}`)
       // eslint-disable-next-line no-console
       console.log(
@@ -745,12 +783,9 @@ export class DockerService {
     }
   }
 
-  start(composeFile: string, service: string): void {
+  async start(composeFile: string, service: string): Promise<void> {
     ensureUserInitFilesForCompose(composeFile)
-    this.mutating(() => execFileSync('docker', ['compose', '-f', composeFile, 'up', '-d', service], {
-      stdio: 'pipe',
-      timeout: 60000,
-    }))
+    await this.mutating(() => execAsync('docker', ['compose', '-f', composeFile, 'up', '-d', service], 60000))
   }
 
   /**
@@ -759,28 +794,24 @@ export class DockerService {
    * VPN's gluetun: recreating it would leave every agent joined to its network
    * namespace without networking until each agent is recreated too.
    */
-  upNoRecreate(composeFile: string, projectName: string): void {
-    this.mutating(() => execFileSync('docker', ['compose', '-p', projectName, '-f', composeFile, 'up', '-d', '--no-recreate'], {
-      stdio: 'pipe',
-      timeout: 120000,
-    }))
+  async upNoRecreate(composeFile: string, projectName: string): Promise<void> {
+    await this.mutating(() => execAsync('docker', ['compose', '-p', projectName, '-f', composeFile, 'up', '-d', '--no-recreate'], 120000))
   }
 
   /**
-   * Wait (synchronously, polling) until a container reports Docker health
+   * Wait (polling, without blocking the event loop) until a container reports Docker health
    * "healthy". False on timeout, or as soon as it is neither running nor
    * starting. Used before moving an agent into a VPN group's namespace, so an
    * agent is never recreated into a gluetun that has no working tunnel.
    */
-  waitHealthy(container: string, timeoutMs: number = 90000): boolean {
+  async waitHealthy(container: string, timeoutMs: number = 90000): Promise<boolean> {
     const deadline = Date.now() + timeoutMs
     let notRunningSince: number | null = null
     while (Date.now() < deadline) {
       let out = ''
       try {
-        out = execFileSync('docker', ['inspect', container, '--format',
-          '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.State.Running}}'],
-        { stdio: 'pipe', timeout: 10000 }).toString().trim()
+        out = (await execAsync('docker', ['inspect', container, '--format',
+          '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.State.Running}}'], 10000)).trim()
       } catch {
         out = ''
       }
@@ -796,7 +827,7 @@ export class DockerService {
       } else {
         notRunningSince = null
       }
-      try { execFileSync('sleep', ['2'], { stdio: 'pipe' }) } catch {}
+      await pause(2000)
     }
     return false
   }
@@ -821,12 +852,9 @@ export class DockerService {
     }
   }
 
-  stop(composeFile: string, service: string, projectName?: string): void {
+  async stop(composeFile: string, service: string, projectName?: string): Promise<void> {
     const projArgs = projectName ? ['-p', projectName] : []
-    this.mutating(() => execFileSync('docker', ['compose', ...projArgs, '-f', composeFile, 'stop', service], {
-      stdio: 'pipe',
-      timeout: 30000,
-    }))
+    await this.mutating(() => execAsync('docker', ['compose', ...projArgs, '-f', composeFile, 'stop', service], 30000))
   }
 
   /**
@@ -835,38 +863,35 @@ export class DockerService {
    * refuses while any container (even an exited one, e.g. state-init-<name>)
    * still references the volume, so delete must `down` rather than `stop`.
    */
-  down(composeFile: string, projectName?: string): void {
+  async down(composeFile: string, projectName?: string): Promise<void> {
     const projArgs = projectName ? ['-p', projectName] : []
-    this.mutating(() => execFileSync('docker', ['compose', ...projArgs, '-f', composeFile, 'down'], {
-      stdio: 'pipe',
-      timeout: 60000,
-    }))
+    await this.mutating(() => execAsync('docker', ['compose', ...projArgs, '-f', composeFile, 'down'], 60000))
   }
 
-  /** Remove a named volume. Throws on failure (incl. "no such volume"). */
-  removeVolume(name: string): void {
-    this.mutating(() => execFileSync('docker', ['volume', 'rm', name], { stdio: 'pipe', timeout: 30000 }))
+  /** Remove a named volume. Rejects on failure (incl. "no such volume"). */
+  async removeVolume(name: string): Promise<void> {
+    await this.mutating(() => execAsync('docker', ['volume', 'rm', name], 30000))
   }
 
   /**
    * Run a one-shot throwaway container (docker run --rm) with the given
    * mounts, executing a /bin/sh script. Used by duplicate to cold-copy DB
    * files out of a STOPPED source's state volume (no writer → plain cp is
-   * consistent). Synchronous; argv array, no host shell.
+   * consistent). Argv array, no host shell.
    */
-  runOneShot(image: string, mounts: string[], shellScript: string, timeoutMs = 120000): void {
+  async runOneShot(image: string, mounts: string[], shellScript: string, timeoutMs = 120000): Promise<void> {
     const volArgs = mounts.flatMap((m) => ['-v', m])
-    this.mutating(() => execFileSync(
+    await this.mutating(() => execAsync(
       'docker',
       ['run', '--rm', ...volArgs, '--entrypoint', '/bin/sh', image, '-c', shellScript],
-      { stdio: 'pipe', timeout: timeoutMs },
+      timeoutMs,
     ))
   }
 
-  pullImage(image: string): { ok: boolean; error?: string } {
-    return this.mutating(() => {
+  pullImage(image: string): Promise<{ ok: boolean; error?: string }> {
+    return this.mutating(async () => {
       try {
-        execFileSync('docker', ['pull', image], { stdio: 'pipe', timeout: 300000 })
+        await execAsync('docker', ['pull', image], 300000)
         return { ok: true }
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : 'Pull failed' }
@@ -881,19 +906,19 @@ export class DockerService {
    * A container without one (an agent built from source or run from another
    * image, or a compose file written before the healthcheck existed) is asked
    * at `hostUrl`, through its published port, as before. A container that is missing or not running at the end of the
-   * wait is 'stopped'. Synchronous, like the other waits here.
+   * wait is 'stopped'. Polls without blocking the event loop.
    */
-  waitAgentHealth(container: string, hostUrl: string, timeoutMs: number = 30000): ContainerHealth | 'stopped' {
+  async waitAgentHealth(container: string, hostUrl: string, timeoutMs: number = 30000): Promise<ContainerHealth | 'stopped'> {
     const deadline = Date.now() + timeoutMs
     let last: ContainerHealth | 'stopped' = 'starting'
     while (Date.now() < deadline) {
-      const state = this.inspectState(container)
+      const state = await this.inspectStateAsync(container)
       if (state?.running && state.health) {
         if (state.health !== 'starting') return state.health
         last = 'starting'
       } else if (state?.running) {
         try {
-          execFileSync('curl', ['-sf', hostUrl], { stdio: 'pipe', timeout: 5000 })
+          await execAsync('curl', ['-sf', hostUrl], 5000)
           return 'healthy'
         } catch {
           last = 'starting'
@@ -902,7 +927,7 @@ export class DockerService {
         // Missing or stopped: it may still come up within the wait.
         last = 'stopped'
       }
-      try { execFileSync('sleep', ['2'], { stdio: 'pipe' }) } catch {}
+      await pause(2000)
     }
     return last
   }
@@ -911,18 +936,18 @@ export class DockerService {
    * Low-level container state for canary checks after a recreate. Returns null
    * if the container doesn't exist (e.g. mid-recreate or never started).
    */
-  inspectState(service: string): { running: boolean; status: string; restartCount: number; startedAt: string; health?: ContainerHealth } | null {
+  inspectState(service: string): InspectedState | null {
     try {
-      // NOTE: RestartCount is a TOP-LEVEL field in `docker inspect`, not under .State.
-      // `{{.State.RestartCount}}` errors the whole template → execFileSync throws → this
-      // returns null → /api/harnesses/:id/health reports every agent unhealthy.
-      const out = execFileSync(
-        'docker',
-        ['inspect', service, '--format', '{{.State.Running}}|{{.State.Status}}|{{.RestartCount}}|{{.State.StartedAt}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}'],
-        { stdio: 'pipe', timeout: 5000 },
-      ).toString().trim()
-      const [running, status, rc, startedAt, health] = out.split('|')
-      return { running: running === 'true', status: status || 'unknown', restartCount: parseInt(rc, 10) || 0, startedAt: startedAt || '', ...healthField(health) }
+      return parseInspectedState(execFileSync('docker', inspectStateArgs(service), { stdio: 'pipe', timeout: 5000 }).toString())
+    } catch {
+      return null
+    }
+  }
+
+  /** inspectState without blocking the event loop. */
+  private async inspectStateAsync(service: string): Promise<InspectedState | null> {
+    try {
+      return parseInspectedState(await execAsync('docker', inspectStateArgs(service), 5000))
     } catch {
       return null
     }

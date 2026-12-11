@@ -58,25 +58,51 @@ describe('HarnessService — personal data dir (D1)', () => {
     expect(env).toContain('CUSTOM_MARKER=copied-from-personal')
   })
 
-  it('remove() deletes a normal harness data dir at ~/.hermes-<name>', () => {
+  it('remove() deletes a normal harness data dir at ~/.hermes-<name>', async () => {
     const dir = path.join(homeDir, '.hermes-foo')
     fs.mkdirSync(dir, { recursive: true })
     fs.writeFileSync(path.join(dir, '.env'), 'X=1\n')
     storage.write('harnesses.json', [{ id: 'h_foo', name: 'foo' }])
 
-    const res = service.remove('h_foo', true)
+    const res = await service.remove('h_foo', true)
     expect(res.filesDeleted).toBe(true)
     expect(fs.existsSync(dir)).toBe(false)
   })
 
-  it('remove() never deletes the personal base dir ~/.hermes', () => {
+  it('remove() never deletes the personal base dir ~/.hermes', async () => {
     const personalDir = path.join(homeDir, '.hermes')
     fs.mkdirSync(personalDir, { recursive: true })
     fs.writeFileSync(path.join(personalDir, '.env'), 'HERMES_AGENT_NAME=personal\n')
     storage.write('harnesses.json', [{ id: 'h_personal', name: 'personal' }])
 
-    service.remove('h_personal', true)
+    await service.remove('h_personal', true)
     // ~/.hermes is the base install — a dashboard delete must not nuke it.
     expect(fs.existsSync(personalDir)).toBe(true)
+  })
+
+  // `compose down` runs without blocking, so other requests write the agent
+  // list while it runs. remove() must not write back the list it read before.
+  it('remove() keeps a change another request made to the agent list while the container stopped', async () => {
+    storage.write('harnesses.json', [
+      { id: 'h_foo', name: 'foo', composeFile: path.join(tmpDir, 'compose', 'foo', 'docker-compose.yml'), serviceName: 'hermes-foo' },
+      { id: 'h_bar', name: 'bar' },
+    ])
+    let release!: () => void
+    const docker = (service as unknown as { docker: DockerService }).docker
+    vi.mocked(docker.down).mockImplementation(() => new Promise<void>((r) => { release = r }))
+
+    const removing = service.remove('h_foo', true)
+    await vi.waitFor(() => expect(docker.down).toHaveBeenCalled())
+    storage.write('harnesses.json', [
+      ...storage.read<Record<string, unknown>[]>('harnesses.json', []).filter((h) => h.id !== 'h_bar'),
+      { id: 'h_bar', name: 'bar', persona: 'edited meanwhile' },
+      { id: 'h_new', name: 'new' },
+    ])
+    release()
+    expect((await removing).removed).toBe(true)
+
+    const rows = storage.read<Array<{ id: string; persona?: string }>>('harnesses.json', [])
+    expect(rows.map((h) => h.id).sort()).toEqual(['h_bar', 'h_new'])
+    expect(rows.find((h) => h.id === 'h_bar')?.persona).toBe('edited meanwhile')
   })
 })

@@ -51,6 +51,8 @@ describe('DockerService read snapshot', () => {
   let maxOpen: number
   /** Set to make every background read fail the way a dead daemon does. */
   let failAsync: boolean
+  /** Set to make every non-blocking state-changing command fail. */
+  let failAsyncMutations: boolean
 
   type FakeChild = {
     unref: ReturnType<typeof vi.fn>
@@ -96,6 +98,22 @@ describe('DockerService read snapshot', () => {
     // returns at once and is left out of the counts here.
     if (args[0] === 'stats') {
       done(null, '', '')
+      return { unref: vi.fn(), kill: vi.fn(), stdout: { unref: vi.fn() }, stderr: { unref: vi.fn() } }
+    }
+    // A state-changing command (stop, up, pull, git, ...) runs without
+    // blocking too; it answers on the next microtask, from the same fake
+    // engine, and is counted with the blocking calls.
+    const reading = args[0] === 'version' || args.includes('ls') || args.includes('ps')
+    if (!reading) {
+      calls.push(line)
+      let result: string | Error
+      try {
+        if (failAsyncMutations) throw new Error('boom')
+        result = dockerAnswer(cmd, args).toString()
+      } catch (err) {
+        result = err as Error
+      }
+      void Promise.resolve().then(() => (result instanceof Error ? done(result, '', '') : done(null, result, '')))
       return { unref: vi.fn(), kill: vi.fn(), stdout: { unref: vi.fn() }, stderr: { unref: vi.fn() } }
     }
     asyncCalls.push(line)
@@ -168,6 +186,7 @@ describe('DockerService read snapshot', () => {
     pending = []
     maxOpen = 0
     failAsync = false
+    failAsyncMutations = false
     mockExecFileSync.mockImplementation(fakeDocker)
     mockExecFile.mockImplementation(fakeDockerAsync)
     // A detached step: the test decides when it exits, and what it did.
@@ -206,27 +225,27 @@ describe('DockerService read snapshot', () => {
     expect(discoveryReads()).toEqual(ONE_DISCOVERY)
   })
 
-  it('stop() then list() asks Docker again and reports the stopped agent', () => {
+  it('stop() then list() asks Docker again and reports the stopped agent', async () => {
     expect(service.get('h_gamma')?.status).toBe('running')
-    service.stop('h_gamma')
+    await service.stop('h_gamma')
     expect(service.list().find((h) => h.id === 'h_gamma')?.status).toBe('stopped')
     // One discovery for the first get(), which stop() reuses to find its
     // compose target, and one for the list() after it.
     expect(discoveryReads()).toEqual(TWO_DISCOVERIES)
   })
 
-  it('start() then list() asks Docker again and reports the running agent', () => {
+  it('start() then list() asks Docker again and reports the running agent', async () => {
     containerState = 'exited'
     expect(service.get('h_gamma')?.status).toBe('stopped')
-    service.start('h_gamma')
+    await service.start('h_gamma')
     expect(service.get('h_gamma')?.status).toBe('running')
     expect(discoveryReads()).toEqual(TWO_DISCOVERIES)
   })
 
-  it('a mutation that throws still drops the snapshot', () => {
+  it('a mutation that throws still drops the snapshot', async () => {
     expect(service.get('h_gamma')?.status).toBe('running')
     failMutations = true
-    expect(() => service.stop('h_gamma')).toThrow(/timed out/)
+    await expect(service.stop('h_gamma')).rejects.toThrow(/timed out/)
     // The engine may have got part of the way: the next read must be its own.
     containerState = 'exited'
     expect(service.get('h_gamma')?.status).toBe('stopped')
@@ -245,7 +264,7 @@ describe('DockerService read snapshot', () => {
     ['restart recreate', (d: DockerService) => d.restart('/c.yml', 'svc', 'recreate')],
     ['restart rebuild', (d: DockerService) => d.restart('/c.yml', 'svc', 'rebuild')],
     ['restart purge', (d: DockerService) => d.restart('/c.yml', 'svc', 'purge')],
-  ])('%s drops the snapshot, whether it returns or throws', (_name, mutate) => {
+  ])('%s drops the snapshot, whether it returns or throws', async (_name, mutate) => {
     const reads = () => {
       docker.isAvailable()
       docker.listComposeProjects()
@@ -257,9 +276,14 @@ describe('DockerService read snapshot', () => {
     reads()
     reads()
     expect(spawned()).toBe(4)
-    mutate(docker)
+    // A read while the step is in flight finds the snapshot dropped.
+    const step = mutate(docker)
     reads()
     expect(spawned()).toBe(8)
+    await step
+    // And so does the first read after it.
+    reads()
+    expect(spawned()).toBe(12)
 
     // The same again with docker failing every command.
     mockExecFileSync.mockImplementation((cmd: string, args: string[] = []) => {
@@ -267,19 +291,17 @@ describe('DockerService read snapshot', () => {
       if (!reading) throw new Error('boom')
       return fakeDocker(cmd, args)
     })
+    failAsyncMutations = true
     mockSpawn.mockImplementation(() => { throw new Error('spawn docker ENOENT') })
-    try { mutate(docker) } catch { /* the throw is the case under test */ }
+    try { await mutate(docker) } catch { /* the throw is the case under test */ }
     reads()
-    expect(spawned()).toBe(12)
+    expect(spawned()).toBe(16)
   })
 
-  it('a restart whose build-source sync fails still drops the snapshot', () => {
+  it('a restart whose build-source sync fails still drops the snapshot', async () => {
     docker.isAvailable()
-    mockExecFileSync.mockImplementation((cmd: string, args: string[] = []) => {
-      if (cmd === 'git') throw new Error('not a git repository')
-      return fakeDocker(cmd, args)
-    })
-    expect(() => docker.restart('/c.yml', 'svc', 'rebuild', undefined, '/src')).toThrow(/not a git repo/)
+    failAsyncMutations = true // every git call fails, as outside a repository
+    await expect(docker.restart('/c.yml', 'svc', 'rebuild', undefined, '/src')).rejects.toThrow(/not a git repo/)
     docker.isAvailable()
     expect(count('docker version')).toBe(2)
   })

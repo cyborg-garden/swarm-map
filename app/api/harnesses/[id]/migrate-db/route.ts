@@ -124,7 +124,7 @@ export async function POST(
 
   // --- 3. stop the writer ----------------------------------------------------
   try {
-    services.harness.stop(id, { who: actorName(request) })
+    await services.harness.stop(id, { who: actorName(request) })
     steps.push({ step: 'stop-agent', ok: true })
   } catch (err) {
     steps.push({ step: 'stop-agent', ok: false, detail: err instanceof Error ? err.message : String(err) })
@@ -137,7 +137,7 @@ export async function POST(
     steps.push({ step: 'write-compose', ok: true })
   }
   try {
-    services.harness.restart(id, 'recreate', { who: actorName(request) })
+    await services.harness.restart(id, 'recreate', { who: actorName(request) })
     steps.push({ step: 'recreate', ok: true })
   } catch (err) {
     steps.push({ step: 'recreate', ok: false, detail: err instanceof Error ? err.message : String(err) })

@@ -9,15 +9,15 @@
 export type RestartOutcome = { harnessId: string; ok: boolean; error?: string }
 
 /** Server side: restart each agent, recording the result instead of dropping it. */
-export function restartEach<M extends string>(
+export async function restartEach<M extends string>(
   harnessIds: Iterable<string>,
   mode: M,
-  restart: (harnessId: string, mode: M) => void,
-): RestartOutcome[] {
+  restart: (harnessId: string, mode: M) => void | Promise<void>,
+): Promise<RestartOutcome[]> {
   const outcomes: RestartOutcome[] = []
   for (const harnessId of harnessIds) {
     try {
-      restart(harnessId, mode)
+      await restart(harnessId, mode)
       outcomes.push({ harnessId, ok: true })
     } catch (err) {
       outcomes.push({ harnessId, ok: false, error: err instanceof Error ? err.message : 'Restart failed' })

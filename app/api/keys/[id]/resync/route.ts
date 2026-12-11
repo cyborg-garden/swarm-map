@@ -36,7 +36,7 @@ export async function POST(
   const recreated: string[] = []
   const recreateFailed: string[] = []
   for (const h of result.changed) {
-    try { services.harness.restart(h, 'recreate', { who }); recreated.push(h) } catch { recreateFailed.push(h) }
+    try { await services.harness.restart(h, 'recreate', { who }); recreated.push(h) } catch { recreateFailed.push(h) }
   }
   return NextResponse.json({ ...result, recreated, recreateFailed })
 }
