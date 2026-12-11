@@ -10,11 +10,12 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { ConnectorEvent, ConnectorInbound } from '../connector.ts'
+import { consentScope } from '../connectors/colibri-consent.ts'
 import { createColibriHttpTransport, httpSend } from '../connectors/colibri-http.ts'
 import { cidOfBytes } from '../connectors/colibri-verify.ts'
 import { createColibriConnector, MEMBER, MEMBERS_SPACE_TYPE, MENTION, MESSAGE, REACTION, type ColibriConnector, type ColibriTransport } from '../connectors/colibri.ts'
 import {
-  bearer, CHANNEL_TYPE, createSpace, headlessGrant, loadStackNet, mintAccount, publishLexicons, putMembers, removeMembers, stackCall, writeRecord,
+  bearer, CHANNEL_TYPE, createSpace, headlessGrant, MEMBERS_LABEL, MEMBERS_ROLE, loadStackNet, mintAccount, publishLexicons, putMembers, removeMembers, stackCall, writeRecord,
   type HeadlessGrant, type StackAccount, type StackNet,
 } from '../testing/colibri-stack.ts'
 
@@ -65,9 +66,14 @@ describe.skipIf(!netPath)('Colibri connector on a real local stack', () => {
     await putMembers(org, other, [rw(agent), rw(human1)])
     await putMembers(org, members, [{ did: agent.did, read: true, write: false }])
     expect((await writeRecord(org, members, MEMBER, { subject: human1.did, roles: ['r-staff'] })).ok).toBe(true)
+    // The members space also holds a community's roles and labels, which the grant does not reach.
+    expect((await writeRecord(org, members, MEMBERS_ROLE, { name: 'staff', permissions: [] }, 'r-staff')).ok).toBe(true)
+    expect((await writeRecord(org, members, MEMBERS_LABEL, { name: 'garden' })).ok).toBe(true)
     // Said before the agent arrives: history.
     expect((await writeRecord(human1, room, MESSAGE, { text: 'before the agent came', createdAt: new Date().toISOString() })).ok).toBe(true)
-    roomScope = `atproto space:${CHANNEL_TYPE}?authority=${org.did}&skey=${key}&collection=${MESSAGE}&collection=${REACTION}&action=read&action=create&action=delete space:${MEMBERS_SPACE_TYPE}?authority=${org.did}&skey=self&action=read`
+    // The scope the consent command asks for, as it asks for it.
+    roomScope = consentScope(room)
+    expect(roomScope).toBe(`atproto space:${CHANNEL_TYPE}?authority=${org.did}&skey=${key}&collection=${MESSAGE}&collection=${REACTION}&action=read&action=create&action=delete space:${MEMBERS_SPACE_TYPE}?authority=${org.did}&skey=self&collection=${MEMBER}&action=read`)
   })
   afterAll(async () => {
     await connector?.close()
@@ -76,6 +82,8 @@ describe.skipIf(!netPath)('Colibri connector on a real local stack', () => {
   it('connects with a room-pinned grant, and hands on nothing that was there before', async () => {
     const g = await headlessGrant(net.garden.url, agent, roomScope)
     observed.grantedScope = g.scope
+    // Asked with member records named, it comes back as it was asked.
+    expect(g.scope).toBe(roomScope)
     transport = transportFor(g)
     connector = connectorFor(transport)
     const from = Date.now()
@@ -120,6 +128,8 @@ describe.skipIf(!netPath)('Colibri connector on a real local stack', () => {
     })
     expect(got[0].messageId).toBe(`${room}/${human1.did}/${MESSAGE}/${rkeyOf(w1.body.uri)}`)
     expect(got[1]).toMatchObject({ mention: false, replyToAgent: true, replyTo: observed.agentPost, sender: { id: human2.did, roles: [] } })
+    // The members space was read whole, its role and label records with its member records, and it added up to its commit.
+    expect(logs.filter((l) => l.includes('does not add up to its commit'))).toEqual([])
     // The agent's own post is not among them.
     expect(inbound().some((e) => e.sender.isSelf)).toBe(false)
   })
@@ -216,7 +226,7 @@ describe.skipIf(!netPath)('Colibri connector on a real local stack', () => {
     observed.wideScope = wide.scope
     const t = transportFor(wide)
     await expect(connectorFor(t).connect({ token: wide.refreshToken })).rejects.toThrow('colibri: the session reaches a room other than its own')
-    const managing = await headlessGrant(net.garden.url, agent, `atproto space:${CHANNEL_TYPE}?authority=${org.did}&skey=${key}&manage=update space:${MEMBERS_SPACE_TYPE}?authority=${org.did}&skey=self&action=read`)
+    const managing = await headlessGrant(net.garden.url, agent, `atproto space:${CHANNEL_TYPE}?authority=${org.did}&skey=${key}&manage=update space:${MEMBERS_SPACE_TYPE}?authority=${org.did}&skey=self&collection=${MEMBER}&action=read`)
     observed.manageScope = managing.scope
     await expect(connectorFor(transportFor(managing)).connect({ token: managing.refreshToken })).rejects.toThrow('colibri: the session carries a right to manage a room')
     // A grant for the room with no collections named reaches every collection the room type declares.
@@ -231,7 +241,12 @@ describe.skipIf(!netPath)('Colibri connector on a real local stack', () => {
     const updating = await headlessGrant(net.garden.url, agent, roomScope.replace('&action=delete ', '&action=delete&action=update '))
     observed.updateScope = updating.scope
     await expect(connectorFor(transportFor(updating)).connect({ token: updating.refreshToken })).rejects.toThrow(/^colibri: the session (may change records in its room, and the agent only makes and removes its own|does not name the actions it may take in its room, which gives it all of them)$/)
-    expect(logs.filter((l) => l === 'colibri: a session that was refused had its grant ended at the account server').length).toBeGreaterThanOrEqual(2)
+    // The members space with no collection named comes back with every collection its type declares, and is refused.
+    const bareMembers = await headlessGrant(net.garden.url, agent, roomScope.replace(`&collection=${MEMBER}&action=read`, '&action=read'))
+    observed.bareMembersScope = bareMembers.scope
+    expect(new URLSearchParams(bareMembers.scope.split(' ')[2].split('?')[1]).getAll('collection').sort()).toEqual([MEMBERS_LABEL, MEMBER, MEMBERS_ROLE].sort())
+    await expect(connectorFor(transportFor(bareMembers)).connect({ token: bareMembers.refreshToken })).rejects.toThrow('colibri: the session reaches more of the members space than its member records')
+    expect(logs.filter((l) => l === 'colibri: a session that was refused had its grant ended at the account server').length).toBeGreaterThanOrEqual(3)
   })
 
   it('hears a message with a file attached, in the shape Colibri writes it, and its record adds up', async () => {

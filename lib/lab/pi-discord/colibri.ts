@@ -24,7 +24,7 @@
 import { randomBytes, type JsonWebKey } from 'node:crypto'
 import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs'
 import path from 'node:path'
-import { ConsentFailed, consentClientId, consentFailureOf, endGrant, obtainConsent, unnamedActionsClientId, type ConsentFailure, type ConsentOptions } from '../../door/connectors/colibri-consent.ts'
+import { ConsentFailed, consentClientId, consentFailureOf, endGrant, obtainConsent, unnamedScopeClientId, type ConsentFailure, type ConsentOptions } from '../../door/connectors/colibri-consent.ts'
 import type { ColibriCursor, ColibriCursorStore, ColibriStatus } from '../../door/connectors/colibri.ts'
 import { writeFileAtomic } from '../../services/atomic-file.ts'
 import type { ColibriLabConfig } from './config.ts'
@@ -235,7 +235,7 @@ export function readDpopKey(env: Env, repoRoot: string): JsonWebKey {
  * grant for the room with no action named.
  */
 export function storedClientId(env: Env, repoRoot: string, space: string): string {
-  return readKeyFile(env, repoRoot).clientId ?? unnamedActionsClientId(space)
+  return readKeyFile(env, repoRoot).clientId ?? unnamedScopeClientId(space)
 }
 
 /**
@@ -245,7 +245,7 @@ export function storedClientId(env: Env, repoRoot: string, space: string): strin
  */
 export function storedGrantProblem(env: Env, repoRoot: string, space: string): string | undefined {
   if (storedClientId(env, repoRoot, space) === consentClientId(space)) return undefined
-  return 'the stored Colibri grant was given for something other than this config asks for: another room, or more in the room than the agent does (to read it, and to make and remove its own messages and reactions). It is not used. Run consent --replace to end it and get a new one'
+  return 'the stored Colibri grant was given for something other than this config asks for: another room, more in the room than the agent does (to read it, and to make and remove its own messages and reactions), or more of the members space than its member records. It is not used. Run consent --replace to end it and get a new one'
 }
 
 // ---- The cursor ----
@@ -613,7 +613,7 @@ export async function consentCommand(o: GrantCommand & { paste?: ConsentOptions[
       try { oldKey = readKeyFile(o.env, o.repoRoot) } catch (err) { throw new ConsentFailed('stored-unusable', `${noKey(err as Error)}. Nothing was changed`) }
       lock.confirm()
       // Ended under the name it was issued to, which is not always the one this config makes now.
-      try { await endGrant({ ...net, did: o.colibri.did, clientId: oldKey.clientId ?? unnamedActionsClientId(o.colibri.space), grant: old, dpopKey: oldKey.key }) } catch (err) {
+      try { await endGrant({ ...net, did: o.colibri.did, clientId: oldKey.clientId ?? unnamedScopeClientId(o.colibri.space), grant: old, dpopKey: oldKey.key }) } catch (err) {
         throw new ConsentFailed('not-ended', `the stored grant could not be ended at the server (${(err as Error).message}). Nothing was changed`)
       }
       unlinkSync(grantFile)
@@ -694,7 +694,7 @@ export async function revokeCommand(o: GrantCommand & { local?: boolean }): Prom
     let held: { key: JsonWebKey; clientId?: string }
     try { held = readKeyFile(o.env, o.repoRoot) } catch (err) { throw new RevokeFailed('key-unreadable', `${noKey(err as Error)}. The grant file is left in place`) }
     lock.confirm()
-    try { await endGrant({ plcUrl: o.colibri.plcUrl, env: o.env, ...o.net, did: o.colibri.did, clientId: held.clientId ?? unnamedActionsClientId(o.colibri.space), grant, dpopKey: held.key }) } catch (err) {
+    try { await endGrant({ plcUrl: o.colibri.plcUrl, env: o.env, ...o.net, did: o.colibri.did, clientId: held.clientId ?? unnamedScopeClientId(o.colibri.space), grant, dpopKey: held.key }) } catch (err) {
       throw new RevokeFailed('not-confirmed', `the server did not confirm that the grant is ended (${(err as Error).message}). The grant file is left in place`)
     }
     unlinkSync(grantFile)

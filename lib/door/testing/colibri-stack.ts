@@ -13,6 +13,9 @@ import { dpopProof, httpSend, newP256, type HttpAnswer, type P256 } from '../con
 import { MEMBER, MEMBERS_SPACE_TYPE, MESSAGE, REACTION } from '../connectors/colibri.ts'
 
 export const CHANNEL_TYPE = 'social.colibri.beta.channel.text'
+/** The members space's other collections, which the connector never reads. */
+export const MEMBERS_ROLE = 'social.colibri.beta.role'
+export const MEMBERS_LABEL = 'social.colibri.beta.label'
 
 export interface StackNet { plc: string; garden: { url: string }; outside: { url: string }; adminAuth: string; lexiconAuthority: string }
 export interface StackAccount { did: string; handle: string; password: string; pds: string; accessJwt: string }
@@ -65,13 +68,15 @@ export async function mintAccount(net: StackNet, name: string, where: 'garden' |
  * With `lexiconDir`, the folder of Colibri's own published lexicons (the `lexicons` folder of its
  * lexicon package), the documents published are Colibri's, unchanged: the two space types, and the
  * message and reaction records. Without it, two small stand-ins for the space types are published.
+ * The members stand-in declares the three collections Colibri's own does, so a scope that names
+ * none of them is written out by the server as it would be for Colibri's.
  */
 export async function publishLexicons(net: StackNet, lexiconPassword: string, lexiconDir?: string): Promise<void> {
   const s = must(await stackCall(net.garden.url, 'POST', 'com.atproto.server.createSession', { identifier: net.lexiconAuthority, password: lexiconPassword }), 'lexicon sign-in')
   const own = (name: string): { id: string } => JSON.parse(readFileSync(join(lexiconDir as string, 'social/colibri/beta', name), 'utf8'))
   const docs: { id: string; [k: string]: unknown }[] = lexiconDir ? ['channel/text.json', 'community/members.json', 'message.json', 'reaction.json'].map(own) : [
     { lexicon: 1, id: CHANNEL_TYPE, defs: { main: { type: 'space', key: 'any', title: 'Text channel', description: 'A text channel, for a local test.', collections: [MESSAGE, REACTION] } } },
-    { lexicon: 1, id: MEMBERS_SPACE_TYPE, defs: { main: { type: 'space', key: 'any', title: 'Community members', description: 'Member records, for a local test.', collections: [MEMBER] } } },
+    { lexicon: 1, id: MEMBERS_SPACE_TYPE, defs: { main: { type: 'space', key: 'any', title: 'Community members', description: 'Member records, roles and labels, for a local test.', collections: [MEMBER, MEMBERS_ROLE, MEMBERS_LABEL] } } },
   ]
   for (const doc of docs) {
     must(await stackCall(net.garden.url, 'POST', 'com.atproto.repo.putRecord', {
