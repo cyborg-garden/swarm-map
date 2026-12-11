@@ -11,8 +11,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { toRoom } from '../../../core/normalise.ts'
-import { consentClientId, consentScope, unnamedActionsClientId } from '../../../door/connectors/colibri-consent.ts'
-import type { ColibriCursor } from '../../../door/connectors/colibri.ts'
+import { consentClientId, consentScope, unnamedScopeClientId } from '../../../door/connectors/colibri-consent.ts'
+import { MEMBER, type ColibriCursor } from '../../../door/connectors/colibri.ts'
 import { createSanitizer } from '../../../door/sanitizer.ts'
 import { answerJson, browse, FAKE_AGENT, FAKE_ROOM, startConsentServer, type ConsentServer } from '../../../door/testing/fake-consent-server.ts'
 import { consentCommand, createCursorStore, cursorFile, DPOP_FILE_ENV, GRANT_FILE_ENV, lockGrant, openGrantStore, readDpopKey, revokeCommand, storedClientId, storedGrantProblem, writeNew } from '../colibri.ts'
@@ -754,17 +754,34 @@ describe('the commands, when what is stored cannot be used', () => {
     const { client_id: _named, ...bare } = JSON.parse(readFileSync(env[DPOP_FILE_ENV], 'utf8')) as Record<string, string>
     void _named
     put(DPOP_FILE_ENV, `${JSON.stringify(bare)}\n`)
-    expect(storedClientId(env, REPO, FAKE_ROOM)).toBe(unnamedActionsClientId(FAKE_ROOM))
-    expect(unnamedActionsClientId(FAKE_ROOM)).not.toBe(consentClientId(FAKE_ROOM))
-    expect(decodeURIComponent(unnamedActionsClientId(FAKE_ROOM))).not.toMatch(/action=(create|delete|update)/)
-    expect(storedGrantProblem(env, REPO, FAKE_ROOM)).toBe('the stored Colibri grant was given for something other than this config asks for: another room, or more in the room than the agent does (to read it, and to make and remove its own messages and reactions). It is not used. Run consent --replace to end it and get a new one')
+    expect(storedClientId(env, REPO, FAKE_ROOM)).toBe(unnamedScopeClientId(FAKE_ROOM))
+    expect(unnamedScopeClientId(FAKE_ROOM)).not.toBe(consentClientId(FAKE_ROOM))
+    expect(decodeURIComponent(unnamedScopeClientId(FAKE_ROOM))).not.toMatch(/action=(create|delete|update)/)
+    // That name carries the members space with no collection named.
+    expect(decodeURIComponent(unnamedScopeClientId(FAKE_ROOM))).toMatch(/community\.members\?authority=[^&]+&skey=self&action=read$/)
+    expect(storedGrantProblem(env, REPO, FAKE_ROOM)).toBe('the stored Colibri grant was given for something other than this config asks for: another room, more in the room than the agent does (to read it, and to make and remove its own messages and reactions), or more of the members space than its member records. It is not used. Run consent --replace to end it and get a new one')
     await consentCommand({ ...command(w), replace: true })
     const ended = w.seen.filter((r) => r.url === '/oauth/revoke').map((r) => new URLSearchParams(r.body).get('client_id'))
-    expect(ended).toEqual([unnamedActionsClientId(FAKE_ROOM)])
+    expect(ended).toEqual([unnamedScopeClientId(FAKE_ROOM)])
     // The new grant is under the name this config makes, and a revoke ends it under that one.
     expect(storedGrantProblem(env, REPO, FAKE_ROOM)).toBeUndefined()
     await revokeCommand(command(w))
     expect(w.seen.filter((r) => r.url === '/oauth/revoke').map((r) => new URLSearchParams(r.body).get('client_id'))[1]).toBe(consentClientId(FAKE_ROOM))
+  })
+
+  it('a key file that names the client of a members space with no collection named holds a grant this config does not sign in with, and it is ended under that name', async () => {
+    const w = await world()
+    await consentCommand(command(w))
+    // The client's name carries the scope, so one that names no collection in the members space is another client.
+    const unnamed = consentClientId(FAKE_ROOM).replace(encodeURIComponent(`&collection=${MEMBER}&action=read`), encodeURIComponent('&action=read'))
+    expect(decodeURIComponent(unnamed)).toMatch(/community\.members\?authority=[^&]+&skey=self&action=read$/)
+    const key = JSON.parse(readFileSync(env[DPOP_FILE_ENV], 'utf8')) as Record<string, string>
+    put(DPOP_FILE_ENV, `${JSON.stringify({ ...key, client_id: unnamed })}\n`)
+    expect(storedClientId(env, REPO, FAKE_ROOM)).toBe(unnamed)
+    expect(storedGrantProblem(env, REPO, FAKE_ROOM)).toMatch(/^the stored Colibri grant was given for something other than this config asks for.* Run consent --replace to end it and get a new one$/)
+    await consentCommand({ ...command(w), replace: true })
+    expect(w.seen.filter((r) => r.url === '/oauth/revoke').map((r) => new URLSearchParams(r.body).get('client_id'))).toEqual([unnamed])
+    expect(storedGrantProblem(env, REPO, FAKE_ROOM)).toBeUndefined()
   })
 })
 
@@ -777,9 +794,21 @@ describe('the command line, with a Colibri grant in place', () => {
     stored()
     const r = run(['start', '--config', example], env)
     expect(r.status).toBe(1)
-    expect(r.stderr.trim()).toBe('start: the stored Colibri grant was given for something other than this config asks for: another room, or more in the room than the agent does (to read it, and to make and remove its own messages and reactions). It is not used. Run consent --replace to end it and get a new one code=old-client')
+    expect(r.stderr.trim()).toBe('start: the stored Colibri grant was given for something other than this config asks for: another room, more in the room than the agent does (to read it, and to make and remove its own messages and reactions), or more of the members space than its member records. It is not used. Run consent --replace to end it and get a new one code=old-client')
     expect(r.stdout).toBe('')
     expect(readdirSync(dir).sort()).toEqual(['dpop.jwk', 'grant'])
+    expect(readFileSync(env[GRANT_FILE_ENV], 'utf8')).toBe(`${OLD}\n`)
+  })
+
+  it('start refuses a grant whose key file names the client of a members space with no collection named, with the same word', () => {
+    stored()
+    const room = (JSON.parse(readFileSync(example, 'utf8')) as { colibri: { space: string } }).colibri.space
+    const unnamed = consentClientId(room).replace(encodeURIComponent(`&collection=${MEMBER}&action=read`), encodeURIComponent('&action=read'))
+    expect(unnamed).not.toBe(consentClientId(room))
+    put(DPOP_FILE_ENV, `${JSON.stringify({ ...JSON.parse(FAKE_JWK), client_id: unnamed })}\n`)
+    const r = run(['start', '--config', example], env)
+    expect([r.status, r.stdout]).toEqual([1, ''])
+    expect(r.stderr.trim()).toMatch(/^start: the stored Colibri grant was given for something other than this config asks for.* code=old-client$/)
     expect(readFileSync(env[GRANT_FILE_ENV], 'utf8')).toBe(`${OLD}\n`)
   })
 

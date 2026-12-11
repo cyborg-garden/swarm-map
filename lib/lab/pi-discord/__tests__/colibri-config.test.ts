@@ -275,7 +275,7 @@ describe('starting an agent on Colibri, before anything is started', () => {
   const options = (stateDir: string, env: Record<string, string>) => ({ config: parse() as LabConfig, secrets: { discordToken: '', modelKey: 'unused-model-key' }, stateDir, env, log: () => {} })
   // A made-up key of the right shape, in a file that names no client: a grant for the room with no action named.
   const FAKE_JWK = JSON.stringify({ kty: 'EC', crv: 'P-256', x: 'x'.repeat(43), y: 'y'.repeat(43), d: 'd'.repeat(43) })
-  const POINTER = 'the stored Colibri grant was given for something other than this config asks for: another room, or more in the room than the agent does (to read it, and to make and remove its own messages and reactions). It is not used. Run consent --replace to end it and get a new one'
+  const POINTER = 'the stored Colibri grant was given for something other than this config asks for: another room, more in the room than the agent does (to read it, and to make and remove its own messages and reactions), or more of the members space than its member records. It is not used. Run consent --replace to end it and get a new one'
   let dir = ''
   const files = (): Record<string, string> => {
     dir = mkdtempSync(path.join(os.tmpdir(), 'smlab-colibri-'))

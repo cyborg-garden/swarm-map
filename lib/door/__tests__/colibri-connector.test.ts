@@ -9,7 +9,7 @@ import { armTripwire, tripwireAttempts } from '../../../conformance/guards/tripw
 import { decide } from '../../core/decide.ts'
 import type { ConnectorInbound, NoticeEvent, ReactionEvent } from '../connector.ts'
 import {
-  batchDigest, createColibriConnector, isBotAccount, MEMBERS_SPACE_TYPE, MENTION, MESSAGE, parseRecordId, parseSpace, REACTION, recordId, scopeProblem, toInbound,
+  batchDigest, createColibriConnector, isBotAccount, MEMBER, MEMBERS_SPACE_TYPE, MENTION, MESSAGE, parseRecordId, parseSpace, REACTION, recordId, scopeProblem, toInbound,
   type ColibriCursor, type ColibriTransport,
 } from '../connectors/colibri.ts'
 import { colibriBench, colibriPolicy, startColibriRig, startConnector, STAFF_ROLE, type ColibriBench, type ColibriRig, type ConnectorBench } from '../testing/colibri-rig.ts'
@@ -86,14 +86,20 @@ describe('Colibri connector: pure rules', () => {
     expect(scopeProblem(`atproto ${pinned}&action=update`, room)).toBe('the session may change records in its room, and the agent only makes and removes its own')
     expect(scopeProblem(`atproto ${named}&action=read&action=create&action=update&action=delete`, room)).toBe('the session may change records in its room, and the agent only makes and removes its own')
     // A part or an action that is not known here is refused, in the room and in the members space.
-    const read = `space:${MEMBERS_SPACE_TYPE}?authority=${org}&skey=self&action=read`
+    const read = `space:${MEMBERS_SPACE_TYPE}?authority=${org}&skey=self&collection=${MEMBER}&action=read`
     for (const unknown of [`${pinned}&scope=all`, `${pinned}&collections=*`, `${pinned}&x=1`, `${pinned} ${read}&everything=1`]) {
       expect(scopeProblem(`atproto ${unknown}`, room, [members]), unknown).toBe('the session carries a part of a scope that is not known here')
     }
     for (const unknown of [`${pinned}&action=admin`, `${pinned}&action=*`, `${pinned} ${read}&action=all`]) {
       expect(scopeProblem(`atproto ${unknown}`, room, [members]), unknown).toBe('the session carries an action that is not known here')
     }
-    expect(scopeProblem(`atproto ${pinned} space:${MEMBERS_SPACE_TYPE}?authority=${org}&skey=self&action=read`, room, [members])).toBeUndefined()
+    expect(scopeProblem(`atproto ${pinned} ${read}`, room, [members])).toBeUndefined()
+    // Of the members space only member records, named: a part that names no collection carries every one its type declares.
+    const bareRead = `space:${MEMBERS_SPACE_TYPE}?authority=${org}&skey=self&action=read`
+    expect(scopeProblem(`atproto ${pinned} ${bareRead}`, room, [members])).toBe('the session does not name what it may read in the members space, which gives it all of it')
+    for (const more of [`&collection=social.colibri.beta.label&collection=${MEMBER}&collection=social.colibri.beta.role`, '&collection=social.colibri.beta.role', '&collection=*']) {
+      expect(scopeProblem(`atproto ${pinned} ${bareRead}${more}`, room, [members]), more).toBe('the session reaches more of the members space than its member records')
+    }
     // A password session carries no scope at all.
     expect(scopeProblem('', room)).toBe('the session carries no scope')
     expect(scopeProblem('atproto', room)).toBe('the session is not pinned to its room')
@@ -108,8 +114,8 @@ describe('Colibri connector: pure rules', () => {
       `atproto ${pinned} space:social.colibri.beta.channel.text?authority=${org}&skey=greenhouse`,
       `atproto ${pinned} include:social.colibri.beta.permissionMessaging`,
       // The members space may be read, never written.
-      `atproto ${pinned} space:${MEMBERS_SPACE_TYPE}?authority=${org}&skey=self`,
-      `atproto ${pinned} space:${MEMBERS_SPACE_TYPE}?authority=${org}&skey=self&action=read&action=create`,
+      `atproto ${pinned} space:${MEMBERS_SPACE_TYPE}?authority=${org}&skey=self&collection=${MEMBER}`,
+      `atproto ${pinned} space:${MEMBERS_SPACE_TYPE}?authority=${org}&skey=self&collection=${MEMBER}&action=read&action=create`,
     ]) expect(scopeProblem(wide, room, [members]), wide).toBeTypeOf('string')
   })
 
