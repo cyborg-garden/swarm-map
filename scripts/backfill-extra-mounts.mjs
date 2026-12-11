@@ -145,7 +145,7 @@ import { fileURLToPath } from 'node:url'
 const GENERATED_TARGETS = new Set(['/opt/data', '/state'])
 
 /** Services that are generator-owned scaffolding, not the agent itself. */
-const IGNORED_SERVICE_RE = /^state-init-/
+const IGNORED_SERVICE_RE = /^(state-init|user-init)-/
 
 /** Mirrors checkMounts() in lib/services/harness-compose.ts. Keep in sync. */
 function validateMount(m, where) {

@@ -105,6 +105,10 @@ Each agent gets `~/.hermes-{name}/` containing:
 - `memories/` — agent memory files
 - `skills/` — installed tools/skills (discovered by Swarm Map)
 
+### Agent User on a Native Linux Engine
+
+A deployed agent's container has a read-only root filesystem and runs its gateway as the image's `hermes` user. On a native Linux Docker engine the data dir's ownership is real, so that user has to be on the uid of the Swarm Map process (`HERMES_UID`/`HERMES_GID` in the agent's `.env`). The image moves the user with `usermod` at boot, which needs a writable `/etc`. So on a native Linux engine (`engineIsNativeLinux` in `lib/services/state-volume.ts`) the deploy adds a one-shot `user-init-<name>` service: it runs the same image, moves the user in its own filesystem, and writes `passwd` and `group` into `<dataDir>/compose/<name>/user-init/`. The agent mounts those two files read-only over `/etc/passwd` and `/etc/group`. The files are created empty before `docker compose up` (`ensureUserInitFiles`) and live outside the agent's data dir. Other engines get no such service. Details: `userInitService` in `lib/services/harness-compose.ts`.
+
 ### Agent Identity
 
 An agent's fleet id, compose service, container and data folder are all derived from its name, in `lib/agent-identity.ts`: `scout-alpha` is `h_scout_alpha`, `hermes-scout-alpha` and `~/.hermes-scout-alpha`. Call its functions; never write `'h_' + name.replace(...)`, `id.replace(/^h_/, ...)` or a `.hermes-<name>` join inline. A guard in `lib/__tests__/agent-identity-sites.test.ts` reads every `.ts`, `.tsx` and `.mjs` file under `app/`, `lib/` and `scripts/` line by line and fails on the inline forms it lists. It is a pattern match, not a proof: when a new spelling turns up, add it to the guard's rules. A line that only looks like a conversion (a CSS slug, an image tag) ends with `// identity-guard: ok <reason>`.

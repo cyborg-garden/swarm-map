@@ -19,7 +19,8 @@ import {
   type Selection,
 } from '@/lib/services/base-package'
 import { generateEnvContent, generateAgentCompose } from '@/lib/services/agent-deploy-templates'
-import { resolveUseStateVolume } from '@/lib/services/state-volume'
+import { engineIsNativeLinux, resolveUseStateVolume, type DockerHostInfo } from '@/lib/services/state-volume'
+import { ensureUserInitFiles } from '@/lib/services/harness-compose'
 import { defaultKeyPath } from '@/lib/services/github-credential-check'
 import { RETIRED_RUNTIMES } from '@/lib/services/runtime-adapter'
 import { resolveComposeRoot } from '@/lib/services/data-dir'
@@ -527,12 +528,21 @@ If this is your very first startup ever, introduce yourself briefly in your home
     const composePath = path.join(agentComposeDir, 'docker-compose.yml')
     // State-volume layout: the settings override if there is one, else decided
     // from the Docker engine this deploy runs on (lib/services/state-volume.ts).
+    // The engine is asked at most once for the two decisions below.
+    let engine: DockerHostInfo | null | undefined
+    const hostInfo = () => (engine === undefined ? (engine = services.docker.hostInfo()) : engine)
     const { use: useStateVolume } = resolveUseStateVolume({
       setting: settings.useStateVolume,
       dataDir: agentDataDir,
-      hostInfo: () => services.docker.hostInfo(),
+      hostInfo,
     })
-    fs.writeFileSync(composePath, generateAgentCompose(slug, port, agentDataDir, imageOrBuild, { googleMcpDir, githubMcpEnabled, bundledOllama, apiBindHost: settings.apiBindHost, useStateVolume }), 'utf-8')
+    // On a native Linux engine the agent runs as the uid that owns its data
+    // dir; the user-init service prepares that user (userInitService). Its two
+    // files have to exist before `up`, beside the compose file and outside the
+    // agent's data dir.
+    const userInitDir = engineIsNativeLinux({ hostInfo }) ? path.join(agentComposeDir, 'user-init') : null
+    if (userInitDir) ensureUserInitFiles(userInitDir)
+    fs.writeFileSync(composePath, generateAgentCompose(slug, port, agentDataDir, imageOrBuild, { googleMcpDir, githubMcpEnabled, bundledOllama, apiBindHost: settings.apiBindHost, useStateVolume, userInitDir }), 'utf-8')
 
     // Start the container.
     //

@@ -262,6 +262,70 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
     })
   })
 
+  // On a native Linux engine a bind mount keeps the host's file ownership, and
+  // the agent's read-only root filesystem keeps the image from moving its user
+  // onto the owning uid at boot. The deploy then adds the user-init service and
+  // creates the two files it writes. Every other engine gets the file it
+  // always got.
+  describe('user-init service', () => {
+    const NATIVE = { operatingSystem: 'Ubuntu 24.04.1 LTS', kernelVersion: '6.8.0-45-generic', osType: 'linux', endpoint: 'unix:///var/run/docker.sock' }
+    const realPlatform = process.platform
+    const setPlatform = (p: string) => Object.defineProperty(process, 'platform', { value: p, configurable: true })
+    afterEach(() => setPlatform(realPlatform))
+
+    const deployed = async (name: string) => {
+      const res = await deploy({ name, provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })
+      expect((await res.json()).ok).toBe(true)
+      const composeDir = path.join(h.tmpData, 'compose', name)
+      return { composeDir, compose: fs.readFileSync(path.join(composeDir, 'docker-compose.yml'), 'utf-8') }
+    }
+
+    it('native Linux engine: the service, its two files created empty, both mounted read-only', async () => {
+      setPlatform('linux')
+      h.hostInfo.mockReturnValue(NATIVE)
+      const { composeDir, compose } = await deployed('ui-native')
+      const dir = path.join(composeDir, 'user-init')
+      expect(compose).toContain('  user-init-ui-native:')
+      expect(compose).toContain(`      - ${dir}:/out`)
+      expect(compose).toContain(`      - ${dir}/passwd:/etc/passwd:ro`)
+      expect(compose).toContain(`      - ${dir}/group:/etc/group:ro`)
+      expect(compose).toContain('    read_only: true')
+      for (const f of ['passwd', 'group']) {
+        const st = fs.lstatSync(path.join(dir, f))
+        expect(st.isFile()).toBe(true)
+        expect(st.size).toBe(0)
+      }
+      // The files are outside the agent's data dir.
+      expect(dir.startsWith(path.join(h.tmpHome, '.hermes-ui-native'))).toBe(false)
+      // One probe answers both engine questions.
+      expect(h.hostInfo).toHaveBeenCalledTimes(1)
+    })
+
+    it('native Linux engine with the state volume forced on: still the service', async () => {
+      setPlatform('linux')
+      h.hostInfo.mockReturnValue(NATIVE)
+      h.settings = { ...h.settings, useStateVolume: true }
+      const { compose } = await deployed('ui-forced')
+      expect(compose).toContain('  user-init-ui-forced:')
+      expect(compose).toContain('  state-init-ui-forced:')
+    })
+
+    it.each([
+      ['macOS', 'darwin', NATIVE],
+      ['Windows', 'win32', NATIVE],
+      ['Linux process, Docker Desktop engine', 'linux', { ...NATIVE, operatingSystem: 'Docker Desktop', kernelVersion: '6.10.14-linuxkit' }],
+      ['Linux process, engine not answering', 'linux', null],
+    ])('%s: no service, no files, no extra capability', async (_label, platform, info) => {
+      setPlatform(platform)
+      h.hostInfo.mockReturnValue(info)
+      const { composeDir, compose } = await deployed('ui-other')
+      expect(compose).not.toContain('user-init')
+      expect(compose).not.toContain('/etc/passwd')
+      expect(compose).not.toContain('FOWNER')
+      expect(fs.readdirSync(composeDir)).toEqual(['docker-compose.yml'])
+    })
+  })
+
   // ── Base package (v1) ─────────────────────────────────────────────────────
   it('never re-hands the port of an agent on the shared VPN (it publishes nothing to docker ps)', async () => {
     // A shared-VPN agent keeps its port only as the stashed `#~ published:`

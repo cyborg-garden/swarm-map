@@ -189,6 +189,27 @@ describe('backfill planner', () => {
     expect(plan.refusals.join('\n')).toMatch(/long-syntax mount/)
   })
 
+  it('ignores the user-init service and reads the agent service', () => {
+    const compose = `services:
+  user-init-x:
+    image: busybox
+    volumes:
+      - /hsm/compose/x/user-init:/out
+  agent:
+    container_name: hermes-x
+    volumes:
+      - /data/x:/opt/data
+      - /src/google-mcp:/opt/google-multiplayer-mcp:ro
+    command: gateway
+`
+    // No serviceName recorded and no hermes-x service: found by elimination.
+    writeHome({ x: compose }, [{ id: 'h_x', name: 'x' }])
+    const plan = buildPlan({ hsmHome: home })
+    expect(plan.refusals).toEqual([])
+    expect(plan.agents[0].service).toBe('agent')
+    expect(plan.agents[0].additions.map((m: Addition) => m.containerPath)).toEqual(['/opt/google-multiplayer-mcp'])
+  })
+
   it('ignores the state-init sidecar and reads the agent service', () => {
     const compose = `services:
   state-init-x:
