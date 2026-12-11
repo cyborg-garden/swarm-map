@@ -20,10 +20,12 @@ import { HarnessService } from '../harness'
 import { Storage } from '../storage'
 import { AuditService } from '../audit'
 import { ConfigService } from '../config'
-import { generateStandaloneCompose, AGENT_HEALTHCHECK } from '../harness-compose'
+import { generateStandaloneCompose, AGENT_HEALTHCHECK, agentRunsGatewayApi } from '../harness-compose'
 import { generateAgentCompose } from '../agent-deploy-templates'
 import { applySharedVpnToCompose } from '../shared-vpn'
 import { containerUp } from '@/lib/types'
+import { markRestarting, isRestarting } from '../restart-tracker'
+import { driftTargets } from '../drift'
 
 /** The lines of one service, from its key to the next 2-space key. */
 function serviceBlock(compose: string, service: string): string {
@@ -36,7 +38,8 @@ function serviceBlock(compose: string, service: string): string {
 }
 
 describe('the agent compose healthcheck', () => {
-  const IMAGE = { image: 'ghcr.io/x:latest' }
+  // The published image runs the gateway's API server on every boot.
+  const IMAGE = { image: 'ghcr.io/cyborg-garden/hermes-agent-mt:latest' }
   const variants: Array<[string, string]> = [
     ['deploy, VM engine', generateAgentCompose('sci', 8652, '/home/u/.hermes-sci', IMAGE)],
     ['deploy, native Linux engine', generateAgentCompose('sci', 8652, '/home/u/.hermes-sci', IMAGE, { userInitDir: '/home/u/.hermes-swarm-map/compose/sci/user-init' })],
@@ -71,6 +74,44 @@ describe('the agent compose healthcheck', () => {
     const block = serviceBlock(joined, 'hermes-sci')
     expect(block).toContain(AGENT_HEALTHCHECK)
     expect(block).toContain('- API_SERVER_PORT=8652 # shared-vpn')
+  })
+
+  it('the published image: the recorded VM-engine file plus the healthcheck, nothing else', () => {
+    const recorded = fs.readFileSync(path.join(__dirname, 'fixtures', 'agent-compose-vm-engine.yml'), 'utf-8')
+    const expected = recorded
+      .split('image: ghcr.io/x:latest').join(`image: ${IMAGE.image}`)
+      .replace('    command: gateway\n', () => `    command: gateway\n${AGENT_HEALTHCHECK}\n`)
+    expect(generateAgentCompose('sci', 8642, '/home/u/.hermes-sci', IMAGE)).toBe(expected)
+  })
+
+  it('a digest pin of the published image gets it too', () => {
+    const c = generateAgentCompose('sci', 8652, '/d', { image: 'ghcr.io/cyborg-garden/hermes-agent-mt@sha256:abc' })
+    expect(c).toContain(AGENT_HEALTHCHECK)
+  })
+
+  // An image built from another source may never start the API server (it
+  // needs a key that only the published image's boot generates), so its
+  // healthcheck could never pass. Those agents keep the container-state judgement.
+  const without: Array<[string, string]> = [
+    ['deploy, build source', generateAgentCompose('sci', 8652, '/d', { build: '/src/hermes' })],
+    ['deploy, build source, native Linux', generateAgentCompose('sci', 8652, '/d', { build: '/src/hermes' }, { userInitDir: '/u' })],
+    ['deploy, a locally built image', generateAgentCompose('sci', 8652, '/d', { image: 'hermes-personal:latest' })],
+    ['deploy, another registry image', generateAgentCompose('sci', 8652, '/d', { image: 'ghcr.io/x:latest' })],
+    ['deploy, a lookalike repository', generateAgentCompose('sci', 8652, '/d', { image: 'ghcr.io/cyborg-garden/hermes-agent-mt-fork:latest' })],
+    ['standalone, build source', generateStandaloneCompose('sci', 8652, '/d', { imageOrBuild: { build: '/src/hermes' } })],
+    ['standalone, build source, per-agent VPN', generateStandaloneCompose('sci', 8652, '/d', { imageOrBuild: { build: '/src/hermes' }, vpnEnabled: true })],
+    ['standalone, another image', generateStandaloneCompose('sci', 8652, '/d', { imageOrBuild: { image: 'hermes-personal:latest' } })],
+  ]
+  it.each(without)('%s: no healthcheck', (_name, compose) => {
+    expect(compose).not.toContain('healthcheck:\n      test: ["CMD-SHELL", "curl')
+    expect(serviceBlock(compose, 'hermes-sci')).not.toContain('healthcheck:')
+  })
+
+  it('agentRunsGatewayApi names exactly the published repository', () => {
+    expect(agentRunsGatewayApi({ image: 'ghcr.io/cyborg-garden/hermes-agent-mt' })).toBe(true)
+    expect(agentRunsGatewayApi({ image: 'ghcr.io/cyborg-garden/hermes-agent-mt:2026-12-01' })).toBe(true)
+    expect(agentRunsGatewayApi({ build: '/src/hermes-agent-mt' })).toBe(false)
+    expect(agentRunsGatewayApi({ image: 'evil.example/ghcr.io/cyborg-garden/hermes-agent-mt:latest' })).toBe(false)
   })
 })
 
@@ -138,6 +179,26 @@ describe('DockerService reads Docker health', () => {
       })
       expect(new DockerService().waitAgentHealth('hermes-a', URL, 30000)).toBe('starting')
       vi.useRealTimers()
+    })
+
+    it('stopped when the container is missing or not running through the wait (never "starting")', () => {
+      vi.useFakeTimers()
+      let now = 0
+      vi.setSystemTime(0)
+      for (const inspect of [null, 'false|exited|0|t|', 'false|exited|0|t|unhealthy']) {
+        exec.fn.mockImplementation((cmd: string) => {
+          if (cmd === 'sleep') { now += 2000; vi.setSystemTime(now); return Buffer.from('') }
+          if (inspect === null) throw new Error('No such object')
+          return Buffer.from(inspect)
+        })
+        expect(new DockerService().waitAgentHealth('hermes-a', URL, 10000)).toBe('stopped')
+      }
+      vi.useRealTimers()
+    })
+
+    it('a container that comes up within the wait is not reported stopped', () => {
+      docker('false|created|0|t|', 'true|running|0|t|starting', 'true|running|0|t|healthy')
+      expect(new DockerService().waitAgentHealth('hermes-a', URL, 30000)).toBe('healthy')
     })
 
     it('with no healthcheck, asks the published port as before', () => {
@@ -224,6 +285,20 @@ describe('HarnessService reports Docker health', () => {
     expect(service.agentHealth('h_a')).toMatchObject({ status: 'healthy', running: true })
   })
 
+  it('agentHealth: Docker health decides over old restarts; restarts count only without a healthcheck', () => {
+    vi.spyOn(docker, 'inspectState').mockReturnValue({ running: true, status: 'running', restartCount: 5, startedAt: new Date(Date.now() - 3_600_000).toISOString(), health: 'healthy' })
+    expect(service.agentHealth('h_a').status).toBe('healthy')
+    vi.spyOn(docker, 'inspectState').mockReturnValue({ running: true, status: 'running', restartCount: 5, startedAt: new Date(Date.now() - 3_600_000).toISOString() })
+    expect(service.agentHealth('h_a').status).toBe('unhealthy')
+  })
+
+  it('a restart in flight ends once the container runs, even while its gateway is still starting', () => {
+    container('starting')
+    markRestarting('h_a', 'rebuild')
+    expect(service.list().find((h) => h.id === 'h_a')!.status).toBe('starting')
+    expect(isRestarting('h_a')).toBe(false)
+  })
+
   it('agentHealth with no healthcheck: the old rules (young = starting, else healthy)', () => {
     state(undefined, new Date(Date.now() - 2000).toISOString())
     expect(service.agentHealth('h_a').status).toBe('starting')
@@ -242,5 +317,16 @@ describe('containerUp', () => {
   it('is true for every status of a running container and false otherwise', () => {
     expect(['running', 'starting', 'unhealthy'].map((s) => containerUp(s as never))).toEqual([true, true, true])
     expect(['idle', 'stopped', 'error', 'restarting'].map((s) => containerUp(s as never))).toEqual([false, false, false, false])
+  })
+})
+
+describe('drift targets', () => {
+  it('count a starting or unhealthy agent as running (its container runs)', () => {
+    const base = { name: 'a', serviceName: 'hermes-a', composeFile: '/c.yml' }
+    const targets = driftTargets({
+      harnesses: (['running', 'starting', 'unhealthy', 'stopped'] as const).map((status, i) => ({ ...base, id: `h_${i}`, status })) as never,
+      composeBaseDir: '/nonexistent-compose-dir',
+    })
+    expect(targets.map((t) => t.running)).toEqual([true, true, true, false])
   })
 })

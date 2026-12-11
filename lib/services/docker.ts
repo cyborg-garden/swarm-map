@@ -880,11 +880,12 @@ export class DockerService {
    * health, which comes from inside the container, where the gateway listens.
    * A container without one (a compose file written before the agent compose
    * had a healthcheck) is asked at `hostUrl`, through its published port, as
-   * before. Synchronous, like the other waits here.
+   * before. A container that is missing or not running at the end of the
+   * wait is 'stopped'. Synchronous, like the other waits here.
    */
-  waitAgentHealth(container: string, hostUrl: string, timeoutMs: number = 30000): ContainerHealth {
+  waitAgentHealth(container: string, hostUrl: string, timeoutMs: number = 30000): ContainerHealth | 'stopped' {
     const deadline = Date.now() + timeoutMs
-    let last: ContainerHealth = 'starting'
+    let last: ContainerHealth | 'stopped' = 'starting'
     while (Date.now() < deadline) {
       const state = this.inspectState(container)
       if (state?.running && state.health) {
@@ -899,7 +900,7 @@ export class DockerService {
         }
       } else {
         // Missing or stopped: it may still come up within the wait.
-        last = 'unhealthy'
+        last = 'stopped'
       }
       try { execFileSync('sleep', ['2'], { stdio: 'pipe' }) } catch {}
     }

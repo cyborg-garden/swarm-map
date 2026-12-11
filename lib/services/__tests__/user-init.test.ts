@@ -34,9 +34,8 @@ type Source = { image: string } | { build: string }
 type Options = NonNullable<Parameters<typeof generateAgentCompose>[4]>
 
 // Every combination of the generator's options, with a hash of the file the
-// generator writes for it on an engine that gets no user-init service
-// ('throws' where it refuses the combination). The user-init service must not
-// change any of them; only a change meant for every engine updates them.
+// generator wrote for it before the user-init service existed ('throws' where
+// it refused the combination).
 const MATRIX = JSON.parse(fixture('agent-compose-matrix.json')) as Array<[Source, Options, string]>
 const sha = (s: string) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16)
 const gen = (source: Source, options?: Options) => generateAgentCompose('sci', 8642, '/home/u/.hermes-sci', source, options)
@@ -63,7 +62,7 @@ function listUnder(block: string, key: string): string[] {
 }
 
 describe('generateAgentCompose without userInitDir (macOS, Docker Desktop, any VM engine)', () => {
-  // The file an engine without the user-init service gets (see MATRIX).
+  // Recorded from the generator before the user-init service existed.
   it('default options: byte-for-byte the recorded file', () => {
     expect(gen(IMAGE)).toBe(fixture('agent-compose-vm-engine.yml'))
     expect(gen(IMAGE, {})).toBe(fixture('agent-compose-vm-engine.yml'))

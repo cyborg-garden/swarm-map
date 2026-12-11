@@ -208,7 +208,7 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
       expect(url).toBe(`http://localhost:${data.port}/health`)
     })
 
-    it.each(['starting', 'unhealthy'])('%s: healthy is false and the state is reported', async (state) => {
+    it.each(['starting', 'unhealthy', 'stopped'])('%s: healthy is false and the state is reported', async (state) => {
       h.waitAgentHealth.mockReturnValue(state)
       const data = await (await deploy({ name: `s-${state}`, provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })).json()
       expect(data).toMatchObject({ ok: true, healthy: false, health: state })

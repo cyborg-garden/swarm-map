@@ -6,7 +6,7 @@ import { HarnessCard } from '@/components/harness/harness-card'
 import { DriftBanner, type DriftSummary } from '@/components/shared/drift-chip'
 import { FleetAnalytics } from '@/components/fleet/fleet-analytics'
 import { ModelUpdatesCard } from '@/components/fleet/model-updates-card'
-import type { Harness, AuditEntry } from '@/lib/types'
+import { containerUp, type Harness, type AuditEntry } from '@/lib/types'
 
 function StatCard({ label, value, sub }: { label: string; value: string | number; sub?: string }) {
   return (
@@ -39,7 +39,13 @@ export default function DashboardPage() {
   const { data: drift } = useApi<{ checkedAt: number; agents: DriftSummary[] }>('/api/fleet/drift', 60000)
   const driftById = new Map((drift?.agents ?? []).map((a) => [a.harnessId, a]))
 
-  const running = harnesses?.filter((h) => h.status === 'running').length ?? 0
+  // Every agent whose container runs; the ones whose gateway is starting or
+  // not answering are named on the card.
+  const running = harnesses?.filter((h) => containerUp(h.status)).length ?? 0
+  const starting = harnesses?.filter((h) => h.status === 'starting').length ?? 0
+  const unhealthy = harnesses?.filter((h) => h.status === 'unhealthy').length ?? 0
+  const runningSub = [`of ${harnesses?.length ?? 0} harnesses`, starting ? `${starting} starting` : '', unhealthy ? `${unhealthy} unhealthy` : '']
+    .filter(Boolean).join(' · ')
   // null cost/invocations = unknown (migrated harness awaiting its first
   // snapshot export) — sum the known values rather than treating unknown as 0.
   const invocations = harnesses?.reduce((s, h) => s + (h.invocations ?? 0), 0) ?? 0
@@ -77,7 +83,7 @@ export default function DashboardPage() {
 
       {/* Stat cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <StatCard label="Running" value={hLoading ? '—' : running} sub={`of ${harnesses?.length ?? 0} harnesses`} />
+        <StatCard label="Running" value={hLoading ? '—' : running} sub={runningSub} />
         <StatCard label="Invocations today" value={hLoading ? '—' : invocations} sub={doorNote} />
         <StatCard label="Errors" value={hLoading ? '—' : errors} />
         <StatCard label="Cost today" value={hLoading ? '—' : `$${costToday.toFixed(2)}`} sub={doorNote} />
