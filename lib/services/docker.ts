@@ -16,10 +16,22 @@ const execFileAsync = promisify(execFile)
 // image, hermesDir, service) reach these calls and a shell would make any
 // metacharacter in them an injection point (findings F1–F5, 2026-07 review).
 
+/**
+ * Docker's health state for a container that has a healthcheck. A container
+ * without one has none, and is described by its state alone.
+ */
+export type ContainerHealth = 'healthy' | 'starting' | 'unhealthy'
+
+/** The health field of `docker compose ps` / `docker inspect`, when there is one. */
+function healthField(value: unknown): { health?: ContainerHealth } {
+  return value === 'healthy' || value === 'starting' || value === 'unhealthy' ? { health: value } : {}
+}
+
 type ContainerInfo = {
   name: string
   service: string
   state: string
+  health?: ContainerHealth
 }
 
 export type ComposeProject = {
@@ -33,6 +45,7 @@ export type ContainerDetails = {
   service: string
   state: string
   status: string
+  health?: ContainerHealth
   ports: Array<{ published: number; target: number }>
   startedAt?: string
   composeFile?: string
@@ -174,6 +187,7 @@ function containersRead(composeFile: string): DockerRead<ContainerInfo[]> {
         name: c.Name,
         service: c.Service,
         state: c.State,
+        ...healthField(c.Health),
       }))
     },
     failed: () => [],
@@ -217,6 +231,7 @@ function projectContainersRead(projectName: string): DockerRead<ContainerDetails
           service: c.Service as string,
           state: c.State as string,
           status: c.Status as string,
+          ...healthField(c.Health),
           ports,
           composeFile,
           project,
@@ -859,35 +874,54 @@ export class DockerService {
     })
   }
 
-  healthCheck(url: string, timeoutMs: number = 30000): boolean {
-    const start = Date.now()
-    while (Date.now() - start < timeoutMs) {
-      try {
-        execFileSync('curl', ['-sf', url], { stdio: 'pipe', timeout: 5000 })
-        return true
-      } catch {
-        execFileSync('sleep', ['2'], { stdio: 'pipe' })
+  /**
+   * Wait up to `timeoutMs` for a just-started agent's gateway to answer, and
+   * say where it got to. A container with a healthcheck is judged by Docker's
+   * health, which comes from inside the container, where the gateway listens.
+   * A container without one (a compose file written before the agent compose
+   * had a healthcheck) is asked at `hostUrl`, through its published port, as
+   * before. Synchronous, like the other waits here.
+   */
+  waitAgentHealth(container: string, hostUrl: string, timeoutMs: number = 30000): ContainerHealth {
+    const deadline = Date.now() + timeoutMs
+    let last: ContainerHealth = 'starting'
+    while (Date.now() < deadline) {
+      const state = this.inspectState(container)
+      if (state?.running && state.health) {
+        if (state.health !== 'starting') return state.health
+        last = 'starting'
+      } else if (state?.running) {
+        try {
+          execFileSync('curl', ['-sf', hostUrl], { stdio: 'pipe', timeout: 5000 })
+          return 'healthy'
+        } catch {
+          last = 'starting'
+        }
+      } else {
+        // Missing or stopped: it may still come up within the wait.
+        last = 'unhealthy'
       }
+      try { execFileSync('sleep', ['2'], { stdio: 'pipe' }) } catch {}
     }
-    return false
+    return last
   }
 
   /**
    * Low-level container state for canary checks after a recreate. Returns null
    * if the container doesn't exist (e.g. mid-recreate or never started).
    */
-  inspectState(service: string): { running: boolean; status: string; restartCount: number; startedAt: string } | null {
+  inspectState(service: string): { running: boolean; status: string; restartCount: number; startedAt: string; health?: ContainerHealth } | null {
     try {
       // NOTE: RestartCount is a TOP-LEVEL field in `docker inspect`, not under .State.
       // `{{.State.RestartCount}}` errors the whole template → execFileSync throws → this
       // returns null → /api/harnesses/:id/health reports every agent unhealthy.
       const out = execFileSync(
         'docker',
-        ['inspect', service, '--format', '{{.State.Running}}|{{.State.Status}}|{{.RestartCount}}|{{.State.StartedAt}}'],
+        ['inspect', service, '--format', '{{.State.Running}}|{{.State.Status}}|{{.RestartCount}}|{{.State.StartedAt}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}'],
         { stdio: 'pipe', timeout: 5000 },
       ).toString().trim()
-      const [running, status, rc, startedAt] = out.split('|')
-      return { running: running === 'true', status: status || 'unknown', restartCount: parseInt(rc, 10) || 0, startedAt: startedAt || '' }
+      const [running, status, rc, startedAt, health] = out.split('|')
+      return { running: running === 'true', status: status || 'unknown', restartCount: parseInt(rc, 10) || 0, startedAt: startedAt || '', ...healthField(health) }
     } catch {
       return null
     }

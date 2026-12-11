@@ -29,7 +29,7 @@ import path from 'path'
 import { actorName } from '@/lib/auth/identity'
 import os from 'os'
 import { execSync, execFileSync } from 'child_process'
-import { idFromName, newAgentDataDir } from '@/lib/agent-identity'
+import { containerName, idFromName, newAgentDataDir } from '@/lib/agent-identity'
 
 function expandPath(p: string): string {
   return p.replace(/^~/, os.homedir())
@@ -575,14 +575,19 @@ If this is your very first startup ever, introduce yourself briefly in your home
     // must ask Docker rather than reuse an answer from before it existed.
     services.docker.invalidateReads()
 
-    // Health check
-    const healthy = services.docker.healthCheck(`http://localhost:${port}/health`, 30000)
+    // Health: the container's healthcheck asks the gateway from inside the
+    // container (see AGENT_HEALTHCHECK). A first boot installs dependencies
+    // and usually outlasts this wait, so 'starting' is the common answer.
+    const health = services.docker.waitAgentHealth(containerName(slug), `http://localhost:${port}/health`, 30000)
 
     // Register overlay via harness service
     const overlay = await services.harness.createOverlay({
       name: slug,
       platform: telegramEnabled ? 'telegram' : discordEnabled ? 'discord' : slackEnabled ? 'slack' : mattermostEnabled ? 'mattermost' : 'hermes',
       channel: `:${port}`,
+      // The port this deploy's compose publishes; without it the overlay
+      // would allocate (and record) another one.
+      port,
       models: fallbackModel ? [primaryModel, fallbackModel] : [primaryModel],
       who,
     })
@@ -610,7 +615,8 @@ If this is your very first startup ever, introduce yourself briefly in your home
       ok: true,
       harnessId: overlay.id,
       port,
-      healthy,
+      healthy: health === 'healthy',
+      health,
       basePackage: {
         version: basePackage.version,
         surface: selection.surface,

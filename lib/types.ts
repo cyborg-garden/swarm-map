@@ -1,5 +1,14 @@
 
-export type HarnessStatus = 'running' | 'idle' | 'stopped' | 'error' | 'restarting'
+// running, starting and unhealthy are all a running container. They differ
+// only where the container has a healthcheck: starting until the gateway
+// first answers, unhealthy when it stops answering. A container without one
+// is running.
+export type HarnessStatus = 'running' | 'starting' | 'unhealthy' | 'idle' | 'stopped' | 'error' | 'restarting'
+
+/** Whether the agent's container is running, whatever its gateway's health. */
+export function containerUp(status: HarnessStatus): boolean {
+  return status === 'running' || status === 'starting' || status === 'unhealthy'
+}
 
 // quick:    docker compose restart — restarts the process, does NOT reload env_file
 // recreate: up -d --force-recreate — recreates the container, reloads env_file (no image build)

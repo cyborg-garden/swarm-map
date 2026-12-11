@@ -24,7 +24,7 @@ const h = vi.hoisted(() => ({
   createOverlay: vi.fn(async () => ({ id: 'h_matilde' })),
   nameTaken: vi.fn<(name: string) => boolean>(() => false),
   dockerStart: vi.fn(),
-  healthCheck: vi.fn(() => false),
+  waitAgentHealth: vi.fn<(container: string, url: string, timeoutMs?: number) => string>(() => 'starting'),
   hostInfo: vi.fn<() => Record<string, string> | null>(() => null),
   invalidateReads: vi.fn(),
 }))
@@ -52,7 +52,7 @@ vi.mock('@/lib/services/usecase-templates', () => ({
 
 vi.mock('@/lib/services', () => ({
   services: {
-    docker: { isAvailable: () => true, pullImage: () => ({ ok: true }), healthCheck: h.healthCheck, start: h.dockerStart, hostInfo: h.hostInfo, invalidateReads: h.invalidateReads },
+    docker: { isAvailable: () => true, pullImage: () => ({ ok: true }), waitAgentHealth: h.waitAgentHealth, start: h.dockerStart, hostInfo: h.hostInfo, invalidateReads: h.invalidateReads },
     config: { getSettings: () => ({ ...h.settings, dataDir: h.tmpData }) },
     keys: { getDecryptedValue: h.getDecryptedValue, list: h.list, update: h.update, setAssignment: h.setAssignment, add: h.add },
     harness: { createOverlay: h.createOverlay, list: () => [], nameTaken: h.nameTaken },
@@ -84,8 +84,8 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
     h.nameTaken.mockReset()
     h.nameTaken.mockReturnValue(false)
     h.dockerStart.mockClear()
-    h.healthCheck.mockReset()
-    h.healthCheck.mockReturnValue(false)
+    h.waitAgentHealth.mockReset()
+    h.waitAgentHealth.mockReturnValue('starting')
     h.hostInfo.mockReset()
     h.hostInfo.mockReturnValue(null)
     h.invalidateReads.mockReset()
@@ -153,7 +153,7 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
         return Buffer.from('')
       }) as never)
       h.invalidateReads.mockImplementation(() => { order.push('invalidate') })
-      h.healthCheck.mockImplementation(() => { order.push('healthCheck'); return false })
+      h.waitAgentHealth.mockImplementation(() => { order.push('healthCheck'); return 'starting' })
       h.createOverlay.mockImplementation(async () => { order.push('createOverlay'); return { id: 'h_matilde' } })
 
       const res = await deploy({ name: 'snap-ok', provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })
@@ -192,6 +192,33 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
       const res = await deploy({ name: 'snap-build', provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })
       expect(res.status).toBe(500)
       expect(h.invalidateReads).toHaveBeenCalled()
+    })
+  })
+
+  // The gateway listens on loopback inside the container, so the published
+  // port answers nothing from the host. The deploy reads Docker's health,
+  // which comes from the healthcheck that runs inside the container.
+  describe('health in the response', () => {
+    it('healthy when the container reports healthy, asking about the agent container and its published port', async () => {
+      h.waitAgentHealth.mockReturnValue('healthy')
+      const data = await (await deploy({ name: 'inside', provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })).json()
+      expect(data).toMatchObject({ ok: true, healthy: true, health: 'healthy' })
+      const [container, url] = h.waitAgentHealth.mock.calls[0]
+      expect(container).toBe('hermes-inside')
+      expect(url).toBe(`http://localhost:${data.port}/health`)
+    })
+
+    it.each(['starting', 'unhealthy'])('%s: healthy is false and the state is reported', async (state) => {
+      h.waitAgentHealth.mockReturnValue(state)
+      const data = await (await deploy({ name: `s-${state}`, provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })).json()
+      expect(data).toMatchObject({ ok: true, healthy: false, health: state })
+    })
+
+    it('registers the agent on the port its compose publishes', async () => {
+      const data = await (await deploy({ name: 'portpin', provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })).json()
+      expect(h.createOverlay).toHaveBeenCalledWith(expect.objectContaining({ name: 'portpin', port: data.port }))
+      const compose = fs.readFileSync(path.join(h.tmpData, 'compose', 'portpin', 'docker-compose.yml'), 'utf-8')
+      expect(compose).toContain(`published: ${data.port}`)
     })
   })
 
@@ -600,7 +627,7 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
   }
 
   it.each(['letta', 'letta-server'])('runtime %s: 400 "retired", creates nothing', async (runtime) => {
-    h.healthCheck.mockReturnValue(true) // would let the old brain-then-door path succeed
+    h.waitAgentHealth.mockReturnValue('healthy') // would let the old brain-then-door path succeed
     const { execFileSync, execSync } = await import('child_process')
     vi.mocked(execFileSync).mockClear()
     vi.mocked(execSync).mockClear()

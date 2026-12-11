@@ -11,7 +11,7 @@ import { isDoorRuntime } from '@/lib/services/runtime-adapter'
 import { ConfirmDialog } from '@/components/shared/confirm-dialog'
 import { AddDoorAgentDialog } from '@/components/harness/add-door-agent-dialog'
 import { Button } from '@/components/ui/button'
-import type { Harness } from '@/lib/types'
+import { containerUp, type Harness } from '@/lib/types'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
@@ -136,7 +136,7 @@ export default function HarnessesPage() {
   const limitsById = new Map((dailyLimits?.agents ?? []).map((a) => [a.id, a]))
 
   // Door agents are not restarted by "Restart all running": that route drives Hermes agents only.
-  const running = harnesses?.filter((h) => h.status === 'running' && !isDoorRuntime(h.runtime)) ?? []
+  const running = harnesses?.filter((h) => containerUp(h.status) && !isDoorRuntime(h.runtime)) ?? []
   const [pending, setPending] = useState<PendingAction | null>(null)
   const [addingDoorAgent, setAddingDoorAgent] = useState(false)
 

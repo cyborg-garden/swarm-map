@@ -145,7 +145,7 @@ export default function WizardPage() {
   const [step, setStep] = useState(1)
   const [state, setState] = useState<WizardState>(INITIAL_STATE)
   const [deploying, setDeploying] = useState(false)
-  const [deployResult, setDeployResult] = useState<{ ok: boolean; error?: string; port?: number; healthy?: boolean; harnessId?: string } | null>(null)
+  const [deployResult, setDeployResult] = useState<{ ok: boolean; error?: string; port?: number; healthy?: boolean; health?: 'healthy' | 'starting' | 'unhealthy'; harnessId?: string } | null>(null)
   const [dockerAvailable, setDockerAvailable] = useState<boolean | null>(null)
   const [dockerChecking, setDockerChecking] = useState(true)
   const [dockerError, setDockerError] = useState<string | null>(null)
@@ -1075,7 +1075,11 @@ export default function WizardPage() {
               <p className="text-sm text-muted-foreground mt-1">
                 <span className="font-mono">{slug}</span> is running on port{' '}
                 <span className="font-mono">{deployResult.port}</span>.{' '}
-                {deployResult.healthy ? 'Health check passed.' : 'Health check timed out — agent may still be starting.'}
+                {deployResult.healthy
+                  ? 'Health check passed.'
+                  : deployResult.health === 'unhealthy'
+                    ? 'The agent is not answering its health check. Check its logs.'
+                    : 'The agent is still starting. A first start installs dependencies and can take a few minutes; its status shows when it is ready.'}
               </p>
             </div>
             {signalConnectFailed && (

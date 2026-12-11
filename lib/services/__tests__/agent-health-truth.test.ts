@@ -1,0 +1,246 @@
+// @vitest-environment node
+//
+// An agent is healthy only when its gateway answers. A container can stay
+// "running" after the gateway inside it has stopped, so container state alone
+// is not health. The agent compose carries a Docker healthcheck that asks the
+// gateway's /health from inside the container (the gateway listens on
+// loopback there), and Swarm Map reads Docker's health state wherever it
+// reports status. A container without a healthcheck (an agent deployed before
+// the healthcheck existed) is reported from container state, as before.
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
+
+const exec = vi.hoisted(() => ({ fn: vi.fn() }))
+vi.mock('child_process', async (orig) => ({ ...(await orig<typeof import('child_process')>()), execFileSync: exec.fn }))
+
+import { DockerService } from '../docker'
+import { HarnessService } from '../harness'
+import { Storage } from '../storage'
+import { AuditService } from '../audit'
+import { ConfigService } from '../config'
+import { generateStandaloneCompose, AGENT_HEALTHCHECK } from '../harness-compose'
+import { generateAgentCompose } from '../agent-deploy-templates'
+import { applySharedVpnToCompose } from '../shared-vpn'
+import { containerUp } from '@/lib/types'
+
+/** The lines of one service, from its key to the next 2-space key. */
+function serviceBlock(compose: string, service: string): string {
+  const lines = compose.split('\n')
+  const start = lines.indexOf(`  ${service}:`)
+  expect(start, `service ${service}`).toBeGreaterThanOrEqual(0)
+  let end = start + 1
+  while (end < lines.length && !/^ {0,2}\S/.test(lines[end])) end++
+  return lines.slice(start, end).join('\n')
+}
+
+describe('the agent compose healthcheck', () => {
+  const IMAGE = { image: 'ghcr.io/x:latest' }
+  const variants: Array<[string, string]> = [
+    ['deploy, VM engine', generateAgentCompose('sci', 8652, '/home/u/.hermes-sci', IMAGE)],
+    ['deploy, native Linux engine', generateAgentCompose('sci', 8652, '/home/u/.hermes-sci', IMAGE, { userInitDir: '/home/u/.hermes-swarm-map/compose/sci/user-init' })],
+    ['deploy, shared VPN', generateAgentCompose('sci', 8652, '/home/u/.hermes-sci', IMAGE, { sharedVpn: 'private' })],
+    ['standalone', generateStandaloneCompose('sci', 8652, '/home/u/.hermes-sci', { imageOrBuild: IMAGE })],
+    ['standalone, per-agent VPN', generateStandaloneCompose('sci', 8652, '/home/u/.hermes-sci', { imageOrBuild: IMAGE, vpnEnabled: true })],
+    ['standalone, shared VPN', generateStandaloneCompose('sci', 8652, '/home/u/.hermes-sci', { imageOrBuild: IMAGE, sharedVpn: 'private' })],
+  ]
+
+  it.each(variants)('%s: the hermes service asks the gateway from inside the container', (_name, compose) => {
+    const block = serviceBlock(compose, 'hermes-sci')
+    expect(block).toContain(AGENT_HEALTHCHECK)
+    // Loopback inside the container, on the port the gateway reads from its
+    // environment ($$ is a literal $ for compose, expanded by the shell in
+    // the container), never the host-published port.
+    expect(block).toMatch(/test: \["CMD-SHELL", "curl -fsS[^"]*http:\/\/127\.0\.0\.1:\$\$\{API_SERVER_PORT:-8642\}\/health"\]/)
+    // First boot installs dependencies; a booting agent is "starting", not "unhealthy".
+    expect(block).toMatch(/start_period: \d+m/)
+  })
+
+  it.each(variants)('%s: only the hermes service gets it, and the API publish stays on loopback', (_name, compose) => {
+    expect(compose.split(AGENT_HEALTHCHECK).length - 1).toBe(1)
+    expect(compose).not.toMatch(/API_SERVER_HOST/)
+    for (const m of compose.matchAll(/host_ip: "?([^"\n]+)"?\n\s+published: (\d+)\n\s+target: 8642/g)) {
+      expect(m[1]).toBe('127.0.0.1')
+    }
+  })
+
+  it('the shared-VPN transform keeps it (the check runs in the shared namespace, on the pinned port)', () => {
+    const plain = generateAgentCompose('sci', 8652, '/home/u/.hermes-sci', IMAGE)
+    const joined = applySharedVpnToCompose(plain, 'sci', 8652, 'private')
+    const block = serviceBlock(joined, 'hermes-sci')
+    expect(block).toContain(AGENT_HEALTHCHECK)
+    expect(block).toContain('- API_SERVER_PORT=8652 # shared-vpn')
+  })
+})
+
+describe('DockerService reads Docker health', () => {
+  beforeEach(() => exec.fn.mockReset())
+
+  it('inspectState carries the health status when the container has a healthcheck', () => {
+    exec.fn.mockReturnValue(Buffer.from('true|running|0|2026-06-18T23:10:59Z|unhealthy'))
+    expect(new DockerService().inspectState('hermes-a')).toEqual({
+      running: true, status: 'running', restartCount: 0, startedAt: '2026-06-18T23:10:59Z', health: 'unhealthy',
+    })
+    const args = exec.fn.mock.calls[0][1] as string[]
+    expect(args.join(' ')).toContain('.State.Health')
+  })
+
+  it('inspectState has no health for a container without a healthcheck', () => {
+    exec.fn.mockReturnValue(Buffer.from('true|running|0|2026-06-18T23:10:59Z|'))
+    const s = new DockerService().inspectState('hermes-a')!
+    expect('health' in s).toBe(false)
+  })
+
+  it('inspectContainers carries the compose ps Health field', () => {
+    exec.fn.mockReturnValue(Buffer.from([
+      JSON.stringify({ Name: 'hermes-a', Service: 'hermes-a', State: 'running', Status: 'Up 2 minutes (unhealthy)', Health: 'unhealthy', Publishers: [] }),
+      JSON.stringify({ Name: 'hermes-b', Service: 'hermes-b', State: 'running', Status: 'Up 2 days', Health: '', Publishers: [] }),
+    ].join('\n')))
+    const [a, b] = new DockerService().inspectContainers('p')
+    expect(a.health).toBe('unhealthy')
+    expect('health' in b).toBe(false)
+  })
+
+  describe('waitAgentHealth', () => {
+    const URL = 'http://localhost:8642/health'
+    /** inspect answers in turn; the host-side curl always fails (the gateway listens on loopback in the container). */
+    const docker = (...inspect: string[]) => {
+      let i = 0
+      const calls: string[][] = []
+      exec.fn.mockImplementation((cmd: string, args: string[]) => {
+        calls.push([cmd, ...(args ?? [])])
+        if (cmd === 'sleep') return Buffer.from('')
+        if (cmd === 'curl') throw new Error('curl: (52) Empty reply from server')
+        return Buffer.from(inspect[Math.min(i++, inspect.length - 1)])
+      })
+      return calls
+    }
+
+    it('healthy once Docker says so, though the published port answers nothing', () => {
+      const calls = docker('true|running|0|t|starting', 'true|running|0|t|healthy')
+      expect(new DockerService().waitAgentHealth('hermes-a', URL, 30000)).toBe('healthy')
+      expect(calls.some((c) => c[0] === 'curl')).toBe(false)
+    })
+
+    it('unhealthy at once when Docker says unhealthy', () => {
+      docker('true|running|0|t|unhealthy')
+      expect(new DockerService().waitAgentHealth('hermes-a', URL, 30000)).toBe('unhealthy')
+    })
+
+    it('starting when the boot outlasts the wait', () => {
+      vi.useFakeTimers()
+      let now = 0
+      vi.setSystemTime(0)
+      exec.fn.mockImplementation((cmd: string) => {
+        if (cmd === 'sleep') { now += 2000; vi.setSystemTime(now); return Buffer.from('') }
+        return Buffer.from('true|running|0|t|starting')
+      })
+      expect(new DockerService().waitAgentHealth('hermes-a', URL, 30000)).toBe('starting')
+      vi.useRealTimers()
+    })
+
+    it('with no healthcheck, asks the published port as before', () => {
+      exec.fn.mockImplementation((cmd: string) => {
+        if (cmd === 'sleep') return Buffer.from('')
+        if (cmd === 'curl') return Buffer.from('{"status":"ok"}')
+        return Buffer.from('true|running|0|t|')
+      })
+      expect(new DockerService().waitAgentHealth('hermes-a', URL, 30000)).toBe('healthy')
+      expect(exec.fn.mock.calls.some((c) => c[0] === 'curl' && (c[1] as string[]).includes(URL))).toBe(true)
+    })
+  })
+})
+
+describe('HarnessService reports Docker health', () => {
+  let tmp: string
+  let storage: Storage
+  let docker: DockerService
+  let service: HarnessService
+  let composeFile: string
+
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-health-'))
+    vi.spyOn(os, 'homedir').mockReturnValue(tmp)
+    storage = new Storage(tmp)
+    docker = new DockerService()
+    service = new HarnessService(storage, docker, new AuditService(storage), new ConfigService(storage))
+    composeFile = path.join(tmp, 'docker-compose.yml')
+    fs.writeFileSync(composeFile, 'services: {}\n')
+    storage.write('settings.json', { hermesDir: tmp, dataDir: tmp, theme: 'light', composeFiles: [composeFile] })
+    storage.write('harnesses.json', [{ id: 'h_a', name: 'a', composeFile, serviceName: 'hermes-a' }])
+    vi.spyOn(docker, 'isAvailable').mockReturnValue(true)
+    vi.spyOn(docker, 'listComposeProjects').mockReturnValue([{ name: 'a', status: 'running', configFiles: [composeFile] }])
+    vi.spyOn(docker, 'getAllContainerStats').mockReturnValue({})
+    vi.spyOn(docker, 'listContainers').mockReturnValue([])
+    vi.spyOn(docker, 'restart').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  const container = (health?: 'healthy' | 'starting' | 'unhealthy') =>
+    vi.spyOn(docker, 'inspectContainers').mockReturnValue([{
+      name: 'hermes-a', service: 'hermes-a', state: 'running', status: 'Up 5 minutes', ports: [], composeFile,
+      ...(health ? { health } : {}),
+    }])
+  const state = (health: 'healthy' | 'starting' | 'unhealthy' | undefined, startedAt = new Date(Date.now() - 3_600_000).toISOString()) =>
+    vi.spyOn(docker, 'inspectState').mockReturnValue({ running: true, status: 'running', restartCount: 0, startedAt, ...(health ? { health } : {}) })
+
+  it('a running container whose healthcheck says unhealthy is listed unhealthy', () => {
+    container('unhealthy')
+    expect(service.list().find((h) => h.id === 'h_a')!.status).toBe('unhealthy')
+  })
+
+  it('starting is listed starting', () => {
+    container('starting')
+    expect(service.list().find((h) => h.id === 'h_a')!.status).toBe('starting')
+  })
+
+  it('healthy is listed running', () => {
+    container('healthy')
+    expect(service.list().find((h) => h.id === 'h_a')!.status).toBe('running')
+  })
+
+  it('no healthcheck: listed from container state, as before', () => {
+    container(undefined)
+    expect(service.list().find((h) => h.id === 'h_a')!.status).toBe('running')
+  })
+
+  it('"restart all running" still restarts an agent whose container runs but whose gateway does not answer', () => {
+    container('unhealthy')
+    expect(service.restartRunning({ force: true }).restarted).toEqual(['h_a'])
+  })
+
+  it('agentHealth: unhealthy, starting and healthy follow Docker health', () => {
+    state('unhealthy')
+    expect(service.agentHealth('h_a')).toMatchObject({ status: 'unhealthy', running: true })
+    state('starting')
+    expect(service.agentHealth('h_a')).toMatchObject({ status: 'starting', running: true })
+    // Healthy means the gateway answered, even seconds after a start.
+    state('healthy', new Date(Date.now() - 2000).toISOString())
+    expect(service.agentHealth('h_a')).toMatchObject({ status: 'healthy', running: true })
+  })
+
+  it('agentHealth with no healthcheck: the old rules (young = starting, else healthy)', () => {
+    state(undefined, new Date(Date.now() - 2000).toISOString())
+    expect(service.agentHealth('h_a').status).toBe('starting')
+    state(undefined)
+    expect(service.agentHealth('h_a').status).toBe('healthy')
+  })
+
+  it('createOverlay keeps the port it is given (the deploy has already published it)', async () => {
+    const o = await service.createOverlay({ name: 'deployed', port: 8642 })
+    expect(o.apiPort).toBe(8642)
+    expect(o.channel).toBe(':8642')
+  })
+})
+
+describe('containerUp', () => {
+  it('is true for every status of a running container and false otherwise', () => {
+    expect(['running', 'starting', 'unhealthy'].map((s) => containerUp(s as never))).toEqual([true, true, true])
+    expect(['idle', 'stopped', 'error', 'restarting'].map((s) => containerUp(s as never))).toEqual([false, false, false, false])
+  })
+})

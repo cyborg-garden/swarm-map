@@ -930,6 +930,33 @@ export function resolveApiBindHost(configured?: string): string {
 export const AGENT_PIDS_LIMIT = 2048
 
 /**
+ * The hermes service's Docker healthcheck (4-space indented), the same in
+ * every generated variant.
+ *
+ * The container can keep running after the gateway inside it has stopped, so
+ * container state alone does not say whether an agent works. The image has no
+ * HEALTHCHECK of its own. This one asks the gateway's unauthenticated /health
+ * from inside the container, where it listens: the image binds the API server
+ * to loopback by default (API_SERVER_HOST), so the host-published port reaches
+ * nothing and a check from the host cannot tell a live gateway from a dead
+ * one. The port is the one the gateway reads from its environment
+ * (API_SERVER_PORT, default 8642); `$$` is a literal `$` for compose, expanded
+ * by the shell in the container. On the shared VPN the check runs in the
+ * group's namespace and reaches the agent's own pinned port.
+ *
+ * The first boot installs dependencies and can take minutes, so failures in
+ * the start period do not count: a booting agent is "starting", and turns
+ * "healthy" at the first answer. After that, three missed checks in a row
+ * make it "unhealthy".
+ */
+export const AGENT_HEALTHCHECK = `    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null --max-time 5 http://127.0.0.1:$\${API_SERVER_PORT:-8642}/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 10m`
+
+/**
  * Render the hermes service's `deploy.resources.limits` block (4-space
  * indented): memory, cpus and the process-count limit.
  *
@@ -1057,6 +1084,7 @@ ${extraEnvLines}    ports:
       - ${agentDataDir}:/opt/data
 ${useStateVolume ? `      - ${stateVolumeName(agentName)}:/state
 ` : ''}${extraMountLines}    command: gateway
+${AGENT_HEALTHCHECK}
     cap_drop:
       - ALL
     cap_add:
@@ -1193,6 +1221,7 @@ ${extraEnvLines}    volumes:
       - ${agentDataDir}:/opt/data
 ${useStateVolume ? `      - ${stateVolumeName(agentName)}:/state
 ` : ''}${extraMountLines}    command: gateway
+${AGENT_HEALTHCHECK}
     cap_drop:
       - ALL
     cap_add:
