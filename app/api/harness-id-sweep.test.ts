@@ -159,6 +159,7 @@ const OTHER_FIELDS: Record<string, string> = {
   './cascades/[name]/route.ts': 'chain entries name',
   './cascades/route.ts': 'chain entries name overwrite sourceHarness',
   './fleet/analytics/route.ts': '?days',
+  './fleet/chat-updates/route.ts': 'level',
   './fleet/discord-thread-posture/route.ts': '?adapterDefault',
   './fleet/model-updates/apply/route.ts': 'from provider to',
   './fleet/model-updates/check/route.ts': 'apply',
@@ -242,6 +243,7 @@ const NO_AGENT_ID = new Set([
   './cascades/[name]/route.ts',
   './cascades/route.ts',
   './fleet/analytics/route.ts',
+  './fleet/chat-updates/route.ts',
   './fleet/daily-limits/route.ts',
   './fleet/discord-allowed-bot-roles/route.ts',
   './fleet/discord-approver-roles/route.ts',
@@ -563,7 +565,7 @@ describe('the body fields each route reads are all declared', () => {
     ]
     for (const [src, want] of cases) expect(bodyFields(src), src).toEqual(want)
     expect(passesWholeBody('services.keys.add(body)')).toBe(true)
-    expect(passesWholeBody('services.config.updateSettings(body)')).toBe(true)
+    expect(passesWholeBody('services.tools.update(id, body)')).toBe(true)
     expect(passesWholeBody('save({ ...body, id })')).toBe(true)
     expect(passesWholeBody('for (const [k, v] of Object.entries(body as object)) {}')).toBe(true)
     expect(passesWholeBody('const { a } = body\nuse(body.b)')).toBe(false)

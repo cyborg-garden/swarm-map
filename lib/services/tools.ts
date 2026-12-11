@@ -8,7 +8,7 @@ import { agentDataDir } from '@/lib/agent-identity'
 
 const TOOLS_FILE = 'tools.json'
 
-// Tool overrides stored by user (risk level, reviewed flag)
+// Tool overrides read from tools.json (risk level, reviewed flag). The file is edited by hand.
 type ToolOverride = Pick<Tool, 'id' | 'risk' | 'reviewed'>
 // A stored row as read back: a hand-edited row may leave out risk or reviewed.
 type ToolOverrideRow = Pick<Tool, 'id'> & Partial<ToolOverride>
