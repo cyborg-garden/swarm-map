@@ -47,8 +47,8 @@ Two orthogonal axes per artifact:
 **Artifact = self-contained unit.** Contract-conformant: a directory plugin needs
 `plugin.yaml` + `__init__.py` exposing `register(ctx)` (per the runtime loader
 `hermes-agent-mt/hermes_cli/plugins.py`). A plugin ships **co-located with its
-paired skill** (a package's `hermes-plugin/` + `hermes-skill/` directories side by side
-are the reference). Tools live inside plugins; MCP servers are referenced, not copied.
+paired skill** (the `hermes-plugin/` + `hermes-skill/` pair in
+[`usecase-package-template`](https://github.com/cyborg-garden/usecase-package-template) is the reference). Tools live inside plugins; MCP servers are referenced, not copied.
 
 **Repo unit = per-artifact** (or one repo for a tightly-paired plugin+skill).
 Group only where already natural (a use-case package with its own engine stays one repo). Rationale:
@@ -220,5 +220,5 @@ cleanliness, timed to the MT launch.
 - `lib/templates/config-yaml.ts`: `mcp_servers` block generation.
 - `lib/services/tools.ts`: skill-dir-derived tool discovery.
 - `app/api/harnesses/[id]/policy/route.ts`: the `swarm_map_policy` runtime contract.
-- Reference: `<package>/hermes-plugin/` + `<package>/hermes-skill/` (contract-conformant co-location).
+- Reference: `hermes-plugin/` + `hermes-skill/` in [`usecase-package-template`](https://github.com/cyborg-garden/usecase-package-template) (contract-conformant co-location).
 - Runtime loader: `hermes-agent-mt/hermes_cli/plugins.py`.
