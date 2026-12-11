@@ -117,8 +117,9 @@ function expandPath(p: string): string {
 // --- compose parsing --------------------------------------------------------
 
 /**
- * Read the FIRST service key, its build context, and its container_name out of
- * a standalone compose file.
+ * Read the agent's service key (the first service that is not a one-shot init
+ * service), its build context, and its container_name out of a standalone
+ * compose file.
  *
  * Deliberately NOT reusing harness-compose's readComposeBuildContext: that one
  * anchors on `^  hermes-[\w.-]+:` and therefore returns null for a service
@@ -139,9 +140,12 @@ export function readComposeService(compose: string): {
   const servicesIdx = lines.findIndex((l) => /^services:\s*$/.test(l))
   if (servicesIdx < 0) return none
 
-  const svcIdx = lines.findIndex(
-    (l, i) => i > servicesIdx && /^ {2}[A-Za-z0-9][\w.-]*:\s*$/.test(l),
-  )
+  // The generators list their one-shot init services before the agent's own;
+  // the first service that is not one of those is the agent. A file holding
+  // only init services reads as its first service.
+  const isService = (l: string, i: number) => i > servicesIdx && /^ {2}[A-Za-z0-9][\w.-]*:\s*$/.test(l)
+  const agentIdx = lines.findIndex((l, i) => isService(l, i) && !/^ {2}(state-init|user-init)-/.test(l))
+  const svcIdx = agentIdx >= 0 ? agentIdx : lines.findIndex(isService)
   if (svcIdx < 0) return none
 
   const service = lines[svcIdx].trim().replace(/:$/, '')

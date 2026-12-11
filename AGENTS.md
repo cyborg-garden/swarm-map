@@ -105,6 +105,17 @@ Each agent gets `~/.hermes-{name}/` containing:
 - `memories/` — agent memory files
 - `skills/` — installed tools/skills (discovered by Swarm Map)
 
+### Agent User on a Native Linux Engine
+
+A deployed agent's container has a read-only root filesystem and runs its gateway as the image's `hermes` user. On a native Linux Docker engine the data dir's ownership is real, so that user has to be on the uid of the Swarm Map process. The image moves the user with `usermod` at boot, which needs a writable `/etc`. So on a native Linux engine (`engineIsNativeLinux` in `lib/services/state-volume.ts`) the deploy adds a one-shot `user-init-<name>` service: it runs the image the agent runs, moves the user in its own filesystem, and writes `passwd` and `group` into `<dataDir>/compose/<name>/user-init/`. The agent mounts those two files read-only over `/etc/passwd` and `/etc/group`. Other engines get no such service.
+
+- The uid and gid are in the compose file, as `HERMES_UID`/`HERMES_GID` in the `environment:` of every service that has them (the agent, `user-init-<name>`, and `state-init-<name>` when there is one), where they outrank the agent's `.env`. To move an agent to another uid, change them in each of those.
+- The service has no network, no env_file, no data dir and one capability (`DAC_OVERRIDE`, to write the two files, which belong to the Swarm Map user).
+- With a `build:` source it runs the image the hermes service builds (`${COMPOSE_PROJECT_NAME}-hermes-<name>`, `pull_policy: never`), so rebuilding the hermes service is enough.
+- The two files must exist before any container starts, or Docker creates directories in their place. The deploy creates them, and `DockerService.restart` and `start` put them back when missing (`ensureUserInitFilesForCompose`); a quick restart then becomes stop + up, so the service runs again.
+
+Details: `userInitService` in `lib/services/harness-compose.ts`.
+
 ### Agent Identity
 
 An agent's fleet id, compose service, container and data folder are all derived from its name, in `lib/agent-identity.ts`: `scout-alpha` is `h_scout_alpha`, `hermes-scout-alpha` and `~/.hermes-scout-alpha`. Call its functions; never write `'h_' + name.replace(...)`, `id.replace(/^h_/, ...)` or a `.hermes-<name>` join inline. A guard in `lib/__tests__/agent-identity-sites.test.ts` reads every `.ts`, `.tsx` and `.mjs` file under `app/`, `lib/` and `scripts/` line by line and fails on the inline forms it lists. It is a pattern match, not a proof: when a new spelling turns up, add it to the guard's rules. A line that only looks like a conversion (a CSS slug, an image tag) ends with `// identity-guard: ok <reason>`.

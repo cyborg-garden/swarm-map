@@ -139,6 +139,24 @@ export function engineNeedsStateVolume(
   return { use: false, reason: 'native-linux' }
 }
 
+/**
+ * True when the Docker engine runs on this host's own Linux kernel, by the
+ * same reading as the state-volume decision above: anything that cannot be
+ * shown to be native is not. On such an engine a bind mount keeps the host's
+ * file ownership, so a container process has to run as the uid that owns the
+ * mounted directory.
+ *
+ * `hostInfo` is called only when Node itself runs on Linux. If it throws, the
+ * engine is unknown.
+ */
+export function engineIsNativeLinux(opts: {
+  hostInfo: () => DockerHostInfo | null | undefined
+  /** Defaults to process.platform; a parameter so tests can cover every host. */
+  platform?: NodeJS.Platform
+}): boolean {
+  return decide({ hostInfo: opts.hostInfo, platform: opts.platform }).reason === 'native-linux'
+}
+
 /** Where an agent's data dir says its databases are. */
 export type StateVolumeLayout =
   /** A DB path is a symlink into /state: the live databases are on the volume. */

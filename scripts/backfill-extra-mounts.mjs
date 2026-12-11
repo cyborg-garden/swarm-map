@@ -141,11 +141,12 @@ import { fileURLToPath } from 'node:url'
  * it twice, and docker refuses a duplicate target — the regeneration this
  * script exists to make safe would instead fail outright. Duplicating /opt/data
  * is the likely mistake, since the state-init sidecar mounts it too.
+ * /etc/passwd and /etc/group are the deploy generator's user-init mounts.
  */
-const GENERATED_TARGETS = new Set(['/opt/data', '/state'])
+const GENERATED_TARGETS = new Set(['/opt/data', '/state', '/etc/passwd', '/etc/group'])
 
 /** Services that are generator-owned scaffolding, not the agent itself. */
-const IGNORED_SERVICE_RE = /^state-init-/
+const IGNORED_SERVICE_RE = /^(state-init|user-init)-/
 
 /** Mirrors checkMounts() in lib/services/harness-compose.ts. Keep in sync. */
 function validateMount(m, where) {

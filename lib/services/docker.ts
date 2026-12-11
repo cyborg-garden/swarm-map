@@ -6,6 +6,7 @@ import path from 'path'
 import type { RestartMode } from '@/lib/types'
 import type { DockerHostInfo } from './state-volume'
 import { invalidateFleetDrift } from './fleet-drift-cache'
+import { ensureUserInitFilesForCompose } from './harness-compose'
 
 const execFileAsync = promisify(execFile)
 
@@ -625,6 +626,12 @@ export class DockerService {
   private runRestart(composeFile: string, service: string, mode: RestartMode, projectName?: string, buildSource?: string | null): void {
     const projArgs = projectName ? ['-p', projectName] : []
 
+    // A compose file with the user-init service bind-mounts two files, which
+    // have to exist before any container starts (ensureUserInitFiles). True
+    // when one was missing and has been put back empty: user-init then has to
+    // run before the agent, which only `up` makes it do.
+    const userFilesWereMissing = ensureUserInitFilesForCompose(composeFile)
+
     // For modes that run `--build`, sync the local source to the code it's
     // supposed to build FIRST. Throws (fail loud) rather than shipping stale.
     //
@@ -686,8 +693,9 @@ export class DockerService {
     switch (mode) {
       case 'quick': {
         // Plain restart: never (re)creates containers, so state-init does not
-        // run — no stop needed.
-        detach(['compose', ...projArgs, '-f', composeFile, 'restart', service])
+        // run — no stop needed. The one exception: user-init has to run again.
+        if (userFilesWereMissing) chainDetached([stopArgs, upArgs])
+        else detach(['compose', ...projArgs, '-f', composeFile, 'restart', service])
         break
       }
       case 'recreate': {
@@ -723,6 +731,7 @@ export class DockerService {
   }
 
   start(composeFile: string, service: string): void {
+    ensureUserInitFilesForCompose(composeFile)
     this.mutating(() => execFileSync('docker', ['compose', '-f', composeFile, 'up', '-d', service], {
       stdio: 'pipe',
       timeout: 60000,

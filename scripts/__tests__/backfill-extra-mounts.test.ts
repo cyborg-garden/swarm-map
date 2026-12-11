@@ -17,6 +17,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { ExtraMount } from '@/lib/types'
 import { generateStandaloneCompose } from '@/lib/services/harness-compose'
+import { generateAgentCompose } from '@/lib/services/agent-deploy-templates'
 import { buildPlan as buildPlanUntyped, applyPlan, readMountScalar as readMountScalarUntyped, splitMountSpec } from '../backfill-extra-mounts.mjs'
 
 const readMountScalar = readMountScalarUntyped as (item: string) => string | null
@@ -187,6 +188,40 @@ describe('backfill planner', () => {
     writeHome({ x: compose }, [{ id: 'h_x', name: 'x' }])
     const plan = buildPlan({ hsmHome: home })
     expect(plan.refusals.join('\n')).toMatch(/long-syntax mount/)
+  })
+
+  // A deploy on a native Linux engine: the two /etc mounts are the generator's
+  // own, like /opt/data, and are never recorded as extra mounts.
+  it('a generated compose file with the user-init service: its /etc mounts are generated, not extra', () => {
+    const compose = generateAgentCompose('x', 8642, '/data/x', { image: 'ghcr.io/x:latest' }, {
+      useStateVolume: false, userInitDir: '/hsm/compose/x/user-init', googleMcpDir: '/src/google-mcp',
+    })
+    writeHome({ x: compose }, [{ id: 'h_x', name: 'x', serviceName: 'hermes-x' }])
+    const plan = buildPlan({ hsmHome: home })
+    expect(plan.refusals).toEqual([])
+    expect(plan.agents[0].service).toBe('hermes-x')
+    expect(plan.agents[0].additions.map((m: Addition) => m.containerPath)).toEqual(['/opt/google-multiplayer-mcp', '/opt/google/tokens'])
+  })
+
+  it('ignores the user-init service and reads the agent service', () => {
+    const compose = `services:
+  user-init-x:
+    image: busybox
+    volumes:
+      - /hsm/compose/x/user-init:/out
+  agent:
+    container_name: hermes-x
+    volumes:
+      - /data/x:/opt/data
+      - /src/google-mcp:/opt/google-multiplayer-mcp:ro
+    command: gateway
+`
+    // No serviceName recorded and no hermes-x service: found by elimination.
+    writeHome({ x: compose }, [{ id: 'h_x', name: 'x' }])
+    const plan = buildPlan({ hsmHome: home })
+    expect(plan.refusals).toEqual([])
+    expect(plan.agents[0].service).toBe('agent')
+    expect(plan.agents[0].additions.map((m: Addition) => m.containerPath)).toEqual(['/opt/google-multiplayer-mcp'])
   })
 
   it('ignores the state-init sidecar and reads the agent service', () => {

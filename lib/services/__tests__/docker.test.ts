@@ -1,7 +1,10 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import fs from 'fs'
+import os from 'os'
+import path from 'path'
 import { DockerService, HOST_INFO_TIMEOUT_MS } from '../docker'
+import { generateAgentCompose } from '../agent-deploy-templates'
 
 // DockerService is shell-free: it invokes execFileSync/spawn with an argv array
 // (see docker-injection.test.ts for the security property). These tests mock
@@ -486,6 +489,62 @@ describe('DockerService', () => {
       docker.start('/c.yml', 'svc')
       const argv = mockExecFileSync.mock.calls[0][1] as string[]
       expect(argv).toEqual(['compose', '-f', '/c.yml', 'up', '-d', 'svc'])
+    })
+  })
+
+  // A compose file with the user-init service bind-mounts two files. If they
+  // are missing at a later start, Docker creates directories in their place,
+  // so every path that starts an agent puts them back first.
+  describe('user-init files are put back before an agent starts', () => {
+    let dir: string
+    let composeFile: string
+    const files = () => fs.readdirSync(path.join(dir, 'user-init')).sort()
+    const spawned = () => mockSpawn.mock.calls.map((c) => (c[1] as string[]).filter((a) => ['restart', 'stop', 'up', 'build'].includes(a)).join(' '))
+
+    beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-docker-userinit-'))
+      composeFile = path.join(dir, 'docker-compose.yml')
+      fs.writeFileSync(composeFile, generateAgentCompose('sci', 8642, '/home/u/.hermes-sci', { image: 'ghcr.io/x:latest' }, {
+        useStateVolume: false, userInitDir: path.join(dir, 'user-init'),
+      }))
+    })
+    afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }) })
+
+    it.each(['recreate', 'rebuild', 'purge'] as const)('%s: creates the missing files, same steps as ever', (mode) => {
+      docker.restart(composeFile, 'hermes-sci', mode)
+      expect(files()).toEqual(['group', 'passwd'])
+      expect(spawned()[0]).toBe(mode === 'recreate' ? 'stop' : 'build')
+    })
+
+    it('start(): creates the missing files before `up`', () => {
+      mockExecFileSync.mockImplementationOnce(() => { expect(files()).toEqual(['group', 'passwd']); return Buffer.from('') })
+      docker.start(composeFile, 'hermes-sci')
+      expect(mockExecFileSync).toHaveBeenCalledTimes(1)
+    })
+
+    it('quick with the files missing: stop then up, so user-init runs and fills them', () => {
+      docker.restart(composeFile, 'hermes-sci', 'quick')
+      expect(files()).toEqual(['group', 'passwd'])
+      expect(spawned()).toEqual(['stop'])
+      fireExit(0, 0)
+      expect(spawned()).toEqual(['stop', 'up'])
+    })
+
+    it('quick with the files in place: a plain restart, files untouched', () => {
+      fs.mkdirSync(path.join(dir, 'user-init'))
+      fs.writeFileSync(path.join(dir, 'user-init', 'passwd'), 'hermes:x:1000:1000::/opt/data:/bin/sh\n')
+      fs.writeFileSync(path.join(dir, 'user-init', 'group'), 'hermes:x:1000:\n')
+      docker.restart(composeFile, 'hermes-sci', 'quick')
+      expect(spawned()).toEqual(['restart'])
+      expect(fs.readFileSync(path.join(dir, 'user-init', 'passwd'), 'utf-8')).toBe('hermes:x:1000:1000::/opt/data:/bin/sh\n')
+    })
+
+    it('a compose file without the service: nothing is created', () => {
+      fs.writeFileSync(composeFile, generateAgentCompose('sci', 8642, '/home/u/.hermes-sci', { image: 'ghcr.io/x:latest' }))
+      docker.restart(composeFile, 'hermes-sci', 'quick')
+      docker.start(composeFile, 'hermes-sci')
+      expect(fs.readdirSync(dir)).toEqual(['docker-compose.yml'])
+      expect(spawned()).toEqual(['restart'])
     })
   })
 
