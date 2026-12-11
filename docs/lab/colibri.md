@@ -39,7 +39,7 @@ The code is `lib/door/connectors/colibri.ts`. The surface id is `colibri`.
 
 | Rule | What the connector does |
 |---|---|
-| Room-scoped session | It signs in with a session whose scope names its one room: one community, one channel key, of the room's collections only messages and reactions, and of the actions only `read`, `create` and `delete`, all named in the scope. The connector reads, makes records of its own and removes them; it never changes a record, so `update` is not among them, and a session that leaves out any of the three is refused, since the agent would start and then fail at every post. A scope that names no collection or no action for the room (no action named is every action), or carries a part or an action the connector does not know, is not read as harmless: it is refused. A session with a wider scope, with no scope, or without a key binding is not used, and `connect()` fails. It may also hold read access to the community's members space, for roles, and nothing else. A session that carries a right to manage any room is not used. |
+| Room-scoped session | It signs in with a session whose scope names its one room: one community, one channel key, of the room's collections only messages and reactions, and of the actions only `read`, `create` and `delete`, all named in the scope. The connector reads, makes records of its own and removes them; it never changes a record, so `update` is not among them, and a session that leaves out any of the three is refused, since the agent would start and then fail at every post. A scope that names no collection or no action for the room (no action named is every action), or carries a part or an action the connector does not know, is not read as harmless: it is refused. A session with a wider scope, with no scope, or without a key binding is not used, and `connect()` fails. It may also hold read access to the community's members space, for roles, and nothing else. Its scope there names member records alone, since a part that names no collection carries every collection of its space type. The connector uses only member records; it still fetches every record in that space, roles and labels among them, to check the whole against the space's commit. A session that carries a right to manage any room is not used. |
 | Confirmed posts | After a write it checks that the room lists this account as a writer and that the record is there with the content hash the server returned. A write that is not confirmed is taken back and the post fails. The error says what is in the room: see Posting. |
 | Listed writers only | It asks only for the repos the room lists as writers. A record in any other repo is never fetched. The room's list says who writes now and not since when, so the connector keeps the time of each look at the list. An account that turns up on the list is new to it, and two bounds apply to what it wrote before. A count is the real bound: of a new writer's records only the newest `newWriterBacklog` (20 unless set) are handed on, whatever any clock says. A time is an advisory bound on top: records older than the last look that did not show the account, less `listingSlackMs` (five minutes unless set), are left out, by the member server's own word for when they were written. Guaranteed: everything a member writes after the first look that shows it is delivered. Of what it wrote before that look, at most `newWriterBacklog` records are delivered, the newest ones. Every record left out by either bound is logged as a count and added to `status().dropped` (`byFloor`, `byCap`). Neither bound applies to a change to a message that was handed on: its edit or its removal is always passed. |
 | One writer at a time | Each writer is read on its own, eight at once at most. A read of the room waits `readWaitMs` (two seconds, or `requestTimeoutMs` if that is less) for them and then hands on what has come; a read still under way carries on and is handed on by a later read of the room. A writer whose server took longer than that is read in a lane of its own, two at a time, until it answers in time again. A member's server that fails or never answers delays its own writers. It holds one read slot until its time limit, and never more than half the slots of a lane once it has failed three times in a row. A writer's place moves only after a listener has been handed what was read. A reaction holds up nothing: the records read with it are handed on at once. |
@@ -438,7 +438,7 @@ never the sentence.
 | `no-grant` | The grant file or the key file is not there: nobody has signed in as the agent |
 | `secret-files` | One of the two files, or their folder, is not a fit place for a secret |
 | `key-unreadable` | The key file does not read as a key |
-| `old-client` | The stored grant was issued under another name than this config makes: another room, or a grant from before the actions were named |
+| `old-client` | The stored grant was issued under another name than this config makes: another room, or another scope than is asked for now |
 | `locked` | Another process holds the grant, or the lock beside it cannot be read |
 | `sign-in-refused` | The account's server refused the sign-in |
 | `scope` | The session is not one the agent can run on: more, less, or unbound |
@@ -567,7 +567,8 @@ link where the next write lands. The commands and the store refuse such a folder
 - **What it asks for.** The config's one room: to read it, and to make and remove messages and
   reactions there. Each action is written once, as `action=read&action=create&action=delete`; a
   scope that names no action carries all four, `update` among them, and the connector never
-  changes a record. And read access to the community's members space, for roles. Nothing wider,
+  changes a record. And read access to the member records of the community's members space,
+  for roles, named as `collection=social.colibri.beta.member`. Nothing wider,
   and no right to manage a room. It is the scope under Room-scoped session in The rules it keeps.
 - **Who asks.** A loopback public client, named by the scope:
   `http://localhost?redirect_uri=...&scope=...`. Whoever signs in with the grant later builds
@@ -595,11 +596,11 @@ link where the next write lands. The commands and the store refuse such a folder
   is kept only when it is bound to the key, its `sub` is the config's `did`, and its scope is
   the one that was asked: no more and no less. It passes the connector's own `scopeProblem()`.
   It has one part for the room, which names messages and reactions, both, and the three
-  actions, no more. It has one part for the members space, read-only, with no collection but member
-  records. A scope with less is refused too, with a line that says what the agent could not
-  do: post, react, or know who holds which role. A grant that fails any of these is ended at
-  the server and nothing is written. The command says which check failed, and whether the
-  grant was ended.
+  actions, no more. It has one part for the members space, read-only, which names member
+  records and no other collection. A scope with less is refused too, with a line that says
+  what the agent could not do: post, react, or know who holds which role. A grant that fails
+  any of these is ended at the server and nothing is written. The command says which check
+  failed, and whether the grant was ended.
 - **A crash at the wrong moment.** Between the server issuing the grant and the two files being
   written there is a moment in which a crash leaves a grant that is issued, not stored and not
   ended. Nothing on this machine holds it then. To clear it, remove this app's access in the
@@ -776,10 +777,13 @@ that lets go of the lock and keeps the grant; and the status file.
 against a real AT Protocol stack on this machine: a room-pinned sign-in, a person's message
 with its facts, a message with a file attached, a confirmed post, edits, deletes, reactions,
 paging, a member whose records and log are cleared, a refused write outside the room, removal from the room, an ended grant, refused wide
-and managing sessions, and reads of one member through a stand-in that changes answers. It is
+and managing sessions, a members space asked for with no collection named and refused when the
+server writes out every collection of its type, roles read from a members space that also holds
+role and label records, and reads of one member through a stand-in that changes answers. It is
 outside the default suite and runs only when `COLIBRI_STACK_NET` names the file the local stack
 wrote. With `COLIBRI_STACK_LEXICONS` naming the `lexicons` folder of Colibri's lexicon package,
-the space types and records it publishes are Colibri's own. `lib/door/testing/colibri-stack.ts`
+the space types and records it publishes are Colibri's own; without it, stand-ins, whose members
+space type declares the same three collections as Colibri's. `lib/door/testing/colibri-stack.ts`
 holds its set-up, which obtains a grant with no browser for throwaway accounts.
 
 `lib/door/__tests__/colibri-consent.stack.test.ts` runs the same way against the same stack:
@@ -788,7 +792,7 @@ stored grant and key, the launcher's start on that grant (an account that has ne
 in the room; the next start posts nothing more, hears a person, posts the reply as a record in
 the room, and keeps the status file in step), and `revoke`, after which the grant signs in no more. The person's yes at
 the consent page is given over HTTP by the same set-up. The server answers with the scope that
-was asked, with the members space written out with the collections of its type.
+was asked.
 
 ```sh
 COLIBRI_STACK_NET=/path/to/net.json COLIBRI_STACK_LEXICON_PASSWORD=... npm run colibri:stack

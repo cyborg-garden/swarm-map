@@ -331,7 +331,8 @@ export const ROOM_ACTIONS: readonly string[] = ['read', 'create', 'delete']
  * community, one channel key, of its collections only messages and
  * reactions, and of the actions only reading, making and removing, all named
  * in the scope. A part or an action that is not known here is refused. `readOnly` lists spaces the session may also
- * read (the members space), and may not write.
+ * read (the members space), and may not write: of what such a space holds only member records,
+ * named in the scope.
  */
 export function scopeProblem(scope: string, space: string, readOnly: string[] = []): string | undefined {
   const tokens = scope.split(/\s+/).filter((t) => t !== '')
@@ -369,8 +370,11 @@ export function scopeProblem(scope: string, space: string, readOnly: string[] = 
       continue
     }
     const actions = q.getAll('action')
-    if (readOnly.includes(ref) && actions.length > 0 && actions.every((a) => a === 'read')) continue
-    return 'the session reaches a room other than its own'
+    if (!readOnly.includes(ref) || actions.length === 0 || actions.some((a) => a !== 'read')) return 'the session reaches a room other than its own'
+    // What it may read there must be named: a scope that names no collection carries every one its space type declares.
+    const reads = q.getAll('collection')
+    if (reads.length === 0) return 'the session does not name what it may read in the members space, which gives it all of it'
+    if (reads.some((c) => c !== MEMBER)) return 'the session reaches more of the members space than its member records'
   }
   return pinned ? undefined : 'the session is not pinned to its room'
 }

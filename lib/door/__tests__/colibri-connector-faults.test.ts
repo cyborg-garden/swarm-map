@@ -1109,7 +1109,7 @@ describe('Colibri connector: stopping, limits and what is held', () => {
     const room = 'at:space/did:plc:org/social.colibri.beta.channel.text/general'
     const members = 'at:space/did:plc:org/social.colibri.beta.community.members/self'
     const own = `space:social.colibri.beta.channel.text?authority=did:plc:org&skey=general&collection=${MESSAGE}&action=read&action=create&action=delete`
-    const read = 'space:social.colibri.beta.community.members?authority=did:plc:org&skey=self&action=read'
+    const read = `space:social.colibri.beta.community.members?authority=did:plc:org&skey=self&collection=${MEMBER}&action=read`
     expect(scopeProblem(`atproto ${own} ${read}`, room, [members])).toBeUndefined()
     expect(scopeProblem(`atproto ${own}&manage=members ${read}`, room, [members])).toBe('the session carries a right to manage a room')
     expect(scopeProblem(`atproto ${own} ${read}&manage=members`, room, [members])).toBe('the session carries a right to manage a room')
@@ -1333,11 +1333,21 @@ describe('Colibri connector: found against real servers', () => {
     expect(asked).toBeGreaterThanOrEqual(3)
   })
 
-  it('[scoped auth] a grant comes back with its scope written out in full, as a real server writes it, and is still taken as pinned', async () => {
+  it('[scoped auth] a grant comes back with its scope as it was asked, member records named, and is taken as pinned', async () => {
     const b = await start()
     const scope = b.fake.grantedScopes[b.fake.grantedScopes.length - 1]
-    expect(scope).toBe(`atproto space:social.colibri.beta.channel.text?authority=${b.org}&skey=garden&collection=${MESSAGE}&collection=${REACTION}&action=read&action=create&action=delete space:social.colibri.beta.community.members?authority=${b.org}&skey=self&collection=social.colibri.beta.label&collection=${MEMBER}&collection=social.colibri.beta.role&action=read`)
+    expect(scope).toBe(`atproto space:social.colibri.beta.channel.text?authority=${b.org}&skey=garden&collection=${MESSAGE}&collection=${REACTION}&action=read&action=create&action=delete space:social.colibri.beta.community.members?authority=${b.org}&skey=self&collection=${MEMBER}&action=read`)
     expect(scopeProblem(scope, b.room, [b.fake.membersSpace(b.org)])).toBeUndefined()
+  })
+
+  it('[scoped auth] a grant that names no collection in the members space comes back with every collection of its type, and is not used', async () => {
+    const bench = colibriBench()
+    const bare = bench.scope.replace(`&collection=${MEMBER}&action=read`, '&action=read')
+    expect(bare).not.toBe(bench.scope)
+    const token = bench.fake.grant(bench.agent, bare)
+    const b = await startConnector({ bench, connect: false })
+    await expect(b.connector.connect({ token })).rejects.toThrow('colibri: the session reaches more of the members space than its member records')
+    expect(b.fake.grantedScopes[b.fake.grantedScopes.length - 1]).toMatch(/community\.members\?authority=[^&]+&skey=self&collection=social\.colibri\.beta\.label&collection=social\.colibri\.beta\.member&collection=social\.colibri\.beta\.role&action=read$/)
   })
 })
 

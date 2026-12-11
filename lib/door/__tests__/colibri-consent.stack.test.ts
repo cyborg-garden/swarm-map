@@ -15,7 +15,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { ConnectorEvent, ConnectorInbound } from '../connector.ts'
 import { consentClientId, consentScope, endGrant, grantScopeProblem, membersSpaceOf, obtainConsent } from '../connectors/colibri-consent.ts'
 import { createColibriHttpTransport } from '../connectors/colibri-http.ts'
-import { createColibriConnector, MEMBERS_SPACE_TYPE, MENTION, MESSAGE, scopeProblem, type ColibriTransport } from '../connectors/colibri.ts'
+import { createColibriConnector, MEMBER, MEMBERS_SPACE_TYPE, MENTION, MESSAGE, scopeProblem, type ColibriTransport } from '../connectors/colibri.ts'
 import { createDoor } from '../door.ts'
 import { createReceiptLog } from '../receipts.ts'
 import { createSanitizer } from '../sanitizer.ts'
@@ -51,15 +51,15 @@ describe.skipIf(!netPath)('Colibri consent on a real local stack', () => {
   }
 
   /**
-   * The scope the server answers with is the one asked for and nothing more. The server writes the
-   * members space out with the collections of its type; the room's part comes back as it was sent.
+   * The scope the server answers with is the one asked for and nothing more: the room's part as it
+   * was sent, and the members space read-only, for its member records alone.
    */
   const oneRoom = (scope: string): void => {
     const [base, roomPart, membersPart, ...more] = scope.split(' ')
     const asked = consentScope(room).split(' ')
     expect([base, roomPart, more]).toEqual(['atproto', asked[1], []])
     const q = new URLSearchParams(membersPart.slice(membersPart.indexOf('?') + 1))
-    expect([membersPart.slice(0, membersPart.indexOf('?')), q.getAll('authority'), q.getAll('skey'), q.getAll('action'), q.has('manage')]).toEqual([`space:${MEMBERS_SPACE_TYPE}`, [org.did], ['self'], ['read'], false])
+    expect([membersPart.slice(0, membersPart.indexOf('?')), q.getAll('authority'), q.getAll('skey'), q.getAll('collection'), q.getAll('action'), q.has('manage')]).toEqual([`space:${MEMBERS_SPACE_TYPE}`, [org.did], ['self'], [MEMBER], ['read'], false])
     expect(scopeProblem(scope, room, [membersSpaceOf(room)])).toBeUndefined()
     expect(grantScopeProblem(scope, room)).toBeUndefined()
   }

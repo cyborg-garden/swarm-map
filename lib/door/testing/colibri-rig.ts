@@ -7,7 +7,7 @@ import { applyPatch, loadFixturePolicy } from '../../../conformance/scenarios/lo
 import { withHash } from '../../core/policy/canonical.ts'
 import type { PolicyRecord } from '../../core/policy/types.ts'
 import type { ConnectorEvent } from '../connector.ts'
-import { createColibriConnector, MEMBERS_SPACE_TYPE, MESSAGE, REACTION, type ColibriConnector, type ColibriOptions } from '../connectors/colibri.ts'
+import { createColibriConnector, MEMBER, MEMBERS_SPACE_TYPE, MESSAGE, REACTION, type ColibriConnector, type ColibriOptions } from '../connectors/colibri.ts'
 import { createDoor, type Door, type DoorOptions } from '../door.ts'
 import type { Capabilities } from '../protocol.ts'
 import { createReceiptLog, type ReceiptLog } from '../receipts.ts'
@@ -63,7 +63,7 @@ export function colibriBench(env: Record<string, string | undefined> = process.e
   fake.setMember(members, agent, { write: false })
   fake.setRoles(org, root, [STAFF_ROLE])
   fake.setRoles(org, alice, [])
-  const scope = `atproto space:social.colibri.beta.channel.text?authority=${org}&skey=garden&collection=${MESSAGE}&collection=${REACTION}&action=read&action=create&action=delete space:${MEMBERS_SPACE_TYPE}?authority=${org}&skey=self&action=read`
+  const scope = `atproto space:social.colibri.beta.channel.text?authority=${org}&skey=garden&collection=${MESSAGE}&collection=${REACTION}&action=read&action=create&action=delete space:${MEMBERS_SPACE_TYPE}?authority=${org}&skey=self&collection=${MEMBER}&action=read`
   const token = fake.grant(agent, scope)
   assertFakeColibri({ token, nonce: fake.nonce, did: agent }, env)
   return { fake, org, agent, root, alice, bob, otherBot, mallory, room, other, scope, token }
