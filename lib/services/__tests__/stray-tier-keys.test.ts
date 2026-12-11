@@ -85,8 +85,6 @@ describe('a tools.json row with an allowedTiers key', () => {
     const agentDir = path.join(home, '.hermes-heron')
     fs.mkdirSync(agentDir, { recursive: true })
     fs.writeFileSync(path.join(agentDir, 'config.yaml'), 'mcp_servers:\n  github:\n    command: fake\n')
-    // update() reads back through the default agent list.
-    vi.stubEnv('SWARM_MAP_DEFAULT_HARNESSES', 'heron')
     const tools = new ToolsService(storage)
 
     const [found] = tools.list(['heron'])
@@ -105,9 +103,5 @@ describe('a tools.json row with an allowedTiers key', () => {
     // A row with one field applies that one.
     storage.write('tools.json', [{ id: found.id, reviewed: false }])
     expect(tools.list(['heron'])[0]).toStrictEqual({ ...found, reviewed: false })
-
-    const updated = tools.update(found.id, { risk: 3, reviewed: true })
-    expect(updated).toMatchObject({ risk: 3, reviewed: true })
-    expect(updated).not.toHaveProperty('allowedTiers')
   })
 })

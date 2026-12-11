@@ -450,7 +450,7 @@ process, and Save starts it again as one.
 - No secret entry. The two files are made by hand, as the runbook says.
 - No changing an agent's harness or name after it is made.
 - No adopting an agent that was started from the command line.
-- No keys page, surfaces page, analytics, duplicate or restart-all for door agents.
+- No keys page, analytics, duplicate or restart-all for door agents.
 - No new compose generator. The cell is still built by the launcher.
 - The dashboard does not start `pm2` itself. Its Start button runs `start.sh` as a plain
   background process. The `pm2` command is shown for whoever wants a supervisor.

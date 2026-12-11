@@ -8,15 +8,12 @@
 //     metadata (icons, admission labels, a field per credential var), and UI
 //     metadata cannot reference vars the registry doesn't declare.
 import { describe, it, expect } from 'vitest'
-import { Hash, MessageSquare, Radio, Send } from 'lucide-react'
+import { Hash, MessageSquare } from 'lucide-react'
 import { SURFACES, SURFACE_SLUGS } from '@/lib/surfaces/registry'
 import { buildConnectEnvVars } from '@/lib/env-helpers'
 import { CONNECT_CONFIG_KEYS } from '@/lib/surfaces/derive'
 import {
-  SURFACE_LABELS,
-  SURFACE_CATALOG_ICONS,
   SURFACE_LIST_ICONS,
-  SURFACE_META,
   ADMISSION_FIELD_LABELS,
   CREDENTIAL_FIELD_META,
   PLATFORM_CREDENTIAL_FIELDS,
@@ -25,16 +22,6 @@ import {
 // ── Golden: derived maps == the literals they replaced ───────────────────────
 
 describe('UI maps match the pre-derivation literals (rendered output unchanged)', () => {
-  it('SURFACE_META == the Surfaces page PLATFORM_META literal', () => {
-    expect(SURFACE_META).toEqual({
-      signal: { icon: Radio, label: 'Signal' },
-      telegram: { icon: Send, label: 'Telegram' },
-      mattermost: { icon: MessageSquare, label: 'Mattermost' },
-      discord: { icon: Hash, label: 'Discord' },
-      slack: { icon: MessageSquare, label: 'Slack' },
-    })
-  })
-
   it('SURFACE_LIST_ICONS == the harness page PLATFORM_ICONS literal (surface rows)', () => {
     expect(SURFACE_LIST_ICONS).toEqual({
       signal: MessageSquare,
@@ -82,13 +69,9 @@ describe('UI maps match the pre-derivation literals (rendered output unchanged)'
 // ── Structural: a new platform must bring complete UI metadata ───────────────
 
 describe('UI metadata structural invariants', () => {
-  it('every registry surface has an icon in both vocabularies + a label', () => {
+  it('every registry surface has a list icon', () => {
     for (const p of SURFACE_SLUGS) {
-      expect(SURFACE_CATALOG_ICONS[p], `${p} catalog icon`).toBeTruthy()
       expect(SURFACE_LIST_ICONS[p], `${p} list icon`).toBeTruthy()
-      expect(SURFACE_META[p], `${p} meta`).toBeTruthy()
-      expect(SURFACE_LABELS[p], `${p} label`).toBe(SURFACES[p].label)
-      expect(SURFACE_META[p].label, `${p} meta label`).toBe(SURFACES[p].label)
     }
   })
 

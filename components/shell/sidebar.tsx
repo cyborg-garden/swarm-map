@@ -14,7 +14,6 @@ const icons: Record<string, LucideIcon> = {
 export const NAV_ITEMS = [
   { label: 'Dashboard', href: '/', icon: 'LayoutDashboard' },
   { label: 'Harnesses', href: '/harnesses', icon: 'Bot' },
-  // { label: 'Surfaces', href: '/surfaces', icon: 'Plug' },
   { label: 'Keys', href: '/keys', icon: 'KeyRound' },
   { label: 'Audit', href: '/audit', icon: 'ScrollText' },
   { label: 'Settings', href: '/settings', icon: 'Settings' },

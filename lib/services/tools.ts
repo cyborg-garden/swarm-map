@@ -9,7 +9,7 @@ import { readBlockList } from '@/lib/yaml-block-list'
 
 const TOOLS_FILE = 'tools.json'
 
-// Tool overrides stored by user (risk level, reviewed flag)
+// Tool overrides read from tools.json (risk level, reviewed flag). The file is edited by hand.
 type ToolOverride = Pick<Tool, 'id' | 'risk' | 'reviewed'>
 // A stored row as read back: a hand-edited row may leave out risk or reviewed.
 type ToolOverrideRow = Pick<Tool, 'id'> & Partial<ToolOverride>
@@ -369,26 +369,6 @@ export class ToolsService {
   list(harnessNames?: string[]): Tool[] {
     const names = harnessNames ?? this.defaultHarnessNames()
     return this.discover(names)
-  }
-
-  update(id: string, partial: Partial<Tool>): Tool | undefined {
-    const overrides = this.storage.read<ToolOverride[]>(TOOLS_FILE, [])
-    const index = overrides.findIndex((t) => t.id === id)
-    const safePartial: ToolOverride = {
-      id,
-      risk: (partial.risk as Tool['risk']) ?? 1,
-      reviewed: partial.reviewed ?? false,
-    }
-    if (index !== -1) {
-      overrides[index] = { ...overrides[index], ...safePartial }
-    } else {
-      overrides.push(safePartial)
-    }
-    this.storage.write(TOOLS_FILE, overrides)
-
-    // Return merged tool
-    const allTools = this.list()
-    return allTools.find((t) => t.id === id)
   }
 
   private defaultHarnessNames(): string[] {

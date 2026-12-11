@@ -125,7 +125,6 @@ swarm-map/
 │   ├── (dashboard)/          # Main app pages
 │   │   ├── harnesses/        # Fleet list + per-harness detail (tabbed)
 │   │   ├── keys/             # API key management (discovered + manual)
-│   │   ├── surfaces/         # Platform connections across the fleet
 │   │   ├── audit/            # Append-only audit log
 │   │   └── settings/         # App settings
 │   ├── (setup)/              # Onboarding / wizard
