@@ -3,7 +3,7 @@
 // What the rig's compose file must say before Docker is ever asked to start
 // it. These run in CI with no Docker: they read the rendered file. Whether
 // Docker then does what the file says is what the Docker suite is for.
-import { appendFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
@@ -305,10 +305,18 @@ describe('the images are named for the code they were built from', () => {
     for (const must of ['conformance/docker/Dockerfile', 'conformance/docker/Dockerfile.dockerignore', 'conformance/docker/pi/package-lock.json',
       'conformance/docker/cell-main.ts', 'lib/core/decide.ts', 'lib/door/door.ts', 'lib/runtimes/pi/caps.ts']) expect(files, must).toContain(must)
     for (const rel of files) {
-      expect(rel).toMatch(/^(lib\/(core|door|runtimes)|conformance)\//)
+      expect(rel).toMatch(/^((lib\/(core|door|runtimes)|conformance)\/|lib\/safe-remove\.ts$|lib\/services\/data-dir\.ts$)/)
       expect(rel).not.toMatch(/(^|\/)(__tests__|node_modules)\//)
       expect(rel).not.toMatch(/^conformance\/(matrix|out)\//)
     }
+  })
+
+  it('[U:rig-source] every single file Dockerfile.dockerignore lets through is in the source, so a built rig matches it', () => {
+    const ignore = readFileSync(path.join(REPO, 'conformance/docker/Dockerfile.dockerignore'), 'utf8')
+    const singles = ignore.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('!') && /\.[a-z]+$/.test(l)).map((l) => l.slice(1))
+    expect(singles.length).toBeGreaterThan(0)
+    const files = contextFiles(REPO)
+    for (const rel of singles) expect(files, rel).toContain(rel)
   })
 
   it('[U:rig-source] both names carry the hash of that source, and the same source gives the same names', () => {

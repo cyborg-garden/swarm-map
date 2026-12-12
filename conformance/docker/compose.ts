@@ -20,7 +20,7 @@
 // A variant other than `good` breaks the rig in one named way. Those exist so
 // the checks can be shown to go red.
 import { createHash } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { PI_VERSION } from '../../lib/runtimes/pi/caps.ts'
 import { assertNoCredentials, labPrefix, projectPattern, RefusingToRun } from '../guards/preflight.ts'
@@ -47,6 +47,8 @@ export const RUN_LABEL = 'swarmlab.run'
 // if the two part, the rig image no longer holds exactly these files and the
 // Docker run refuses to start.
 const CONTEXT_ROOTS = ['lib/core', 'lib/door', 'lib/runtimes', 'conformance']
+/** Single files the builder is sent from outside those folders, named one by one in Dockerfile.dockerignore. */
+const CONTEXT_FILES = ['lib/safe-remove.ts', 'lib/services/data-dir.ts']
 const sent = (rel: string): boolean =>
   !/(^|\/)(__tests__|node_modules)(\/|$)/.test(rel) && !/^conformance\/(matrix|out)(\/|$)/.test(rel)
 
@@ -64,6 +66,7 @@ export function contextFiles(repo: string = REPO): string[] {
     }
   }
   for (const root of CONTEXT_ROOTS) walk(root)
+  for (const rel of CONTEXT_FILES) if (existsSync(path.join(repo, rel))) found.push(rel)
   return found.sort()
 }
 
