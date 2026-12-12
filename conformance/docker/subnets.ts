@@ -14,10 +14,19 @@ import { randomInt } from 'node:crypto'
 import os from 'node:os'
 import { RefusingToRun } from '../guards/preflight.ts'
 
-/** Names another range for a run to take its networks from. A block of 10.0.0.0/8, /8 to /24. */
+/** Names another range for a run to take its networks from: a block of 10.0.0.0/8 or of 172.16.0.0/16, no smaller than /24. */
 export const SUBNET_BASE_ENV = 'SWARMLAB_SUBNET_BASE'
 /** Docker's own pools are 172.17.0.0/16 to 172.31.0.0/16 and 192.168.0.0/16. This is in neither. */
 export const DEFAULT_SUBNET_BASE = '10.213.0.0/16'
+/**
+ * Where a run looks next when the default range has no free block, as when a VPN on this machine
+ * claims all of 10.0.0.0/8 (Mullvad does). 172.16.0.0/16 is private and is the one /16 of
+ * 172.16.0.0/12 outside Docker's own pools. Every block taken from it is checked against what is
+ * in use exactly as one from the default range is.
+ */
+export const FALLBACK_SUBNET_BASES = ['172.16.213.0/24']
+/** The private blocks a range may be taken from: outside Docker's own pools. */
+const ALLOWED_RANGES = ['10.0.0.0/8', '172.16.0.0/16']
 /** Sixteen addresses: room for the four containers of a rig and Docker's own three. */
 export const BLOCK_BITS = 28
 const BLOCK_SIZE = 2 ** (32 - BLOCK_BITS)
@@ -55,14 +64,23 @@ export function inSubnet(ip: string, subnet: string): boolean {
   return at !== undefined && within !== undefined && at >= within.start && at < within.start + within.size
 }
 
-/** The range this run takes its networks from. */
+/** Whether `b` lies wholly inside one of the allowed private ranges. */
+const allowedRange = (b: Block): boolean =>
+  ALLOWED_RANGES.some((r) => { const w = block(r)!; return b.start >= w.start && b.start + b.size <= w.start + w.size })
+
+/** The range this run takes its networks from first. */
 export function labSubnetBase(env: Record<string, string | undefined> = process.env): string {
   const base = env[SUBNET_BASE_ENV] ?? DEFAULT_SUBNET_BASE
   const b = block(base)
-  if (!b || !b.exact || b.bits < 8 || b.bits > 24 || !shares(b, block('10.0.0.0/8')!)) {
-    throw new RefusingToRun('F5', `${SUBNET_BASE_ENV} is not a block of 10.0.0.0/8 between /8 and /24`)
+  if (!b || !b.exact || b.bits > 24 || !allowedRange(b)) {
+    throw new RefusingToRun('F5', `${SUBNET_BASE_ENV} is not a block of 10.0.0.0/8 or 172.16.0.0/16, written exactly, no smaller than /24`)
   }
   return base
+}
+
+/** Every range this run may take its networks from, in order: one named by the run, or the default and then the fallbacks. */
+export function labSubnetBases(env: Record<string, string | undefined> = process.env): string[] {
+  return env[SUBNET_BASE_ENV] !== undefined ? [labSubnetBase(env)] : [labSubnetBase(env), ...FALLBACK_SUBNET_BASES]
 }
 
 /** Whether `subnet` is one of the blocks the lab hands out from `base`. */
@@ -76,7 +94,15 @@ function isLabBlock(subnet: unknown, base: string): boolean {
  * with each other. The search starts at `offset`, which is random unless it
  * is given, so two runs that start together seldom ask for the same block.
  */
-export function pickSubnets(count: number, used: string[], base: string = labSubnetBase(), offset?: number): string[] {
+export function pickSubnets(count: number, used: string[], base?: string, offset?: number): string[] {
+  if (base === undefined) {
+    // No range named: the run's ranges in order, the first with room for all the blocks.
+    const bases = labSubnetBases()
+    for (const b of bases) {
+      try { return pickSubnets(count, used, b, offset) } catch (err) { if (!(err instanceof RefusingToRun)) throw err }
+    }
+    throw new RefusingToRun('S0', `no free /${BLOCK_BITS} is left in ${bases.join(' or ')} for a lab network: set ${SUBNET_BASE_ENV} to a free block of 10.0.0.0/8 or 172.16.0.0/16`)
+  }
   const within = block(base)!
   const blocks = within.size / BLOCK_SIZE
   const taken = used.map(block).filter((b): b is Block => b !== undefined)
@@ -122,7 +148,7 @@ export function onFreeSubnets<T>(
 ): T {
   const attempts = o.attempts ?? 5
   for (let attempt = 1; ; attempt++) {
-    const subnets = pickSubnets(o.count, o.used(), o.base ?? labSubnetBase(), o.offset?.())
+    const subnets = pickSubnets(o.count, o.used(), o.base, o.offset?.())
     try { return start(subnets) } catch (err) {
       const said = `${(err as Error).message ?? ''} ${String((err as { stderr?: unknown }).stderr ?? '')}`
       if (!POOL_OVERLAP.test(said) || attempt >= attempts) throw err
@@ -148,7 +174,8 @@ const NETWORK_KEYS = ['internal', 'enable_ipv6', 'ipam', 'labels']
  * no option. Whether each is internal is for the caller, who knows which may
  * have a way out.
  */
-export function writtenNetworkProblems(networks: Record<string, unknown>, base: string = labSubnetBase()): string[] {
+export function writtenNetworkProblems(networks: Record<string, unknown>, base?: string): string[] {
+  const bases = base !== undefined ? [base] : labSubnetBases()
   const p: string[] = []
   const blocks: [string, string][] = []
   for (const [name, value] of Object.entries(networks)) {
@@ -160,7 +187,7 @@ export function writtenNetworkProblems(networks: Record<string, unknown>, base: 
       p.push(`network ${name} does not name one block of its own, and only that`)
       continue
     }
-    if (!isLabBlock(subnet, base)) p.push(`network ${name} is on ${subnet}, which is not a /${BLOCK_BITS} of ${base}`)
+    if (!bases.some((b) => isLabBlock(subnet, b))) p.push(`network ${name} is on ${subnet}, which is not a /${BLOCK_BITS} of ${bases.join(' or ')}`)
     blocks.push([name, subnet])
   }
   for (const [i, [a, x]] of blocks.entries()) for (const [b, y] of blocks.slice(i + 1)) if (subnetsOverlap(x, y)) p.push(`networks ${a} and ${b} share addresses`)

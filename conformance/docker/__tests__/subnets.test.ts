@@ -4,7 +4,7 @@
 // answers it would give are handed in.
 import { describe, expect, it } from 'vitest'
 import {
-  DEFAULT_SUBNET_BASE, inSubnet, labSubnetBase, onFreeSubnets, pickSubnets, SUBNET_BASE_ENV, subnetsOverlap, usedSubnets, writtenNetworkProblems,
+  DEFAULT_SUBNET_BASE, FALLBACK_SUBNET_BASES, inSubnet, labSubnetBase, labSubnetBases, onFreeSubnets, pickSubnets, SUBNET_BASE_ENV, subnetsOverlap, usedSubnets, writtenNetworkProblems,
 } from '../subnets.ts'
 
 const net = (subnet: string, internal = true): Record<string, unknown> => ({ internal, enable_ipv6: false, ipam: { config: [{ subnet }] } })
@@ -17,8 +17,19 @@ describe('the range the lab takes its networks from', () => {
     for (const pool of ['172.17.0.0/16', '172.31.0.0/16', '192.168.0.0/16']) expect(subnetsOverlap(DEFAULT_SUBNET_BASE, pool), pool).toBe(false)
   })
 
+  it('[U:lab-subnets] falls back to a block of 172.16.0.0/16, also outside Docker\'s pools, unless a run names its own range', () => {
+    expect(labSubnetBases({})).toEqual([DEFAULT_SUBNET_BASE, ...FALLBACK_SUBNET_BASES])
+    expect(FALLBACK_SUBNET_BASES).toEqual(['172.16.213.0/24'])
+    for (const base of FALLBACK_SUBNET_BASES) {
+      for (const pool of ['172.17.0.0/16', '172.31.0.0/16', '192.168.0.0/16', '10.0.0.0/8']) expect(subnetsOverlap(base, pool), `${base} ${pool}`).toBe(false)
+      expect(labSubnetBase({ [SUBNET_BASE_ENV]: base })).toBe(base)
+    }
+    expect(labSubnetBases({ [SUBNET_BASE_ENV]: '10.99.128.0/20' })).toEqual(['10.99.128.0/20'])
+    expect(labSubnetBase({ [SUBNET_BASE_ENV]: '172.16.0.0/20' })).toBe('172.16.0.0/20')
+  })
+
   it('[U:lab-subnets] refuses a range that is not a private block of 10.0.0.0/8, written exactly', () => {
-    for (const bad of ['', '10.213.0.0', '172.20.0.0/16', '192.168.0.0/16', '203.0.113.0/24', '0.0.0.0/0', '10.0.0.0/7', '10.213.0.0/26', '10.213.0.1/16', '10.213.0.0/16;x', '10.213.0.0/16 ', '10.213.00.0/16', '10.256.0.0/16', 'fd00::/64']) {
+    for (const bad of ['', '10.213.0.0', '172.20.0.0/16', '172.16.0.0/15', '172.17.0.0/16', '192.168.0.0/16', '100.64.0.0/10', '203.0.113.0/24', '0.0.0.0/0', '10.0.0.0/7', '10.213.0.0/26', '10.213.0.1/16', '10.213.0.0/16;x', '10.213.0.0/16 ', '10.213.00.0/16', '10.256.0.0/16', 'fd00::/64']) {
       expect(() => labSubnetBase({ [SUBNET_BASE_ENV]: bad }), bad).toThrow(/^REFUSING TO RUN: F5 /)
     }
   })
@@ -47,6 +58,22 @@ describe('picking blocks for one rig', () => {
     const fifteen = pickSubnets(15, [], '10.213.0.0/24', 0)
     expect(pickSubnets(1, fifteen, '10.213.0.0/24', 7)).toEqual(['10.213.0.240/28'])
     expect(() => pickSubnets(2, fifteen, '10.213.0.0/24', 7)).toThrow(/^REFUSING TO RUN: S0 .*SWARMLAB_SUBNET_BASE/)
+  })
+
+  it('[U:lab-subnets] beside a VPN that claims all of 10.0.0.0/8, a rig gets free blocks of the fallback, checked the same way', () => {
+    const vpn = ['10.170.142.162/8', '172.19.251.108/22']
+    const picked = pickSubnets(3, vpn)
+    expect(picked).toHaveLength(3)
+    for (const p of picked) {
+      expect(p).toMatch(/^172\.16\.213\.\d+\/28$/)
+      for (const u of vpn) expect(subnetsOverlap(p, u), `${p} ${u}`).toBe(false)
+    }
+    expect(writtenNetworkProblems({ cell: net(picked[0]), outside: net(picked[1], false), spare: net(picked[2]) })).toEqual([])
+    // A block of neither range is still refused, and so is the fallback where a run named its own range.
+    expect(writtenNetworkProblems({ cell: net('172.17.0.0/28') }).join('; ')).toMatch(/is not a \/28 of 10\.213\.0\.0\/16 or 172\.16\.213\.0\/24/)
+    expect(writtenNetworkProblems({ cell: net(picked[0]) }, DEFAULT_SUBNET_BASE).join('; ')).toMatch(/is not a \/28 of 10\.213\.0\.0\/16/)
+    // With both ranges full, it says so and names how to pick another.
+    expect(() => pickSubnets(1, [...vpn, '172.16.0.0/16'])).toThrow(/^REFUSING TO RUN: S0 no free \/28 is left in 10\.213\.0\.0\/16 or 172\.16\.213\.0\/24 .*SWARMLAB_SUBNET_BASE/)
   })
 
   it('[U:lab-subnets] two runs do not start from the same place', () => {
