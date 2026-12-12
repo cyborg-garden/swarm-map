@@ -93,7 +93,7 @@ export async function POST(
   // env-writing route. Best-effort: the env is written either way.
   let restarted = false
   try {
-    services.harness.restart(result.harnessId, 'recreate', { who: AGENT_ACTOR })
+    await services.harness.restart(result.harnessId, 'recreate', { who: AGENT_ACTOR })
     restarted = true
   } catch {}
 

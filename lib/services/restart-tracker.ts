@@ -40,3 +40,20 @@ export function isRestarting(id: string): boolean {
 export function clearRestarting(id: string) {
   restarts.delete(id)
 }
+
+// Agents whose delete is in progress. A delete stops the container and then
+// forgets the agent; a restart or start in between would bring back a
+// container that nothing lists any more.
+const removing = new Set<string>()
+
+export function markRemoving(id: string) {
+  removing.add(id)
+}
+
+export function isRemoving(id: string): boolean {
+  return removing.has(id)
+}
+
+export function clearRemoving(id: string) {
+  removing.delete(id)
+}

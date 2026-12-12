@@ -68,9 +68,9 @@ describe('HarnessService.remove() deletes only inside Swarm Map\'s own folders',
   })
 
   for (const composeFile of ['/c.yml', '/x/docker-compose.yml']) {
-    it(`refuses to delete path.dirname(${JSON.stringify(composeFile)})`, () => {
+    it(`refuses to delete path.dirname(${JSON.stringify(composeFile)})`, async () => {
       addRow('a', composeFile)
-      const res = service.remove('h_a', true)
+      const res = await service.remove('h_a', true)
       expect(res.removed).toBe(true)
       expect(rmCalls).not.toContain(path.dirname(composeFile))
       expect(rmCalls.filter((p) => !inTmp(p))).toEqual([])
@@ -78,55 +78,55 @@ describe('HarnessService.remove() deletes only inside Swarm Map\'s own folders',
     })
   }
 
-  it('refuses a compose path that climbs out of the compose base with ..', () => {
+  it('refuses a compose path that climbs out of the compose base with ..', async () => {
     addRow('a', path.join(composeBase, 'a', '..', '..', 'outside', 'docker-compose.yml'))
-    service.remove('h_a', true)
+    await service.remove('h_a', true)
     expect(fs.existsSync(path.join(outside, 'canary'))).toBe(true)
   })
 
-  it('refuses a compose folder that is a symlink to a folder outside the compose base', () => {
+  it('refuses a compose folder that is a symlink to a folder outside the compose base', async () => {
     fs.symlinkSync(outside, path.join(composeBase, 'evil'))
     addRow('evil', path.join(composeBase, 'evil', 'docker-compose.yml'))
-    const res = service.remove('h_evil', true)
+    const res = await service.remove('h_evil', true)
     expect(res.filesDeleted).toBe(false)
     expect(fs.existsSync(path.join(outside, 'canary'))).toBe(true)
     expect(fs.lstatSync(path.join(composeBase, 'evil')).isSymbolicLink()).toBe(true)
   })
 
-  it('refuses a compose folder reached through a symlinked parent that points outside', () => {
+  it('refuses a compose folder reached through a symlinked parent that points outside', async () => {
     fs.mkdirSync(path.join(outside, 'sub'))
     fs.writeFileSync(path.join(outside, 'sub', 'canary'), 'still here\n')
     fs.symlinkSync(outside, path.join(composeBase, 'link'))
     addRow('a', path.join(composeBase, 'link', 'sub', 'docker-compose.yml'))
-    service.remove('h_a', true)
+    await service.remove('h_a', true)
     expect(fs.existsSync(path.join(outside, 'sub', 'canary'))).toBe(true)
   })
 
-  it('refuses an agent data folder that is a symlink to somewhere else', () => {
+  it('refuses an agent data folder that is a symlink to somewhere else', async () => {
     fs.symlinkSync(outside, path.join(homeDir, '.hermes-b'))
     addRow('b', path.join(composeBase, 'b', 'docker-compose.yml'))
-    const res = service.remove('h_b', true)
+    const res = await service.remove('h_b', true)
     expect(res.filesDeleted).toBe(false)
     expect(fs.existsSync(path.join(outside, 'canary'))).toBe(true)
   })
 
-  it('control: deletes a real compose folder inside the compose base and ~/.hermes-<name>', () => {
+  it('control: deletes a real compose folder inside the compose base and ~/.hermes-<name>', async () => {
     const composeDir = path.join(composeBase, 'c')
     const dataDir = path.join(homeDir, '.hermes-c')
     fs.mkdirSync(composeDir)
     fs.writeFileSync(path.join(composeDir, 'docker-compose.yml'), 'services: {}\n')
     fs.mkdirSync(dataDir)
     addRow('c', path.join(composeDir, 'docker-compose.yml'))
-    const res = service.remove('h_c', true)
+    const res = await service.remove('h_c', true)
     expect(res.filesDeleted).toBe(true)
     expect(fs.existsSync(composeDir)).toBe(false)
     expect(fs.existsSync(dataDir)).toBe(false)
     expect(fs.existsSync(composeBase)).toBe(true)
   })
 
-  it('never deletes the compose base itself', () => {
+  it('never deletes the compose base itself', async () => {
     addRow('a', path.join(composeBase, 'docker-compose.yml'))
-    service.remove('h_a', true)
+    await service.remove('h_a', true)
     expect(fs.existsSync(composeBase)).toBe(true)
     expect(rmCalls).not.toContain(composeBase)
   })

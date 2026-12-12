@@ -22,7 +22,7 @@ export async function POST(
   const { refusal } = requireHarness(id)
   if (refusal) return refusal
   try {
-    const result = services.harness.refreshGitCredentials(id, { who: actorName(request) })
+    const result = await services.harness.refreshGitCredentials(id, { who: actorName(request) })
     return NextResponse.json(result)
   } catch (err) {
     return NextResponse.json(

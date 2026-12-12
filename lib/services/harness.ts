@@ -22,7 +22,7 @@ import { SYSTEM_ACTOR, type ActorOpts, type AuditService } from './audit'
 import { installPackToDir, type PackInstallResult } from './pack-install'
 import type { ConfigService } from './config'
 import { getCostToday, getInvocationsToday } from './usage'
-import { markRestarting, isRestarting, clearRestarting } from './restart-tracker'
+import { markRestarting, isRestarting, clearRestarting, markRemoving, isRemoving, clearRemoving } from './restart-tracker'
 import { detectAgentActivity, type AgentActivity } from './agent-activity'
 import { installBaselineTemplates, provisionBasePackage } from './templates'
 import { defaultEnabledPlugins, type InstallResult } from './artifacts-manifest'
@@ -1024,6 +1024,14 @@ export function tailLogFile(filePath: string, lines: number): string {
   }
 }
 
+/** A restart or start of an agent whose delete is in progress. Routes answer 409. */
+export class AgentBeingRemovedError extends Error {
+  constructor(id: string) {
+    super(`Agent ${id} is being deleted.`)
+    this.name = 'AgentBeingRemovedError'
+  }
+}
+
 export class HarnessService {
   private toolsService?: ToolsService
 
@@ -1486,7 +1494,8 @@ export class HarnessService {
   }
 
   /** `forced` marks the audit entry of a restart that went ahead on a busy agent. */
-  restart(id: string, mode: RestartMode, opts: { forced?: boolean } & ActorOpts = {}): void {
+  async restart(id: string, mode: RestartMode, opts: { forced?: boolean } & ActorOpts = {}): Promise<void> {
+    if (isRemoving(id)) throw new AgentBeingRemovedError(id)
     const harness = this.get(id)
     const target = harness && this.resolveComposeTarget(harness)
     if (!target) {
@@ -1499,9 +1508,11 @@ export class HarnessService {
       mode === 'rebuild' || mode === 'purge'
         ? this.resolveBuildSource(target.composeFile)
         : undefined
+    // Marked before the first await, so a second restart of this agent that
+    // arrives while the build source syncs finds it restarting.
     markRestarting(id, mode)
     try {
-      this.docker.restart(target.composeFile, target.serviceName, mode, undefined, buildSource)
+      await this.docker.restart(target.composeFile, target.serviceName, mode, undefined, buildSource)
     } catch (err) {
       // A build-source sync that fails loud must NOT leave the harness wedged
       // in the "restarting" state — clear it so the user can retry after fixing.
@@ -1554,7 +1565,7 @@ export class HarnessService {
    * .env token — keeping the runtime as the single source of truth instead of
    * re-introducing a host-side writer.
    */
-  refreshGitCredentials(id: string, opts: ActorOpts = {}): { ok: boolean; serviceName: string } {
+  async refreshGitCredentials(id: string, opts: ActorOpts = {}): Promise<{ ok: boolean; serviceName: string }> {
     const harness = this.get(id)
     if (!harness?.serviceName) {
       throw new Error(`Harness ${id} not found`)
@@ -1567,7 +1578,7 @@ export class HarnessService {
         // Best-effort: a missing file is fine — recreate re-provisions anyway.
       }
     }
-    this.restart(id, 'recreate', opts)
+    await this.restart(id, 'recreate', opts)
     return { ok: true, serviceName: harness.serviceName }
   }
 
@@ -1600,7 +1611,7 @@ export class HarnessService {
     const changed = result.installed && result.results.some((r) => r.installed && !r.skipped)
     if (!changed || opts.restart === false) return { ...result, restarted: false }
     try {
-      this.restart(id, 'recreate', { who: opts.who })
+      await this.restart(id, 'recreate', { who: opts.who })
     } catch (err) {
       // The pack is on disk; the agent just has not loaded it yet. Say so
       // instead of reporting the whole install as failed.
@@ -1625,7 +1636,7 @@ export class HarnessService {
    * The container is recreated only when .env, config or artifacts changed.
    * dryRun returns the plan without writing, assigning or restarting.
    */
-  syncArtifacts(
+  async syncArtifacts(
     id: string,
     opts: {
       dryRun?: boolean
@@ -1635,7 +1646,7 @@ export class HarnessService {
       keys?: Parameters<typeof assignBasePackageKeys>[0]
       includeVision?: boolean
     } & ActorOpts = {},
-  ): {
+  ): Promise<{
     ok: boolean
     serviceName: string
     dryRun: boolean
@@ -1644,7 +1655,7 @@ export class HarnessService {
     restarted: boolean
     basePackage: ApplyReport
     keys: KeyAssignmentResult[]
-  } {
+  }> {
     const harness = this.get(id)
     if (!harness?.serviceName) {
       throw new Error(`Harness ${id} not found`)
@@ -1667,7 +1678,7 @@ export class HarnessService {
 
     // Only bounce the container if something the runtime reads actually changed.
     const needsRestart = !opts.dryRun && (keysChanged || report.envChanged || report.configChanged || report.artifacts.some((r) => r.applied) || report.steps.some((st) => st.kind === 'soul'))
-    if (needsRestart) this.restart(id, 'recreate', { who: opts.who })
+    if (needsRestart) await this.restart(id, 'recreate', { who: opts.who })
     if (!opts.dryRun) this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: `base-package:apply:v${pkg.version}:${selection.surface}`, target: harness.name })
     return {
       ok: true,
@@ -1719,7 +1730,7 @@ export class HarnessService {
     const { results, pluginsEnabled, changed } = await reapplyTemplateToDataDir(dataDir, template, configPath)
 
     // Only bounce the container if something actually changed on disk.
-    if (changed) this.restart(id, 'recreate', opts)
+    if (changed) await this.restart(id, 'recreate', opts)
     this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: `usecase:reapply:${templateId}`, target: harness.name })
     return {
       ok: true,
@@ -1797,7 +1808,7 @@ export class HarnessService {
     const parsed = parseImageRef(ref)
     const digest = parsed.digest ?? (parsed.tag ? await registry.getDigest(parsed.repo, parsed.tag) : null)
     this.updateConfig(id, { pinnedImageRef: ref, lastKnownDigest: digest ?? harness.lastKnownDigest })
-    this.restart(id, 'recreate', opts)
+    await this.restart(id, 'recreate', opts)
     this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: `image:set:${ref}`, target: harness.name })
     return { ok: true, serviceName: target.serviceName, ref, digest }
   }
@@ -1836,23 +1847,24 @@ export class HarnessService {
     return Date.now()
   }
 
-  start(id: string, opts: ActorOpts = {}): void {
+  async start(id: string, opts: ActorOpts = {}): Promise<void> {
+    if (isRemoving(id)) throw new AgentBeingRemovedError(id)
     const harness = this.get(id)
     const target = harness && this.resolveComposeTarget(harness)
     if (!target) {
       throw new Error(`Harness ${id} has no compose file configured`)
     }
-    this.docker.start(target.composeFile, target.serviceName)
+    await this.docker.start(target.composeFile, target.serviceName)
     this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'start', target: harness!.name })
   }
 
-  stop(id: string, opts: ActorOpts = {}): void {
+  async stop(id: string, opts: ActorOpts = {}): Promise<void> {
     const harness = this.get(id)
     const target = harness && this.resolveComposeTarget(harness)
     if (!target) {
       throw new Error(`Harness ${id} has no compose file configured`)
     }
-    this.docker.stop(target.composeFile, target.serviceName)
+    await this.docker.stop(target.composeFile, target.serviceName)
     this.audit.append({ who: opts.who ?? SYSTEM_ACTOR, what: 'stop', target: harness!.name })
   }
 
@@ -1985,8 +1997,12 @@ export class HarnessService {
       platform: undefined, // reset — no surfaces connected yet
     }
 
-    overlays.push(duplicate)
-    this.storage.write('harnesses.json', overlays)
+    // Read the list again: the copy above awaits (a one-shot container can
+    // take minutes), and other requests write the list meanwhile. Only this
+    // duplicate's row is added to what is there now.
+    const current = this.storage.read<Partial<Harness>[]>('harnesses.json', [])
+    current.push(duplicate)
+    this.storage.write('harnesses.json', current)
 
     this.audit.append({
       who: opts.who ?? SYSTEM_ACTOR,
@@ -2083,7 +2099,7 @@ export class HarnessService {
           '  done',
           'done',
         ].join('\n')
-        this.docker.runOneShot(image, [`${stateVolumeName(sourceName)}:/state:ro`, `${newDataDir}:/out`], script)
+        await this.docker.runOneShot(image, [`${stateVolumeName(sourceName)}:/state:ro`, `${newDataDir}:/out`], script)
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
@@ -2097,7 +2113,7 @@ export class HarnessService {
     }
   }
 
-  remove(id: string, deleteFiles: boolean, opts: ActorOpts = {}): { removed: boolean; stopped: boolean; filesDeleted: boolean; volumeRemoved: boolean } {
+  async remove(id: string, deleteFiles: boolean, opts: ActorOpts = {}): Promise<{ removed: boolean; stopped: boolean; filesDeleted: boolean; volumeRemoved: boolean }> {
     const overlays = this.storage.read<Partial<Harness>[]>(HARNESSES_FILE, [])
     const index = overlays.findIndex((h) => h.id === id)
     if (index === -1) return { removed: false, stopped: false, filesDeleted: false, volumeRemoved: false }
@@ -2121,85 +2137,97 @@ export class HarnessService {
       return { removed: true, stopped: false, filesDeleted: false, volumeRemoved: false }
     }
 
-    let stopped = false
-    let filesDeleted = false
-    let volumeRemoved = false
+    // Marked before the first await: a restart or start in the window would
+    // bring back a container this delete is about to forget.
+    markRemoving(id)
+    try {
+      let stopped = false
+      let filesDeleted = false
+      let volumeRemoved = false
 
-    // Stop container if running. For a full delete, `down` instead of `stop`:
-    // it also REMOVES the containers (incl. the exited state-init-<name> one),
-    // without which `docker volume rm hermes-state-<name>` below would refuse
-    // — any container referencing a volume, even exited, blocks its removal.
-    if (overlay.composeFile && overlay.serviceName) {
-      try {
-        if (deleteFiles) this.docker.down(overlay.composeFile)
-        else this.docker.stop(overlay.composeFile, overlay.serviceName)
-        stopped = true
-      } catch {
-        // Container may not be running — that's fine
-      }
-    }
-
-    // Remove overlay entry
-    overlays.splice(index, 1)
-    this.storage.write(HARNESSES_FILE, overlays)
-
-    if (deleteFiles) {
-      // Remove data directory (resolved through the personal-aware helper, D1).
-      const dataDir = agentDataDirForName(name)
-      // Never delete the personal base ~/.hermes from a dashboard action — it's
-      // the root install, not a disposable overlay. Guard is explicit rather
-      // than relying on the old accidental ~/.hermes-personal miss.
-      const personalBase = personalDataDir()
-      // Every delete below goes through removeTree (lib/safe-remove.ts): it
-      // refuses anything but `~/.hermes-<name>` and a folder inside Swarm Map's
-      // compose base, with symlinks followed. A refused delete is logged and the
-      // removal goes on: the row is already gone and the files stay.
-      const tryRemove = (what: string, run: () => boolean): void => {
+      // Stop container if running. For a full delete, `down` instead of `stop`:
+      // it also REMOVES the containers (incl. the exited state-init-<name> one),
+      // without which `docker volume rm hermes-state-<name>` below would refuse
+      // — any container referencing a volume, even exited, blocks its removal.
+      if (overlay.composeFile && overlay.serviceName) {
         try {
-          if (run()) filesDeleted = true
-        } catch (err) {
-          if (!(err instanceof UnsafeRemoveError)) throw err
-          console.error(`[harness] delete ${name}: ${what} kept. ${err.message}`)
+          if (deleteFiles) await this.docker.down(overlay.composeFile)
+          else await this.docker.stop(overlay.composeFile, overlay.serviceName)
+          stopped = true
+        } catch {
+          // Container may not be running — that's fine
         }
       }
-      if (dataDir !== personalBase) {
-        tryRemove('data folder', () => removeTree(dataDir, { agentDataDir: os.homedir() }))
+
+      // Remove overlay entry. Read again: other requests may have written the
+      // file while the container stopped.
+      const current = this.storage.read<Partial<Harness>[]>(HARNESSES_FILE, [])
+      const at = current.findIndex((h) => h.id === id)
+      if (at !== -1) {
+        current.splice(at, 1)
+        this.storage.write(HARNESSES_FILE, current)
       }
-      // Remove compose directory: only one Swarm Map generated, inside its compose base.
-      if (overlay.composeFile) {
-        const composeDir = path.dirname(overlay.composeFile)
-        const composeBaseDir = path.join(resolveComposeRoot(this.config?.getSettings()), 'compose')
-        tryRemove('compose folder', () => removeTree(composeDir, { within: composeBaseDir }))
-      }
-      // Remove the named state volume (#204 PR2). For a migrated harness the
-      // real DBs live here, NOT in the data dir — without this, "delete files"
-      // leaves the most sensitive data alive, and a future same-name agent
-      // reattaches it (the pinned `name:` defeats project prefixing) and boots
-      // with the deleted agent's full brain. Personal is exempt, matching the
-      // ~/.hermes guard above. Best-effort: "no such volume" (never migrated /
-      // pre-PR2) is the normal case and stays silent; real failures are logged.
-      if (dataDir !== personalBase) {
-        try {
-          this.docker.removeVolume(stateVolumeName(name))
-          volumeRemoved = true
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err)
-          // execFileSync puts docker's actual complaint in err.stderr, not message.
-          const stderr = String((err as { stderr?: unknown })?.stderr ?? '')
-          if (!/no such volume/i.test(`${msg} ${stderr}`)) {
-            console.error(`[harness] delete ${name}: could not remove volume ${stateVolumeName(name)}:`, (stderr.trim() || msg).slice(0, 300))
+
+      if (deleteFiles) {
+        // Remove data directory (resolved through the personal-aware helper, D1).
+        const dataDir = agentDataDirForName(name)
+        // Never delete the personal base ~/.hermes from a dashboard action — it's
+        // the root install, not a disposable overlay. Guard is explicit rather
+        // than relying on the old accidental ~/.hermes-personal miss.
+        const personalBase = personalDataDir()
+        // Every delete below goes through removeTree (lib/safe-remove.ts): it
+        // refuses anything but `~/.hermes-<name>` and a folder inside Swarm Map's
+        // compose base, with symlinks followed. A refused delete is logged and the
+        // removal goes on: the row is already gone and the files stay.
+        const tryRemove = (what: string, run: () => boolean): void => {
+          try {
+            if (run()) filesDeleted = true
+          } catch (err) {
+            if (!(err instanceof UnsafeRemoveError)) throw err
+            console.error(`[harness] delete ${name}: ${what} kept. ${err.message}`)
+          }
+        }
+        if (dataDir !== personalBase) {
+          tryRemove('data folder', () => removeTree(dataDir, { agentDataDir: os.homedir() }))
+        }
+        // Remove compose directory: only one Swarm Map generated, inside its compose base.
+        if (overlay.composeFile) {
+          const composeDir = path.dirname(overlay.composeFile)
+          const composeBaseDir = path.join(resolveComposeRoot(this.config?.getSettings()), 'compose')
+          tryRemove('compose folder', () => removeTree(composeDir, { within: composeBaseDir }))
+        }
+        // Remove the named state volume (#204 PR2). For a migrated harness the
+        // real DBs live here, NOT in the data dir — without this, "delete files"
+        // leaves the most sensitive data alive, and a future same-name agent
+        // reattaches it (the pinned `name:` defeats project prefixing) and boots
+        // with the deleted agent's full brain. Personal is exempt, matching the
+        // ~/.hermes guard above. Best-effort: "no such volume" (never migrated /
+        // pre-PR2) is the normal case and stays silent; real failures are logged.
+        if (dataDir !== personalBase) {
+          try {
+            await this.docker.removeVolume(stateVolumeName(name))
+            volumeRemoved = true
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err)
+            // execAsync puts docker's actual complaint in err.stderr as well as the message.
+            const stderr = String((err as { stderr?: unknown })?.stderr ?? '')
+            if (!/no such volume/i.test(`${msg} ${stderr}`)) {
+              console.error(`[harness] delete ${name}: could not remove volume ${stateVolumeName(name)}:`, (stderr.trim() || msg).slice(0, 300))
+            }
           }
         }
       }
+
+      this.audit.append({
+        who: opts.who ?? SYSTEM_ACTOR,
+        what: deleteFiles ? 'delete' : 'unregister',
+        target: name,
+      })
+
+      return { removed: true, stopped, filesDeleted, volumeRemoved }
+    } finally {
+      clearRemoving(id)
     }
-
-    this.audit.append({
-      who: opts.who ?? SYSTEM_ACTOR,
-      what: deleteFiles ? 'delete' : 'unregister',
-      target: name,
-    })
-
-    return { removed: true, stopped, filesDeleted, volumeRemoved }
   }
 
   async createOverlay(input: { name: string; platform?: string; channel?: string; models?: string[]; selection?: Selection; searchBackend?: string; port?: number } & ActorOpts): Promise<Partial<Harness>> {
@@ -2515,7 +2543,7 @@ If this is your very first startup ever, introduce yourself briefly in your home
    * not from a held answer: restarting a container starts it, so one stopped
    * outside Swarm Map a few seconds ago must not be in the list.
    */
-  restartRunning(opts: { force?: boolean } & ActorOpts = {}): { restarted: string[]; skipped: string[]; errors: Record<string, string> } {
+  async restartRunning(opts: { force?: boolean } & ActorOpts = {}): Promise<{ restarted: string[]; skipped: string[]; errors: Record<string, string> }> {
     this.docker.invalidateReads()
     const running = this.list().filter((h) => containerUp(h.status))
     const restarted: string[] = []
@@ -2524,12 +2552,13 @@ If this is your very first startup ever, introduce yourself briefly in your home
     for (const harness of running) {
       try {
         if (harness.composeFile && harness.serviceName) {
+          if (isRemoving(harness.id)) throw new AgentBeingRemovedError(harness.id)
           const busy = this.activityOf(harness).busy
           if (busy && !opts.force) {
             skipped.push(harness.id)
             continue
           }
-          this.docker.restart(harness.composeFile, harness.serviceName, 'quick')
+          await this.docker.restart(harness.composeFile, harness.serviceName, 'quick')
           restarted.push(harness.id)
           this.audit.append({
             who: opts.who ?? SYSTEM_ACTOR,

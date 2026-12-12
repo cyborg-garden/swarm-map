@@ -27,12 +27,17 @@ const h = vi.hoisted(() => ({
   waitAgentHealth: vi.fn<(container: string, url: string, timeoutMs?: number) => string>(() => 'starting'),
   hostInfo: vi.fn<() => Record<string, string> | null>(() => null),
   invalidateReads: vi.fn(),
+  execAsync: vi.fn<(file: string, args: string[], timeoutMs: number) => Promise<string>>(async () => ''),
 }))
 
 vi.mock('child_process', () => ({
   execSync: vi.fn(() => Buffer.from('')),
   execFileSync: vi.fn(() => Buffer.from('')),
 }))
+
+// The route runs `docker compose build` / `up` through the non-blocking
+// execAsync.
+vi.mock('@/lib/services/docker', () => ({ execAsync: h.execAsync }))
 
 vi.mock('os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('os')>()
@@ -89,6 +94,8 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
     h.hostInfo.mockReset()
     h.hostInfo.mockReturnValue(null)
     h.invalidateReads.mockReset()
+    h.execAsync.mockReset()
+    h.execAsync.mockResolvedValue('')
     tmpl.get.mockReset()
     tmpl.install.mockReset()
     tmpl.install.mockResolvedValue([])
@@ -101,9 +108,6 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
   })
 
   it('local-build: builds the image as a separate step (build-appropriate timeout) before up -d', async () => {
-    const { execFileSync } = await import('child_process')
-    vi.mocked(execFileSync).mockClear()
-
     // useLocalBuild on, pointing at a source dir that has a Dockerfile.
     h.hermesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-src-'))
     fs.writeFileSync(path.join(h.hermesDir, 'Dockerfile'), 'FROM alpine\n')
@@ -114,9 +118,9 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
     })
     expect((await res.json()).ok).toBe(true)
 
-    // Compose runs in argv form (execFileSync, no shell), so the path is one
+    // Compose runs in argv form (execFile, no shell), so the path is one
     // argument whatever characters settings.dataDir contains.
-    const calls = vi.mocked(execFileSync).mock.calls
+    const calls = h.execAsync.mock.calls
     const cmds = calls.map(c => [c[0], ...((c[1] as string[] | undefined) ?? [])].join(' '))
     const buildIdx = cmds.findIndex(c => /compose -f .* build$/.test(c))
     const upIdx = cmds.findIndex(c => /compose -f .* up -d/.test(c))
@@ -130,8 +134,8 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
     const buildArgs = calls[buildIdx][1] as string[]
     expect(buildArgs.slice(0, 2)).toEqual(['compose', '-f'])
     expect(buildArgs[2]).toBe(path.join(h.tmpData, 'compose', 'lb', 'docker-compose.yml'))
-    const buildOpts = calls[buildIdx][2] as { timeout?: number }
-    expect(buildOpts?.timeout ?? 0).toBeGreaterThanOrEqual(600000)
+    expect(calls[buildIdx][2]).toBeGreaterThanOrEqual(600000)
+    expect(calls[upIdx][2]).toBe(120000)
   })
 
   // The route runs `docker compose up -d` itself, not through DockerService,
@@ -139,19 +143,13 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
   describe('docker read snapshot', () => {
     const isUp = (args: unknown) => Array.isArray(args) && args.includes('up')
 
-    afterEach(async () => {
-      const { execFileSync } = await import('child_process')
-      vi.mocked(execFileSync).mockReset()
-      vi.mocked(execFileSync).mockImplementation(() => Buffer.from(''))
-    })
 
     it('is dropped after the container starts and before the first read that follows', async () => {
-      const { execFileSync } = await import('child_process')
       const order: string[] = []
-      vi.mocked(execFileSync).mockImplementation(((_cmd: string, args?: string[]) => {
+      h.execAsync.mockImplementation(async (_cmd: string, args: string[]) => {
         if (isUp(args)) order.push('up')
-        return Buffer.from('')
-      }) as never)
+        return ''
+      })
       h.invalidateReads.mockImplementation(() => { order.push('invalidate') })
       h.waitAgentHealth.mockImplementation(() => { order.push('healthCheck'); return 'starting' })
       h.createOverlay.mockImplementation(async () => { order.push('createOverlay'); return { id: 'h_matilde' } })
@@ -167,11 +165,10 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
     })
 
     it('is dropped when the container fails to start', async () => {
-      const { execFileSync } = await import('child_process')
-      vi.mocked(execFileSync).mockImplementation(((_cmd: string, args?: string[]) => {
+      h.execAsync.mockImplementation(async (_cmd: string, args: string[]) => {
         if (isUp(args)) throw new Error('no such image')
-        return Buffer.from('')
-      }) as never)
+        return ''
+      })
 
       const res = await deploy({ name: 'snap-fail', provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })
       expect(res.status).toBe(500)
@@ -180,19 +177,80 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
     })
 
     it('is dropped when a local build fails', async () => {
-      const { execFileSync } = await import('child_process')
       h.hermesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-src-'))
       fs.writeFileSync(path.join(h.hermesDir, 'Dockerfile'), 'FROM alpine\n')
       h.settings = { useLocalBuild: true, hermesDir: h.hermesDir }
-      vi.mocked(execFileSync).mockImplementation(((_cmd: string, args?: string[]) => {
-        if (Array.isArray(args) && args.includes('build')) throw new Error('build failed')
-        return Buffer.from('')
-      }) as never)
+      h.execAsync.mockImplementation(async (_cmd: string, args: string[]) => {
+        if (args.includes('build')) throw new Error('build failed')
+        return ''
+      })
 
       const res = await deploy({ name: 'snap-build', provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })
       expect(res.status).toBe(500)
       expect(h.invalidateReads).toHaveBeenCalled()
     })
+  })
+
+  // A failed start hands back the research keys this deploy assigned. The
+  // start can run for minutes, so a key may be reassigned meanwhile: then
+  // only this agent's id comes off it.
+  describe('research keys on a failed start', () => {
+    type K = { id: string; provider: string; assignedTo: string[]; maskedValue: string; health: string }
+    let store: K[]
+    beforeEach(() => {
+      store = [{ id: 'k_brave', provider: 'brave', assignedTo: ['h_other'], maskedValue: 'B…1', health: 'good' }]
+      h.list.mockImplementation(() => structuredClone(store) as never)
+      h.setAssignment.mockImplementation(((id: string, to: string[]) => { store.find((k) => k.id === id)!.assignedTo = [...to]; return [] }) as never)
+      h.update.mockImplementation(((id: string, patch: { assignedTo: string[] }) => { store.find((k) => k.id === id)!.assignedTo = [...patch.assignedTo] }) as never)
+    })
+    afterEach(() => {
+      h.list.mockReset()
+      h.list.mockReturnValue([{ id: 'k_known', provider: 'anthropic', assignedTo: [], maskedValue: 'sk-a…123', health: 'good' }])
+      h.setAssignment.mockReset()
+      h.update.mockReset()
+    })
+
+    it('puts the key back as it was when nothing changed it meanwhile', async () => {
+      h.execAsync.mockImplementation(async (_f: string, args: string[]) => {
+        expect(store[0].assignedTo).toEqual(['h_other', 'h_keyback'])
+        if (args.includes('up')) throw new Error('no such image')
+        return ''
+      })
+      const res = await deploy({ name: 'keyback', provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })
+      expect(res.status).toBe(500)
+      expect(store[0].assignedTo).toEqual(['h_other'])
+    })
+
+    it('keeps a reassignment made while the container was starting, and takes only this agent off', async () => {
+      h.execAsync.mockImplementation(async (_f: string, args: string[]) => {
+        if (args.includes('up')) {
+          store[0].assignedTo = ['h_keyback2', 'h_third'] // someone reassigned the key meanwhile
+          throw new Error('no such image')
+        }
+        return ''
+      })
+      const res = await deploy({ name: 'keyback2', provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })
+      expect(res.status).toBe(500)
+      expect(store[0].assignedTo).toEqual(['h_third'])
+    })
+  })
+
+  // A second deploy of a name already being deployed is refused. The guard is
+  // on the agent's name as it will be stored, so spellings that become the same
+  // name are one deploy.
+  it('refuses a second deploy of the same agent name while one is in flight, whatever its spelling', async () => {
+    let releaseUp!: () => void
+    h.execAsync.mockImplementation(async (_f: string, args: string[]) => {
+      if (args.includes('up')) await new Promise<void>((r) => { releaseUp = r })
+      return ''
+    })
+    const first = deploy({ name: 'twin-agent', provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })
+    await vi.waitFor(() => expect(releaseUp).toBeTypeOf('function'))
+    const second = await deploy({ name: 'Twin Agent', provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })
+    expect(second.status).toBe(409)
+    expect((await second.json()).error).toMatch(/already being deployed/)
+    releaseUp()
+    expect((await first).status).toBe(200)
   })
 
   // The gateway listens on loopback inside the container, so the published
@@ -447,12 +505,9 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
   })
 
   it('image mode (no local build) does not run a separate build step', async () => {
-    const { execFileSync } = await import('child_process')
-    vi.mocked(execFileSync).mockClear()
-
     await deploy({ name: 'img', provider: 'anthropic', primaryModel: 'claude-opus-4-6', llmKey: 'sk-ant-api-X' })
 
-    const cmds = vi.mocked(execFileSync).mock.calls.map(c => [c[0], ...((c[1] as string[] | undefined) ?? [])].join(' '))
+    const cmds = h.execAsync.mock.calls.map(c => [c[0], ...((c[1] as string[] | undefined) ?? [])].join(' '))
     expect(cmds.some(c => /compose -f .* build$/.test(c))).toBe(false)
     expect(cmds.some(c => /compose -f .* up -d/.test(c))).toBe(true)
   })
@@ -616,6 +671,7 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
     const { execFileSync, execSync } = await import('child_process')
     expect(vi.mocked(execFileSync)).not.toHaveBeenCalled()
     expect(vi.mocked(execSync)).not.toHaveBeenCalled()
+    expect(h.execAsync).not.toHaveBeenCalled()
     expect(h.dockerStart).not.toHaveBeenCalled()
     expect(h.createOverlay).not.toHaveBeenCalled()
     expect(h.add).not.toHaveBeenCalled()

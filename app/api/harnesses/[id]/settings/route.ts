@@ -1067,8 +1067,8 @@ export async function PUT(
     // allowlist resolvers, so a concurrent PUT may have toggled the VPN since
     // this request's snapshot. The .env pre-write recheck below only runs when
     // the .env changes; a compose write needs it too, or a stale
-    // whole-document PUT silently undoes the other toggle. Everything from
-    // here to the writes is synchronous.
+    // whole-document PUT silently undoes the other toggle. A join awaits the
+    // group's gluetun below, so the check runs again after that wait.
     if ((sharedVpnChanged || regenerates) && settingsVersion(envPath, id) !== snapshotVersion) {
       return NextResponse.json(
         {
@@ -1125,11 +1125,11 @@ export async function PUT(
         // container, whose next `up` would recreate gluetun and cut every
         // joined agent off.
         if (existing === null) fs.writeFileSync(vpn.composeFile, next, { mode: 0o600, flag: 'wx' })
-        services.docker.upNoRecreate(vpn.composeFile, vpnProjectName(group))
+        await services.docker.upNoRecreate(vpn.composeFile, vpnProjectName(group))
         // `up` returns once the container exists, not once the tunnel works
         // (a bad key crash-loops it). Only move the agent into a namespace
         // whose gluetun reports healthy.
-        if (!services.docker.waitHealthy(vpnContainerName(group))) throw new Error('not healthy')
+        if (!(await services.docker.waitHealthy(vpnContainerName(group)))) throw new Error('not healthy')
       } catch {
         // Fixed message on purpose: docker compose's error can quote lines of
         // the env_file, which here is the WireGuard key file.
@@ -1140,6 +1140,23 @@ export async function PUT(
               + `On the host, check \`docker logs ${vpnContainerName(group)}\` and that the key file has one KEY=value per line.`,
           },
           { status: 502 },
+        )
+      }
+      // Starting the group's gluetun and waiting for its health can take
+      // minutes, and other requests are served meanwhile. The writes below
+      // use the settings and the compose read before the wait, so a save that
+      // landed during it is a conflict. Everything from here to the writes is
+      // synchronous.
+      const composeNow = sharedHarness?.composeFile && fs.existsSync(sharedHarness.composeFile)
+        ? fs.readFileSync(sharedHarness.composeFile, 'utf-8')
+        : null
+      if (settingsVersion(envPath, id) !== snapshotVersion || composeNow !== sharedCompose) {
+        return NextResponse.json(
+          {
+            error: 'Settings changed while this save was in flight — reload and re-apply your edit.',
+            currentVersion: settingsVersion(envPath, id),
+          },
+          { status: 409 },
         )
       }
     }
@@ -1329,7 +1346,7 @@ export async function PUT(
   let restarted = false
   if (!envUnchanged || vpnChanged || resourcesChanged || sharedVpnChanged) {
     try {
-      services.harness.restart(id, 'recreate', { who: actorName(request) })
+      await services.harness.restart(id, 'recreate', { who: actorName(request) })
       restarted = true
     } catch {
       // A shared-VPN change returns 502 just below; its message covers this.

@@ -6,7 +6,7 @@ import { restartEach, type RestartOutcome } from '@/lib/restart-outcome'
 
 // The save is done by the time a restart runs; `restarts` in each response says
 // whether the restart that applies it started.
-const recreate = (harnessIds: Iterable<string>, who: string): RestartOutcome[] =>
+const recreate = (harnessIds: Iterable<string>, who: string): Promise<RestartOutcome[]> =>
   restartEach(harnessIds, 'recreate', (h, mode) => services.harness.restart(h, mode, { who }))
 
 export async function PUT(
@@ -36,7 +36,7 @@ export async function PUT(
       ...(rotated.assignedTo ?? []),
       ...(currentKey?.assignedTo ?? []),
     ])
-    return NextResponse.json({ ...rotated, restarts: recreate(allAffected, who) })
+    return NextResponse.json({ ...rotated, restarts: await recreate(allAffected, who) })
   }
 
   if (!currentKey) return NextResponse.json({ error: 'Not found' }, { status: 404 })
@@ -46,7 +46,7 @@ export async function PUT(
   // only the containers whose .env actually changed (env_file is read at creation).
   let restarts: RestartOutcome[] = []
   if (body.assignedTo) {
-    restarts = recreate(services.keys.setAssignment(id, body.assignedTo, { who }), who)
+    restarts = await recreate(services.keys.setAssignment(id, body.assignedTo, { who }), who)
   }
 
   // Any remaining metadata (budget/health/name).
@@ -68,5 +68,5 @@ export async function DELETE(
   const affected = key?.assignedTo ?? []
   const removed = services.keys.remove(id, { who })
   if (!removed) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  return NextResponse.json({ ok: true, restarts: recreate(affected, who) })
+  return NextResponse.json({ ok: true, restarts: await recreate(affected, who) })
 }

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { services } from '@/lib/services'
+import { AgentBeingRemovedError } from '@/lib/services/harness'
 import { isRestarting } from '@/lib/services/restart-tracker'
 import { busyRestartMessage, busyRestartNotice } from '@/lib/services/agent-activity'
 import type { RestartMode } from '@/lib/types'
@@ -42,10 +43,13 @@ export async function POST(
   }
 
   try {
-    if (activity.busy) services.harness.restart(id, mode, { forced: true, who: actorName(request) })
-    else services.harness.restart(id, mode, { who: actorName(request) })
+    if (activity.busy) await services.harness.restart(id, mode, { forced: true, who: actorName(request) })
+    else await services.harness.restart(id, mode, { who: actorName(request) })
     return NextResponse.json({ ok: true, mode })
   } catch (err) {
+    if (err instanceof AgentBeingRemovedError) {
+      return NextResponse.json({ error: err.message }, { status: 409 })
+    }
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Restart failed' },
       { status: 500 }

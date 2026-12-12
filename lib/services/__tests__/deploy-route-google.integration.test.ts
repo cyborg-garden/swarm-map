@@ -46,6 +46,9 @@ vi.mock('child_process', () => ({
   execFileSync: vi.fn(() => Buffer.from('')),
 }))
 
+// The route runs `docker compose up` through the non-blocking execAsync.
+vi.mock('@/lib/services/docker', () => ({ execAsync: async () => '' }))
+
 vi.mock('os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('os')>()
   const homedir = () => h.tmpHome

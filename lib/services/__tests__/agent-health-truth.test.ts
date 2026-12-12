@@ -12,8 +12,8 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 
-const exec = vi.hoisted(() => ({ fn: vi.fn() }))
-vi.mock('child_process', async (orig) => ({ ...(await orig<typeof import('child_process')>()), execFileSync: exec.fn }))
+const exec = vi.hoisted(() => ({ fn: vi.fn(), async: vi.fn() }))
+vi.mock('child_process', async (orig) => ({ ...(await orig<typeof import('child_process')>()), execFileSync: exec.fn, execFile: exec.async }))
 
 import { DockerService } from '../docker'
 import { HarnessService } from '../harness'
@@ -186,72 +186,89 @@ describe('DockerService reads Docker health', () => {
     expect('health' in b).toBe(false)
   })
 
+  // waitAgentHealth runs `docker inspect` and curl through the non-blocking
+  // execFile and waits between polls on a timer: driven here on fake timers.
   describe('waitAgentHealth', () => {
     const URL = 'http://localhost:8642/health'
-    /** inspect answers in turn; the host-side curl always fails (the gateway listens on loopback in the container). */
-    const docker = (...inspect: string[]) => {
-      let i = 0
+    beforeEach(() => {
+      exec.fn.mockReset()
+      exec.async.mockReset()
+      vi.useFakeTimers()
+      vi.setSystemTime(0)
+    })
+    afterEach(() => vi.useRealTimers())
+
+    /** Answer each non-blocking call with `answer(cmd, args)`: a string is stdout, an Error a failed call. */
+    const answerWith = (answer: (cmd: string, args: string[]) => string | Error) => {
       const calls: string[][] = []
-      exec.fn.mockImplementation((cmd: string, args: string[]) => {
+      exec.async.mockImplementation((cmd: string, args: string[], _opts: unknown, cb: (err: Error | null, out: string) => void) => {
         calls.push([cmd, ...(args ?? [])])
-        if (cmd === 'sleep') return Buffer.from('')
-        if (cmd === 'curl') throw new Error('curl: (52) Empty reply from server')
-        return Buffer.from(inspect[Math.min(i++, inspect.length - 1)])
+        const r = answer(cmd, args)
+        void Promise.resolve().then(() => (r instanceof Error ? cb(r, '') : cb(null, r)))
+        return { unref: vi.fn(), kill: vi.fn(), stdout: { unref: vi.fn() }, stderr: { unref: vi.fn() }, stdin: { end: vi.fn() } }
       })
       return calls
     }
+    /** inspect answers in turn; the host-side curl always fails (the gateway listens on loopback in the container). */
+    const docker = (...inspect: string[]) => {
+      let i = 0
+      return answerWith((cmd) => {
+        if (cmd === 'curl') return new Error('curl: (52) Empty reply from server')
+        return inspect[Math.min(i++, inspect.length - 1)]
+      })
+    }
+    /** Run the wait to its end on the fake clock. */
+    const settle = async <T,>(p: Promise<T>): Promise<T> => {
+      let out: { v: T } | undefined
+      void p.then((v) => { out = { v } })
+      while (!out) await vi.advanceTimersByTimeAsync(500)
+      return out.v
+    }
 
-    it('healthy once Docker says so, though the published port answers nothing', () => {
+    it('healthy once Docker says so, though the published port answers nothing', async () => {
       const calls = docker('true|running|0|t|starting', 'true|running|0|t|healthy')
-      expect(new DockerService().waitAgentHealth('hermes-a', URL, 30000)).toBe('healthy')
+      expect(await settle(new DockerService().waitAgentHealth('hermes-a', URL, 30000))).toBe('healthy')
       expect(calls.some((c) => c[0] === 'curl')).toBe(false)
+      // Nothing in the wait blocks the event loop.
+      expect(exec.fn).not.toHaveBeenCalled()
     })
 
-    it('unhealthy at once when Docker says unhealthy', () => {
+    it('unhealthy at once when Docker says unhealthy', async () => {
       docker('true|running|0|t|unhealthy')
-      expect(new DockerService().waitAgentHealth('hermes-a', URL, 30000)).toBe('unhealthy')
+      expect(await settle(new DockerService().waitAgentHealth('hermes-a', URL, 30000))).toBe('unhealthy')
     })
 
-    it('starting when the boot outlasts the wait', () => {
-      vi.useFakeTimers()
-      let now = 0
-      vi.setSystemTime(0)
-      exec.fn.mockImplementation((cmd: string) => {
-        if (cmd === 'sleep') { now += 2000; vi.setSystemTime(now); return Buffer.from('') }
-        return Buffer.from('true|running|0|t|starting')
-      })
-      expect(new DockerService().waitAgentHealth('hermes-a', URL, 30000)).toBe('starting')
-      vi.useRealTimers()
+    it('starting when the boot outlasts the wait', async () => {
+      docker('true|running|0|t|starting')
+      expect(await settle(new DockerService().waitAgentHealth('hermes-a', URL, 30000))).toBe('starting')
+      expect(Date.now()).toBeGreaterThanOrEqual(30000)
     })
 
-    it('stopped when the container is missing or not running through the wait (never "starting")', () => {
-      vi.useFakeTimers()
-      let now = 0
-      vi.setSystemTime(0)
+    it('stopped when the container is missing or not running through the wait (never "starting")', async () => {
       for (const inspect of [null, 'false|exited|0|t|', 'false|exited|0|t|unhealthy']) {
-        exec.fn.mockImplementation((cmd: string) => {
-          if (cmd === 'sleep') { now += 2000; vi.setSystemTime(now); return Buffer.from('') }
-          if (inspect === null) throw new Error('No such object')
-          return Buffer.from(inspect)
-        })
-        expect(new DockerService().waitAgentHealth('hermes-a', URL, 10000)).toBe('stopped')
+        answerWith(() => (inspect === null ? new Error('No such object') : inspect))
+        expect(await settle(new DockerService().waitAgentHealth('hermes-a', URL, 10000))).toBe('stopped')
       }
-      vi.useRealTimers()
     })
 
-    it('a container that comes up within the wait is not reported stopped', () => {
+    it('a container that comes up within the wait is not reported stopped', async () => {
       docker('false|created|0|t|', 'true|running|0|t|starting', 'true|running|0|t|healthy')
-      expect(new DockerService().waitAgentHealth('hermes-a', URL, 30000)).toBe('healthy')
+      expect(await settle(new DockerService().waitAgentHealth('hermes-a', URL, 30000))).toBe('healthy')
     })
 
-    it('with no healthcheck, asks the published port as before', () => {
-      exec.fn.mockImplementation((cmd: string) => {
-        if (cmd === 'sleep') return Buffer.from('')
-        if (cmd === 'curl') return Buffer.from('{"status":"ok"}')
-        return Buffer.from('true|running|0|t|')
-      })
-      expect(new DockerService().waitAgentHealth('hermes-a', URL, 30000)).toBe('healthy')
-      expect(exec.fn.mock.calls.some((c) => c[0] === 'curl' && (c[1] as string[]).includes(URL))).toBe(true)
+    it('with no healthcheck, asks the published port as before', async () => {
+      const calls = answerWith((cmd) => (cmd === 'curl' ? '{"status":"ok"}' : 'true|running|0|t|'))
+      expect(await settle(new DockerService().waitAgentHealth('hermes-a', URL, 30000))).toBe('healthy')
+      expect(calls.some((c) => c[0] === 'curl' && c.includes(URL))).toBe(true)
+    })
+
+    it('waits two seconds between polls on a timer', async () => {
+      docker('true|running|0|t|starting')
+      let result: string | undefined
+      void new DockerService().waitAgentHealth('hermes-a', URL, 30000).then((r) => { result = r })
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(exec.async).toHaveBeenCalledTimes(3)
+      expect(result).toBeUndefined()
     })
   })
 })
@@ -277,7 +294,7 @@ describe('HarnessService reports Docker health', () => {
     vi.spyOn(docker, 'listComposeProjects').mockReturnValue([{ name: 'a', status: 'running', configFiles: [composeFile] }])
     vi.spyOn(docker, 'getAllContainerStats').mockReturnValue({})
     vi.spyOn(docker, 'listContainers').mockReturnValue([])
-    vi.spyOn(docker, 'restart').mockImplementation(() => {})
+    vi.spyOn(docker, 'restart').mockResolvedValue()
   })
 
   afterEach(() => {
@@ -313,9 +330,9 @@ describe('HarnessService reports Docker health', () => {
     expect(service.list().find((h) => h.id === 'h_a')!.status).toBe('running')
   })
 
-  it('"restart all running" still restarts an agent whose container runs but whose gateway does not answer', () => {
+  it('"restart all running" still restarts an agent whose container runs but whose gateway does not answer', async () => {
     container('unhealthy')
-    expect(service.restartRunning({ force: true }).restarted).toEqual(['h_a'])
+    expect((await service.restartRunning({ force: true })).restarted).toEqual(['h_a'])
   })
 
   it('agentHealth: unhealthy, starting and healthy follow Docker health', () => {

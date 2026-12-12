@@ -203,7 +203,7 @@ export async function POST(
   // force-recreate (no rebuild) is the minimal op to reload the env.
   let restarted = false
   try {
-    services.harness.restart(id, 'recreate', { who: actorName(request) })
+    await services.harness.restart(id, 'recreate', { who: actorName(request) })
     restarted = true
   } catch {
     // Harness may have no compose file (e.g. not yet deployed) — env is still

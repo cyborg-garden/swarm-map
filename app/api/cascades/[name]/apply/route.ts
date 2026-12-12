@@ -51,7 +51,7 @@ export async function POST(
   let restartError: string | undefined
   if (body.restart !== false) {
     try {
-      services.harness.restart(harnessId, 'quick', { who: actorName(request) })
+      await services.harness.restart(harnessId, 'quick', { who: actorName(request) })
       restarted = true
     } catch (err) {
       restartError = err instanceof Error ? err.message : 'Restart failed'

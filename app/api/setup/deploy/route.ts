@@ -28,13 +28,19 @@ import fs from 'fs'
 import path from 'path'
 import { actorName } from '@/lib/auth/identity'
 import os from 'os'
+import { execAsync } from '@/lib/services/docker'
 import { removeTree } from '@/lib/safe-remove'
-import { execSync, execFileSync } from 'child_process'
 import { containerName, idFromName, newAgentDataDir } from '@/lib/agent-identity'
 
 function expandPath(p: string): string {
   return p.replace(/^~/, os.homedir())
 }
+
+// Agent names with a deploy in flight in this process. The pull and the
+// container start take minutes and no longer hold the event loop, so a second
+// deploy of the same name could otherwise pass the "already exists" checks
+// before the first one has written anything, and both would write one agent.
+const deploying = new Set<string>()
 
 function generateConfigYaml(provider: string, primaryModel: string, fallbackModel?: string, browserEnabled?: boolean, mcpServers?: Record<string, McpServerConfig>, extraEnabledPlugins: string[] = [], enabledPlatforms: string[] = [], searchBackend?: string): string {
   const enabledPlugins = Array.from(new Set([...defaultEnabledPlugins(), ...extraEnabledPlugins]))
@@ -63,11 +69,25 @@ export async function POST(request: Request) {
   // Research keys assigned from the key store before the container starts —
   // rolled back (registry only; the agent dir is deleted) if the deploy fails.
   let assignedKeys: KeyAssignmentResult[] = []
+  // The agent id those keys were assigned to.
+  let assignedTo: string | undefined
+  // Set once this request holds the name in `deploying`; released in finally.
+  let deployingSlug: string | undefined
   const rollbackKeys = () => {
     for (const k of assignedKeys) {
+      if (k.action !== 'assigned' || !k.keyId || !assignedTo) continue
       // Registry-only on purpose: the agent dir is being deleted, so there is
       // no .env to keep in step (setAssignment would recreate it).
-      if (k.action === 'assigned' && k.keyId) services.keys.update(k.keyId, { assignedTo: k.previous ?? [] })
+      // The deploy can run for many minutes after the assignment, and the key
+      // can be reassigned meanwhile. The list before the deploy goes back only
+      // while the key still holds exactly what this deploy set; otherwise only
+      // this agent's id is taken out of what it holds now.
+      const previous = k.previous ?? []
+      const now = services.keys.list().find((key) => key.id === k.keyId)?.assignedTo ?? []
+      const set = [...previous, assignedTo]
+      const unchanged = now.length === set.length && set.every((h) => now.includes(h))
+      if (unchanged) services.keys.update(k.keyId, { assignedTo: previous })
+      else if (now.includes(assignedTo)) services.keys.update(k.keyId, { assignedTo: now.filter((h) => h !== assignedTo) })
     }
     assignedKeys = []
   }
@@ -143,6 +163,14 @@ export async function POST(request: Request) {
         { status: 409 },
       )
     }
+    if (deploying.has(slug)) {
+      return NextResponse.json(
+        { ok: false, error: `Agent "${slug}" is already being deployed. Wait for that deploy to finish.` },
+        { status: 409 },
+      )
+    }
+    deploying.add(slug)
+    deployingSlug = slug
 
     // Agents on a broker host hold no GitHub token, and a new agent has no marker for
     // the key sync to see. Refused here, before anything is written.
@@ -250,15 +278,12 @@ export async function POST(request: Request) {
     } else {
       // Try pulling from Docker Hub first; if that fails (auth, network), check for local builds
       let hermesImage = settings.defaultImage || 'ghcr.io/cyborg-garden/hermes-agent-mt:latest'
-      const pullResult = services.docker.pullImage(hermesImage)
+      const pullResult = await services.docker.pullImage(hermesImage)
       if (!pullResult.ok) {
         // Fallback: look for locally-built hermes images (from hermes-swarm build)
         // Prefer the most generic one (hermes-personal is the base build)
         try {
-          const localOutput = execSync(
-            'docker images --format "{{.Repository}}:{{.Tag}}" 2>/dev/null',
-            { stdio: 'pipe', timeout: 5000 }
-          ).toString()
+          const localOutput = await execAsync('docker', ['images', '--format', '{{.Repository}}:{{.Tag}}'], 5000)
           const hermesImages = localOutput.split('\n').filter(l => l.includes('hermes') && !l.includes('vertex') && !l.includes('litellm'))
           // Prefer images with "personal" (base build) or just any hermes image
           const preferred = hermesImages.find(i => i.includes('personal')) || hermesImages[0]
@@ -528,6 +553,7 @@ If this is your very first startup ever, introduce yourself briefly in your home
     // The harness id is deterministic (createOverlay: h_<slug, - → _>).
     const predictedHarnessId = idFromName(slug)
     try {
+      assignedTo = predictedHarnessId
       assignedKeys = assignBasePackageKeys(services.keys, predictedHarnessId, basePackage, {
         skipProviders: braveKey ? ['brave'] : [],
         who,
@@ -565,16 +591,17 @@ If this is your very first startup ever, introduce yourself briefly in your home
     // the build as a separate step with a build-appropriate timeout first, so
     // the subsequent `up -d` only has to *start* an already-built image and
     // stays fast. Otherwise a first-time/local-build deploy hits the short
-    // start timeout (spawnSync /bin/sh ETIMEDOUT) while buildkit keeps building
-    // detached behind the failed wizard. (The restart path is already async;
-    // this gives the create path an equivalent build budget.)
+    // start timeout while buildkit keeps building detached behind the failed
+    // wizard. (The restart path is already detached; this gives the create
+    // path an equivalent build budget.) Both steps run without blocking the
+    // event loop, so other requests are answered while they run.
     try {
       if ('build' in imageOrBuild) {
         // argv form, no shell: composePath is built from settings.dataDir, so a
         // space or shell metacharacter there must not split or run as a command.
-        execFileSync('docker', ['compose', '-f', composePath, 'build'], { stdio: 'pipe', timeout: 1_800_000 }) // 30 min — cold builds
+        await execAsync('docker', ['compose', '-f', composePath, 'build'], 1_800_000) // 30 min — cold builds
       }
-      execFileSync('docker', ['compose', '-f', composePath, 'up', '-d'], { stdio: 'pipe', timeout: 120000 })
+      await execAsync('docker', ['compose', '-f', composePath, 'up', '-d'], 120000)
     } catch (err) {
       services.docker.invalidateReads()
       if (createdAgentDir) undoScaffold(createdAgentDir)
@@ -592,7 +619,7 @@ If this is your very first startup ever, introduce yourself briefly in your home
     // Health: the container's healthcheck asks the gateway from inside the
     // container (see AGENT_HEALTHCHECK). A first boot installs dependencies
     // and usually outlasts this wait, so 'starting' is the common answer.
-    const health = services.docker.waitAgentHealth(containerName(slug), `http://localhost:${port}/health`, 30000)
+    const health = await services.docker.waitAgentHealth(containerName(slug), `http://localhost:${port}/health`, 30000)
 
     // Register overlay via harness service
     const overlay = await services.harness.createOverlay({
@@ -645,5 +672,7 @@ If this is your very first startup ever, introduce yourself briefly in your home
       { ok: false, error: err instanceof Error ? err.message : 'Unknown error' },
       { status: 500 }
     )
+  } finally {
+    if (deployingSlug) deploying.delete(deployingSlug)
   }
 }

@@ -33,7 +33,7 @@ export async function DELETE(
   const url = new URL(request.url)
   const deleteFiles = url.searchParams.get('deleteFiles') === 'true'
 
-  const result = services.harness.remove(id, deleteFiles, { who: actorName(request) })
+  const result = await services.harness.remove(id, deleteFiles, { who: actorName(request) })
   if (!result.removed) {
     return NextResponse.json({ error: 'Harness not found' }, { status: 404 })
   }

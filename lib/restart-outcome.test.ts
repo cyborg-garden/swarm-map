@@ -10,17 +10,27 @@ import { BUSY_TOAST_DURATION_MS, busyRefusal, failedRestarts, restartAnyway, req
 afterEach(() => vi.unstubAllGlobals())
 
 describe('restartEach', () => {
-  it('records a failure and still restarts the agents after it', () => {
+  it('records a failure and still restarts the agents after it', async () => {
     const restart = vi.fn((id: string) => {
       if (id === 'h_b') throw new Error('no compose file')
     })
-    expect(restartEach(['h_a', 'h_b', 'h_c'], 'recreate', restart)).toEqual([
+    expect(await restartEach(['h_a', 'h_b', 'h_c'], 'recreate', restart)).toEqual([
       { harnessId: 'h_a', ok: true },
       { harnessId: 'h_b', ok: false, error: 'no compose file' },
       { harnessId: 'h_c', ok: true },
     ])
     expect(restart).toHaveBeenCalledTimes(3)
     expect(restart).toHaveBeenCalledWith('h_c', 'recreate')
+  })
+
+  it('records a restart that rejects as a failure', async () => {
+    const restart = vi.fn(async (id: string) => {
+      if (id === 'h_a') throw new Error('cannot fast-forward')
+    })
+    expect(await restartEach(['h_a', 'h_b'], 'rebuild', restart)).toEqual([
+      { harnessId: 'h_a', ok: false, error: 'cannot fast-forward' },
+      { harnessId: 'h_b', ok: true },
+    ])
   })
 })
 

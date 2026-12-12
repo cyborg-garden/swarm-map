@@ -20,7 +20,7 @@ export async function POST(
   const { refusal } = requireHarness(id)
   if (refusal) return refusal
   try {
-    services.harness.stop(id, { who: actorName(request) })
+    await services.harness.stop(id, { who: actorName(request) })
     return NextResponse.json({ ok: true })
   } catch (err) {
     return NextResponse.json(

@@ -80,7 +80,7 @@ export async function POST(
   // .env without recreating leaves the live connection running on stale env.
   let restarted = false
   try {
-    services.harness.restart(id, 'recreate', { who: actorName(request) })
+    await services.harness.restart(id, 'recreate', { who: actorName(request) })
     restarted = true
   } catch {
     // No compose file — env is stripped; nothing live to recreate.
