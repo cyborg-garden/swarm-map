@@ -365,3 +365,18 @@ describe('door: a kept scratch folder, in a request to approve', () => {
     expect(requestText('x'.repeat(64), 'y'.repeat(MAX_SHOWN_CHARS), 'f'.repeat(64), 600_000, { keptScratch: true }).length).toBeLessThanOrEqual(MAX_REQUEST_CHARS)
   })
 })
+
+describe('door: a harness whose tools run on its owner\'s computer, in a request to approve', () => {
+  it('[P:owner-computer] the request says where the call runs instead of naming a cell, fits in one message, and reads back', async () => {
+    const { MAX_REQUEST_CHARS, requestText, shownIn } = await import('../approvals.ts')
+    const { MAX_SHOWN_CHARS } = await import('../../core/tools/call.ts')
+    const { capsProblem } = await import('../protocol.ts')
+    const text = requestText('bash', '{"command":"ls"}', 'f'.repeat(64), 120_000, { ownerComputer: true })
+    expect(text).toContain("It runs on the agent owner's computer, not in a cell, and whatever it starts or changes there stays.")
+    expect(text).not.toContain("agent's cell")
+    expect(shownIn(text)).toEqual({ shown: '{"command":"ls"}', call: 'f'.repeat(12) })
+    expect(requestText('x'.repeat(64), 'y'.repeat(MAX_SHOWN_CHARS), 'f'.repeat(64), 600_000, { ownerComputer: true }).length).toBeLessThanOrEqual(MAX_REQUEST_CHARS)
+    const { LANGUID_CAPS } = await import('../../runtimes/languid/caps.ts')
+    expect(capsProblem({ ...LANGUID_CAPS, toolsRunOn: 'somewhere' })).toBe('toolsRunOn is not a known place')
+  })
+})

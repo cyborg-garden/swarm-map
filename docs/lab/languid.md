@@ -97,14 +97,14 @@ that answers `cancelled` must also send `session/cancel`, or the turn waits.
   never picking an "always" answer, the room can't widen what the owner allowed.
 - **Declares what the door doesn't control** (`caps.ts`): no model route (`modelShape: 'none'`),
   no session isolation, no usage. The door can't count or cap a Languid agent's model spend.
+- **Tells the room where a call runs.** It declares `toolsRunOn: 'owner-computer'`, so every
+  request to approve one of its calls says the call runs on the owner's computer, not in a cell.
 - **Offers only computer tools:** `bash`, `read` and `edit`. Languid's other tools (memory, web,
   atproto calls, notifications) were not seen asking over ACP, so the door never offers them,
   and a request for one is refused.
 
 Still to do before it leaves the lab:
 
-- The room isn't told, in the approval request, that the command runs on the owner's computer.
-  The request reads like any other agent's.
 - No launcher or dashboard support: it runs from a script.
 - Pinned to one CLI release; a new release needs the checks run again.
 
@@ -120,7 +120,13 @@ node conformance/live/languid-room.ts --handle <agent handle> --out languid-room
 ```
 
 It needs the `languid` CLI signed in. The approved `echo` runs on the computer connected to the
-agent's Languid account.
+agent's Languid account. A Languid agent keeps one memory, so the demo's policy opens one room and
+no direct messages; with more, the door drops the message (rule `mem.one-scope`).
+
+On a network where Node gives up connecting too soon (no working IPv6, slow IPv4: `curl` reaches
+languid.ai but Languid says it "didn't answer in time"), set
+`NODE_OPTIONS=--network-family-autoselection-attempt-timeout=2000`. The adapter passes
+`NODE_OPTIONS` on to the CLI.
 
 ## Accounts and identity
 

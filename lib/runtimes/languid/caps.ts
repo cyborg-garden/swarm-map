@@ -62,4 +62,5 @@ export const LANGUID_CAPS: Capabilities = {
   // Every session's calls run on the same connected computer.
   sessionIsolation: 'none',
   modelShape: 'none',
+  toolsRunOn: 'owner-computer',
 }

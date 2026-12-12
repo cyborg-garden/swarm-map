@@ -13,7 +13,7 @@ describe('Languid shim: what it declares', () => {
   })
 
   it('[U:languid-caps] it says plainly what the door does not control: the model, and where tools run', () => {
-    expect(LANGUID_CAPS).toMatchObject({ modelBaseUrl: false, modelShape: 'none', sessionIsolation: 'none', approvalRoundTrip: true, toolVeto: 'pre-call' })
+    expect(LANGUID_CAPS).toMatchObject({ modelBaseUrl: false, modelShape: 'none', sessionIsolation: 'none', approvalRoundTrip: true, toolVeto: 'pre-call', toolsRunOn: 'owner-computer' })
   })
 
   it('[U:languid-caps] every ACP kind it maps names a tool it declares, and only computer tools are declared', () => {
@@ -32,12 +32,12 @@ describe('Languid shim: how the CLI is started', () => {
     expect(l.command).toEqual(['/home/owner/.local/bin/languid', 'acp', 'agent.example.org'])
   })
 
-  it('[U:languid-launch] passes on the home, a PATH and proxy settings, and nothing else', () => {
+  it('[U:languid-launch] passes on the home, a PATH and network settings, and nothing else', () => {
     const env = languidEnv({
       homeDir: '/home/owner',
-      proxyEnv: { HTTPS_PROXY: 'http://127.0.0.1:9', OPENROUTER_API_KEY: 'sk-or-not-for-languid', AWS_SECRET_ACCESS_KEY: 'x', no_proxy: 'localhost' },
+      proxyEnv: { HTTPS_PROXY: 'http://127.0.0.1:9', OPENROUTER_API_KEY: 'sk-or-not-for-languid', AWS_SECRET_ACCESS_KEY: 'x', no_proxy: 'localhost', NODE_OPTIONS: '--network-family-autoselection-attempt-timeout=2000' },
     })
-    expect(Object.keys(env).sort()).toEqual(['HOME', 'HTTPS_PROXY', 'PATH', 'no_proxy'])
+    expect(Object.keys(env).sort()).toEqual(['HOME', 'HTTPS_PROXY', 'NODE_OPTIONS', 'PATH', 'no_proxy'])
     expect(env.HOME).toBe('/home/owner')
     expect(JSON.stringify(env)).not.toContain('sk-or-')
   })

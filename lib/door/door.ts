@@ -722,7 +722,7 @@ export async function createDoor(opts: DoorOptions): Promise<Door> {
           if (!(policy.surfaces[e.surface]?.admins ?? []).some((ref) => ref.kind === 'user')) return no('Nobody is on the admin list, so nobody could say yes.')
           const shown = showInput(msg.input)
           if ('problem' in shown) return no(`It cannot be shown for approval: ${shown.problem}.`)
-          const text = requestText(toolName, shown.text, hash, approvalMs, { keptScratch: opts.keptScratch })
+          const text = requestText(toolName, shown.text, hash, approvalMs, { keptScratch: opts.keptScratch, ownerComputer: caps.toolsRunOn === 'owner-computer' })
           // What is posted has to be what would run. A request the outbound check would change is not posted.
           let clean: ReturnType<Sanitizer['run']>
           try { clean = sanitizer.run('outbound', text, { posture: policy.posture, room: e.room }) } catch { return no('The outbound check failed, so the request was not posted.') }

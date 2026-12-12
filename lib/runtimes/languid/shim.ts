@@ -29,28 +29,32 @@ export interface LanguidShimOptions {
   homeDir: string
   /** The folder the session is opened in. Languid's tools do not run there: see caps.ts. */
   workDir: string
-  /** Proxy settings to pass on, when the machine reaches the network through one. */
+  /** The owner's environment, read only for its network settings (proxies, certificates, NODE_OPTIONS). */
   proxyEnv?: Record<string, string>
   verdictTimeoutMs?: number
   vetoTimeoutMs?: number
   startMs?: number
+  /** Show the CLI's own stderr, for a live run. */
+  showStderr?: boolean
   /** Rig-only: what a shim broken on purpose says about itself in its hello. */
   rigCaps?: Partial<Capabilities>
   onBreach?: (why: string) => void
 }
 
 const HANDLE = /^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/
-const PROXY_NAMES = ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy', 'NODE_USE_ENV_PROXY', 'NODE_EXTRA_CA_CERTS']
+// How the owner's machine reaches the network: proxies, extra certificates, and Node's own network flags (NODE_OPTIONS),
+// such as a longer connect attempt on a network where Node's default gives up too soon.
+const NETWORK_NAMES = ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy', 'NODE_USE_ENV_PROXY', 'NODE_EXTRA_CA_CERTS', 'NODE_OPTIONS']
 
 /** Why a handle can't be passed to `languid acp`, or undefined if it can. */
 export function languidHandleProblem(handle: string): string | undefined {
   return HANDLE.test(handle) ? undefined : 'the handle is not a plain domain name'
 }
 
-/** Languid's whole environment, listed by hand. Only proxy settings are taken from `proxyEnv`, by name. */
+/** Languid's whole environment, listed by hand. Only network settings are taken from `proxyEnv`, by name. */
 export function languidEnv(o: Pick<LanguidShimOptions, 'homeDir' | 'proxyEnv'>): Record<string, string> {
   const proxy: Record<string, string> = {}
-  for (const name of PROXY_NAMES) if (o.proxyEnv?.[name] !== undefined) proxy[name] = o.proxyEnv[name]
+  for (const name of NETWORK_NAMES) if (o.proxyEnv?.[name] !== undefined) proxy[name] = o.proxyEnv[name]
   return {
     // The CLI is a script run by Node: this Node's folder comes first, then where the installer and Homebrew put things.
     PATH: [path.dirname(process.execPath), `${o.homeDir}/.local/bin`, '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'].join(':'),
@@ -73,6 +77,7 @@ export async function startLanguidShim(opts: LanguidShimOptions): Promise<AcpShi
     kinds: LANGUID_KINDS,
     expect: LANGUID_AGENT_INFO,
     pinMode: LANGUID_PINNED_MODE,
+    agentStderr: opts.showStderr ? 'inherit' : 'ignore',
     verdictTimeoutMs: opts.verdictTimeoutMs, vetoTimeoutMs: opts.vetoTimeoutMs, startMs: opts.startMs,
     onBreach: opts.onBreach,
     // Languid takes no tool list: its tools are its own. The door's offer is enforced by the shim's gate.
