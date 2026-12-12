@@ -21,7 +21,8 @@
 // and SMLAB_MODEL_KEY_FILE. See docs/lab/pi-discord.md. A Colibri grant and
 // its key are kept in two more, named by SMLAB_COLIBRI_GRANT_FILE and
 // SMLAB_COLIBRI_DPOP_FILE. See docs/lab/colibri.md.
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
+import { removeTree } from '../../safe-remove.ts'
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline/promises'
@@ -117,7 +118,7 @@ async function dryRun(): Promise<void> {
         secondChecks = await sealChecks({ model: config.model.id, workDir, log: () => {}, harness, role: 'reduced' })
         for (const c of secondChecks) say(mark(c))
       }
-    } finally { rmSync(workDir, { recursive: true, force: true }) }
+    } finally { removeTree(workDir, { within: os.tmpdir() }) }
   }
   const sealed = dockerIssues.length === 0 && checks.length > 0 && checks.every((c) => c.pass)
     && (reducedRooms.length === 0 || (secondChecks.length > 0 && secondChecks.every((c) => c.pass)))

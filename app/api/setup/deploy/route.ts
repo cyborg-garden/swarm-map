@@ -29,6 +29,7 @@ import path from 'path'
 import { actorName } from '@/lib/auth/identity'
 import os from 'os'
 import { execAsync } from '@/lib/services/docker'
+import { removeTree } from '@/lib/safe-remove'
 import { containerName, idFromName, newAgentDataDir } from '@/lib/agent-identity'
 
 function expandPath(p: string): string {
@@ -44,6 +45,19 @@ const deploying = new Set<string>()
 function generateConfigYaml(provider: string, primaryModel: string, fallbackModel?: string, browserEnabled?: boolean, mcpServers?: Record<string, McpServerConfig>, extraEnabledPlugins: string[] = [], enabledPlatforms: string[] = [], searchBackend?: string): string {
   const enabledPlugins = Array.from(new Set([...defaultEnabledPlugins(), ...extraEnabledPlugins]))
   return generateDefaultConfig({ provider, primaryModel, fallbackModel, browserEnabled, mcpServers, enabledPlugins, enabledPlatforms, searchBackend })
+}
+
+/**
+ * Take back the agent folder this request scaffolded, after a failed deploy.
+ * Only ever `~/.hermes-<name>` (lib/safe-remove.ts). A refusal is logged, not
+ * thrown, so the deploy's own error is the one the caller sees.
+ */
+function undoScaffold(dir: string): void {
+  try {
+    removeTree(dir, { agentDataDir: os.homedir() })
+  } catch (err) {
+    console.error('[deploy] could not take back the agent folder:', err instanceof Error ? err.message : err)
+  }
 }
 
 export async function POST(request: Request) {
@@ -590,7 +604,7 @@ If this is your very first startup ever, introduce yourself briefly in your home
       await execAsync('docker', ['compose', '-f', composePath, 'up', '-d'], 120000)
     } catch (err) {
       services.docker.invalidateReads()
-      if (createdAgentDir) fs.rmSync(createdAgentDir, { recursive: true, force: true })
+      if (createdAgentDir) undoScaffold(createdAgentDir)
       rollbackKeys()
       return NextResponse.json({
         ok: false,
@@ -652,7 +666,7 @@ If this is your very first startup ever, introduce yourself briefly in your home
       },
     })
   } catch (err) {
-    if (createdAgentDir) fs.rmSync(createdAgentDir, { recursive: true, force: true })
+    if (createdAgentDir) undoScaffold(createdAgentDir)
     rollbackKeys()
     return NextResponse.json(
       { ok: false, error: err instanceof Error ? err.message : 'Unknown error' },

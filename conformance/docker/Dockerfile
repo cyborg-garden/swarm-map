@@ -100,6 +100,9 @@ COPY lib/core /opt/swarm/lib/core
 COPY lib/door/framing.ts lib/door/protocol.ts lib/door/shim-client.ts /opt/swarm/lib/door/
 COPY lib/runtimes/acp /opt/swarm/lib/runtimes/acp
 COPY lib/runtimes/opencode /opt/swarm/lib/runtimes/opencode
+# The guarded delete the OpenCode shim clears its launch folders with, and the data-folder name it reads.
+COPY lib/safe-remove.ts /opt/swarm/lib/
+COPY lib/services/data-dir.ts /opt/swarm/lib/services/
 # The two files of Pi's that this cell also reads: how a sender is framed in a prompt, and a version the rig file names.
 COPY lib/runtimes/pi/preamble.ts lib/runtimes/pi/caps.ts /opt/swarm/lib/runtimes/pi/
 COPY conformance/guards/preflight.ts /opt/swarm/conformance/guards/
@@ -114,6 +117,8 @@ FROM base AS rig
 COPY lib/core /opt/swarm/lib/core
 COPY lib/door /opt/swarm/lib/door
 COPY lib/runtimes /opt/swarm/lib/runtimes
+COPY lib/safe-remove.ts /opt/swarm/lib/
+COPY lib/services/data-dir.ts /opt/swarm/lib/services/
 COPY conformance /opt/swarm/conformance
 RUN chmod -R a-w /opt/swarm
 USER node

@@ -19,7 +19,8 @@ import os from 'os'
  * lib/__tests__/data-dir-guard.test.ts fails on a new hardcoded copy.
  */
 
-const DEFAULT_DIR_NAME = '.hermes-swarm-map'
+/** The default folder name. lib/safe-remove.ts uses it so a delete never takes Swarm Map's own folder for an agent's. */
+export const DEFAULT_DIR_NAME = '.hermes-swarm-map'
 
 type Env = Record<string, string | undefined>
 

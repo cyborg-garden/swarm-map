@@ -3,6 +3,7 @@ import { promisify } from 'util'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { removeTree } from '@/lib/safe-remove'
 import type { RestartMode } from '@/lib/types'
 import type { DockerHostInfo } from './state-volume'
 import { invalidateFleetDrift } from './fleet-drift-cache'
@@ -873,7 +874,7 @@ export class DockerService {
         timeout: 30000,
       })
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true })
+      removeTree(dir, { within: os.tmpdir() })
     }
   }
 

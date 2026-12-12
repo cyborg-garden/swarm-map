@@ -7,6 +7,8 @@ export default defineConfig({
   test: {
     environment: 'node',
     globals: true,
+    // No recursive delete outside the temp folder or this checkout (vitest.delete-guard.ts).
+    setupFiles: ['./vitest.delete-guard.ts'],
     include: ['lib/door/__tests__/*.stack.test.ts'],
     fileParallelism: false,
     testTimeout: 60_000,

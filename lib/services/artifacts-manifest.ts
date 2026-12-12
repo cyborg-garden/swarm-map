@@ -1,7 +1,8 @@
 import fs from 'fs'
-import { cp, rm } from 'fs/promises'
+import { cp } from 'fs/promises'
 import os from 'os'
 import path from 'path'
+import { removeTree } from '@/lib/safe-remove'
 import { gateArtifactDir } from './artifact-gate'
 import { fetchGitArtifact } from './git-fetch'
 import type { ThreatScope } from './threat-patterns'
@@ -235,7 +236,7 @@ export async function installArtifacts(
         }
         try {
           // Gate passed — only now is it safe to drop the old copy and replace.
-          if (exists) await rm(destDir, { recursive: true, force: true })
+          if (exists) removeTree(path.resolve(destDir), { within: path.resolve(agentDataDir) })
           await cp(fetchedDir, destDir, {
             recursive: true,
             filter: (s) => !s.split(path.sep).includes('.git'),
@@ -252,7 +253,7 @@ export async function installArtifacts(
       }
       const srcDir = path.join(repoRoot, 'infra', 'templates', type, entry.name)
       try {
-        if (exists) await rm(destDir, { recursive: true, force: true })
+        if (exists) removeTree(path.resolve(destDir), { within: path.resolve(agentDataDir) })
         await cp(srcDir, destDir, { recursive: true })
         results.push({ type, name: entry.name, installed: true })
       } catch (e) {
@@ -261,7 +262,7 @@ export async function installArtifacts(
     }
   }
   } finally {
-    if (ownCache) await rm(ownCache, { recursive: true, force: true }).catch(() => {})
+    if (ownCache) { try { removeTree(ownCache, { within: os.tmpdir() }) } catch { /* a temp folder left behind */ } }
   }
   return results
 }

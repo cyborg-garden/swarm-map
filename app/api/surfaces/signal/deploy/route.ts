@@ -3,6 +3,7 @@ import { execSync, execFileSync } from 'child_process'
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
+import { removeTree } from '@/lib/safe-remove'
 import { getSignalDaemonUrl } from '@/lib/env-helpers'
 import { services } from '@/lib/services'
 
@@ -71,7 +72,7 @@ export async function POST() {
     const proxyConfDst = path.join(swarmDir, 'host-proxy.conf')
     try {
       if (fs.existsSync(proxyConfDst) && fs.statSync(proxyConfDst).isDirectory()) {
-        fs.rmSync(proxyConfDst, { recursive: true, force: true })
+        removeTree(proxyConfDst, { within: swarmDir })
       }
     } catch { /* best-effort cleanup */ }
     fs.copyFileSync(path.join(infraDir, 'host-proxy.conf'), proxyConfDst)

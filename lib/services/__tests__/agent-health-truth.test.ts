@@ -389,10 +389,12 @@ describe('containerUp', () => {
 
 describe('drift targets', () => {
   it('count a starting or unhealthy agent as running (its container runs)', () => {
-    const base = { name: 'a', serviceName: 'hermes-a', composeFile: '/c.yml' }
+    // A folder of this test's own that is never created: nothing at the top of the disk.
+    const root = path.join(os.tmpdir(), `agent-health-drift-${process.pid}`)
+    const base = { name: 'a', serviceName: 'hermes-a', composeFile: path.join(root, 'compose', 'a', 'docker-compose.yml') }
     const targets = driftTargets({
       harnesses: (['running', 'starting', 'unhealthy', 'stopped'] as const).map((status, i) => ({ ...base, id: `h_${i}`, status })) as never,
-      composeBaseDir: '/nonexistent-compose-dir',
+      composeBaseDir: path.join(root, 'no-compose-dir'),
     })
     expect(targets.map((t) => t.running)).toEqual([true, true, true, false])
   })
