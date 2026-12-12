@@ -17,12 +17,12 @@ afterEach(() => { for (const c of open.splice(0)) c.close() })
 
 interface Run { client: AcpClient; asked: GateCall[]; breaches: string[]; work: string; log(): Record<string, unknown>[] }
 
-function start(steps: unknown[], o: { turns?: unknown[][]; allow?: (call: GateCall) => boolean | Promise<boolean>; agentInfo?: unknown; expect?: { name: string; version: string }; vetoTimeoutMs?: number; inputWaitMs?: number; holdOnCancelled?: boolean } = {}): Run {
+function start(steps: unknown[], o: { turns?: unknown[][]; allow?: (call: GateCall) => boolean | Promise<boolean>; agentInfo?: unknown; expect?: { name: string; version: string }; vetoTimeoutMs?: number; inputWaitMs?: number; holdOnCancelled?: boolean; modes?: unknown; pinMode?: string } = {}): Run {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-client-'))
   const work = path.join(dir, 'work')
   const log = path.join(dir, 'agent.log')
   const scriptFile = path.join(dir, 'script.json')
-  writeFileSync(scriptFile, JSON.stringify({ steps, log, ...(o.turns ? { turns: o.turns } : {}), ...(o.agentInfo ? { agentInfo: o.agentInfo } : {}), ...(o.holdOnCancelled ? { holdOnCancelled: true } : {}) }))
+  writeFileSync(scriptFile, JSON.stringify({ steps, log, ...(o.turns ? { turns: o.turns } : {}), ...(o.agentInfo ? { agentInfo: o.agentInfo } : {}), ...(o.holdOnCancelled ? { holdOnCancelled: true } : {}), ...(o.modes ? { modes: o.modes } : {}) }))
   const child = spawn(process.execPath, [AGENT, scriptFile], { stdio: ['pipe', 'pipe', 'inherit'] })
   const asked: GateCall[] = []
   const breaches: string[] = []
@@ -30,7 +30,7 @@ function start(steps: unknown[], o: { turns?: unknown[][]; allow?: (call: GateCa
     stdin: child.stdin, stdout: child.stdout,
     onExit: (cb) => { child.on('exit', cb) }, kill: () => { child.kill() },
   }, {
-    workDir: work, kinds: KINDS, expect: o.expect, vetoTimeoutMs: o.vetoTimeoutMs ?? 2000, startMs: 10_000,
+    workDir: work, kinds: KINDS, expect: o.expect, vetoTimeoutMs: o.vetoTimeoutMs ?? 2000, startMs: 10_000, pinMode: o.pinMode,
     // No scripted call is reported apart from its request unless a test says so, so the wait for a report is kept short.
     inputWaitMs: o.inputWaitMs ?? 40,
     gate: async (call) => { asked.push(call); return o.allow ? o.allow(call) : false },
@@ -368,5 +368,36 @@ describe('ACP client: an agent that acts without a yes is caught', () => {
     await r.client.open()
     expect(await r.client.prompt('go')).toEqual({ text: 'listed', stopReason: 'end_turn' })
     expect(r.breaches).toEqual([])
+  })
+})
+
+describe('ACP client: a pinned session mode', () => {
+  const modes = (current: string) => ({ currentModeId: current, availableModes: [{ id: 'ask', name: 'Ask first' }, { id: 'allow', name: 'Allow all' }] })
+
+  it('[U:acp-pinned-mode] a session that opens in the pinned mode is prompted', async () => {
+    const r = start([{ say: 'heard' }], { modes: modes('ask'), pinMode: 'ask' })
+    await r.client.open()
+    expect(await r.client.prompt('hi')).toEqual({ text: 'heard', stopReason: 'end_turn' })
+  })
+
+  it('[U:acp-pinned-mode] a session that opens in another mode, or reports none, is sent no prompt', async () => {
+    const other = start([{ say: 'should not be heard' }], { modes: modes('allow'), pinMode: 'ask' })
+    await expect(other.client.open()).rejects.toThrow('the session is not in the mode it is pinned to')
+    await expect(other.client.prompt('hi')).rejects.toThrow('no session is open')
+    const none = start([{ say: 'should not be heard' }], { pinMode: 'ask' })
+    await expect(none.client.open()).rejects.toThrow('the session is not in the mode it is pinned to')
+  })
+
+  it('[U:acp-pinned-mode] a switch to another mode during a turn is a breach', async () => {
+    const r = start([{ update: { sessionUpdate: 'current_mode_update', currentModeId: 'allow' } }, { say: 'now allowing everything' }], { modes: modes('ask'), pinMode: 'ask' })
+    await r.client.open()
+    await expect(r.client.prompt('go')).rejects.toThrow('the agent left the mode it was pinned to')
+    expect(r.breaches).toEqual(['the agent left the mode it was pinned to'])
+  })
+
+  it('[U:acp-pinned-mode] with no mode pinned, modes are not looked at', async () => {
+    const r = start([{ update: { sessionUpdate: 'current_mode_update', currentModeId: 'allow' } }, { say: 'heard' }], { modes: modes('allow') })
+    await r.client.open()
+    expect((await r.client.prompt('hi')).text).toBe('heard')
   })
 })

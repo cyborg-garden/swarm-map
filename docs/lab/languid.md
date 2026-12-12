@@ -80,13 +80,47 @@ that answers `cancelled` must also send `session/cancel`, or the turn waits.
    with the owner's grant, its `ai.languid.*` records for analytics. Languid agents and door
    agents meet in shared rooms such as Colibri, each under its own rules. Nothing in a cell
    changes.
-2. **An outside-member runtime.** A Languid agent joins a Swarm Map room as a member that the door
-   doesn't host. Its commands are approved or refused in the room over ACP, with the mode kept
-   at `ask` and `always` never picked, and the room is told plainly that approved commands run
-   on the owner's computer, not in a cell. This needs its own runtime, not the existing shim,
-   because the shim promises things this setup can't.
-3. **Under the shim as it is: no.** It would have to drop the model rule and the scratch-folder
-   rule.
+2. **An outside-member runtime (built, lab).** A Languid agent joins a Swarm Map room as a member
+   the door doesn't host. Its commands are approved or refused in the room over ACP. See
+   [The outside-member runtime](#the-outside-member-runtime) below.
+3. **As a door agent: no.** A door agent's model is the door's and its tools run in its cell.
+   Neither can be true of a Languid agent.
+
+## The outside-member runtime
+
+`lib/runtimes/languid/` is the generic ACP shim started with what is true of Languid:
+
+- **Started as** `languid acp <handle>`, with the owner's home (for the sign-in `languid login`
+  keeps), a PATH, and proxy settings. Nothing else from the environment is passed on.
+- **Pinned to "Ask first".** A session that opens in any other mode is sent no prompt, and a
+  switch to another mode during a turn is a breach (`pinMode` in the ACP client). With the shim
+  never picking an "always" answer, the room can't widen what the owner allowed.
+- **Declares what the door doesn't control** (`caps.ts`): no model route (`modelShape: 'none'`),
+  no session isolation, no usage. The door can't count or cap a Languid agent's model spend.
+- **Offers only computer tools:** `bash`, `read` and `edit`. Languid's other tools (memory, web,
+  atproto calls, notifications) were not seen asking over ACP, so the door never offers them,
+  and a request for one is refused.
+
+Still to do before it leaves the lab:
+
+- The room isn't told, in the approval request, that the command runs on the owner's computer.
+  The request reads like any other agent's.
+- No launcher or dashboard support: it runs from a script.
+- Pinned to one CLI release; a new release needs the checks run again.
+
+### Running the demo
+
+`conformance/live/languid-room.ts` runs the real door, the lab's scripted room and a real Languid
+agent. A member asks the agent to run `echo hello from the room` and then `date`. The admin
+approves the first and refuses the second. The transcript and the door's receipts are written to
+a Markdown file.
+
+```sh
+node conformance/live/languid-room.ts --handle <agent handle> --out languid-room.md
+```
+
+It needs the `languid` CLI signed in. The approved `echo` runs on the computer connected to the
+agent's Languid account.
 
 ## Accounts and identity
 

@@ -63,6 +63,12 @@ export interface AcpClientOptions {
   startMs?: number
   /** How long a permission request waits for the agent's own report of the call's input, when it has not come yet. */
   inputWaitMs?: number
+  /**
+   * For an agent with session modes: the one mode it must be in, such as a mode that asks before every tool. A session
+   * that opens in any other mode, or reports none, is sent no prompt. A later switch to another mode is a breach. The
+   * client never asks for a mode change itself.
+   */
+  pinMode?: string
 }
 
 export interface PromptResult { text: string; stopReason: string }
@@ -225,6 +231,9 @@ export function createAcpClient(proc: AcpProcess, opts: AcpClientOptions): AcpCl
       if (content.type === 'text' && typeof content.text === 'string') turn.text += content.text
       return
     }
+    if (kindOfUpdate === 'current_mode_update' && opts.pinMode !== undefined && u.currentModeId !== opts.pinMode) {
+      return breach('the agent left the mode it was pinned to')
+    }
     if (kindOfUpdate !== 'tool_call' && kindOfUpdate !== 'tool_call_update') return
     const id = typeof u.toolCallId === 'string' ? u.toolCallId : ''
     if (id === '') return
@@ -266,13 +275,18 @@ export function createAcpClient(proc: AcpProcess, opts: AcpClientOptions): AcpCl
           throw new Error('this is not the pinned agent version, so it is sent no prompt')
         }
       }
+      let opened: Record<string, unknown>
       if (resume !== undefined && obj(init.agentCapabilities).loadSession === true) {
-        await rpc.request('session/load', { sessionId: resume, cwd: opts.workDir, mcpServers: [] }, startMs)
+        opened = obj(await rpc.request('session/load', { sessionId: resume, cwd: opts.workDir, mcpServers: [] }, startMs))
         sessionId = resume
       } else {
-        const made = obj(await rpc.request('session/new', { cwd: opts.workDir, mcpServers: [] }, startMs))
-        if (typeof made.sessionId !== 'string' || made.sessionId === '') throw new Error('the agent opened no session')
-        sessionId = made.sessionId
+        opened = obj(await rpc.request('session/new', { cwd: opts.workDir, mcpServers: [] }, startMs))
+        if (typeof opened.sessionId !== 'string' || opened.sessionId === '') throw new Error('the agent opened no session')
+        sessionId = opened.sessionId
+      }
+      if (opts.pinMode !== undefined && obj(opened.modes).currentModeId !== opts.pinMode) {
+        sessionId = undefined
+        throw new Error('the session is not in the mode it is pinned to, so it is sent no prompt')
       }
       return sessionId
     },

@@ -15,12 +15,13 @@
 //   { "call": { method, params } }              sends any other request to the client, waits, logs the answer
 //   { "say": "text" }                           sends an agent_message_chunk
 //   { "late": {...} }                           sends a session/update after the turn has ended
+// With modes, `session/new` and `session/load` report them ({ currentModeId, availableModes }).
 // With holdOnCancelled, an answer of `cancelled` stops the turn's steps until a `session/cancel` comes, as an agent may
 // do; the turn then ends with `cancelled`. Every `session/cancel` is logged.
 import { appendFileSync, readFileSync } from 'node:fs'
 
 interface Step { late?: Record<string, unknown>; update?: Record<string, unknown>; ask?: { toolCall: Record<string, unknown>; options?: unknown[]; then?: Record<string, unknown>; bare?: boolean }; call?: { method: string; params: unknown }; say?: string }
-const script = JSON.parse(readFileSync(process.argv[2], 'utf8')) as { turns?: Step[][]; agentInfo?: { name: string; version: string }; steps: Step[]; log: string; loadSession?: boolean; holdOnCancelled?: boolean }
+const script = JSON.parse(readFileSync(process.argv[2], 'utf8')) as { turns?: Step[][]; agentInfo?: { name: string; version: string }; steps: Step[]; log: string; loadSession?: boolean; holdOnCancelled?: boolean; modes?: unknown }
 
 const ONCE_ALWAYS_REJECT = [
   { optionId: 'once', kind: 'allow_once', name: 'Allow once' },
@@ -79,9 +80,9 @@ process.stdin.on('data', (chunk: Buffer) => {
     const m = JSON.parse(line) as { id?: number; method?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown }
     if (m.method === undefined && m.id !== undefined) { waiting.get(m.id)?.(m); waiting.delete(m.id); continue }
     if (m.method === 'initialize') { log({ initialize: m.params }); send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: script.loadSession === true }, agentInfo: script.agentInfo ?? { name: 'Scripted', version: '1' } } }) }
-    if (m.method === 'session/new') { sessionId = 'ses-1'; send({ jsonrpc: '2.0', id: m.id, result: { sessionId } }) }
+    if (m.method === 'session/new') { sessionId = 'ses-1'; send({ jsonrpc: '2.0', id: m.id, result: { sessionId, ...(script.modes ? { modes: script.modes } : {}) } }) }
     if (m.method === 'session/cancel') { log({ cancel: m.params?.sessionId }); cancelled(); continue }
-    if (m.method === 'session/load') { sessionId = String(m.params?.sessionId); log({ load: sessionId }); send({ jsonrpc: '2.0', id: m.id, result: {} }) }
+    if (m.method === 'session/load') { sessionId = String(m.params?.sessionId); log({ load: sessionId }); send({ jsonrpc: '2.0', id: m.id, result: script.modes ? { modes: script.modes } : {} }) }
     if (m.method === 'session/prompt') {
       const id = m.id
       cancelPending = cancelCame()
