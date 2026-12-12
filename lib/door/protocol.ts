@@ -67,7 +67,7 @@ export type FromShim =
   | { t: 'health'; ok: boolean }
 
 export interface Capabilities {
-  harness: 'pi' | 'letta-code' | 'claude-sdk' | 'opencode' | 'hermes' | 'openclaw' | 'echo'
+  harness: 'pi' | 'letta-code' | 'claude-sdk' | 'opencode' | 'languid' | 'hermes' | 'openclaw' | 'echo'
   version: string
   /** Has native chat channels. Must be off in door mode. */
   ownsChat: boolean
@@ -100,9 +100,15 @@ export interface Capabilities {
   sessionIsolation: 'none' | 'sealed'
   /** The model wire format the harness speaks to the model route. See model-shapes.ts. */
   modelShape: 'openai-chat' | 'anthropic-messages' | 'none'
+  /**
+   * Where the harness's tools run. Left out, in its cell. 'owner-computer': on a computer of the
+   * agent's owner, outside anything the door controls (an outside member, such as Languid). The
+   * room is told so in every request to approve a call.
+   */
+  toolsRunOn?: 'cell' | 'owner-computer'
 }
 
-export const HARNESSES: Capabilities['harness'][] = ['pi', 'letta-code', 'claude-sdk', 'opencode', 'hermes', 'openclaw', 'echo']
+export const HARNESSES: Capabilities['harness'][] = ['pi', 'letta-code', 'claude-sdk', 'opencode', 'languid', 'hermes', 'openclaw', 'echo']
 
 /**
  * The only classes of tool the second cell may hold: the web, search and the door's notes. Each is
@@ -135,5 +141,6 @@ export function capsProblem(caps: unknown): string | undefined {
     if (!SAFE_NAME.test(name)) return 'a tool name is not a plain name'
     if (!isToolClass(toolClass)) return 'a tool class is not a known class'
   }
+  if (c.toolsRunOn !== undefined && c.toolsRunOn !== 'cell' && c.toolsRunOn !== 'owner-computer') return 'toolsRunOn is not a known place'
   return undefined
 }

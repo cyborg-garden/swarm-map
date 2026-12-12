@@ -53,6 +53,10 @@ export interface AcpShimOptions {
   startMs?: number
   /** Told of each breach, for tests and the cell's log. */
   onBreach?: (why: string) => void
+  /** The session mode the agent must stay in, for an agent with modes (client.ts). */
+  pinMode?: string
+  /** Where the agent's stderr goes. Ignored unless a live run asks to see it. */
+  agentStderr?: 'ignore' | 'inherit'
 }
 
 export interface AcpShim { close(): void }
@@ -73,14 +77,14 @@ export async function startAcpShim(opts: AcpShimOptions): Promise<AcpShim> {
     const offered = new Set(tools === '' ? [] : tools.split(','))
     const { command, env, dispose } = opts.launch([...offered])
     const [bin, ...args] = command
-    const child = spawn(bin, args, { cwd: opts.workDir, env: env as NodeJS.ProcessEnv, stdio: ['pipe', 'pipe', 'ignore'] })
+    const child = spawn(bin, args, { cwd: opts.workDir, env: env as NodeJS.ProcessEnv, stdio: ['pipe', 'pipe', opts.agentStderr ?? 'ignore'] })
     const live: Live = { tools, offered } as Live
     live.client = createAcpClient({
       stdin: child.stdin, stdout: child.stdout,
       onExit: (cb) => { child.on('exit', cb); child.on('error', () => cb(null)) },
       kill: () => { child.kill() },
     }, {
-      workDir: opts.workDir, kinds: opts.kinds, expect: opts.expect, vetoTimeoutMs: opts.vetoTimeoutMs, inputWaitMs: opts.inputWaitMs, startMs: opts.startMs,
+      workDir: opts.workDir, kinds: opts.kinds, expect: opts.expect, vetoTimeoutMs: opts.vetoTimeoutMs, inputWaitMs: opts.inputWaitMs, startMs: opts.startMs, pinMode: opts.pinMode,
       // The agent asks; the door answers. No live turn is a no, and so is a tool this turn was never offered.
       gate: async (call) => {
         const turnId = live.turnId
