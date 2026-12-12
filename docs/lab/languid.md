@@ -30,7 +30,7 @@ account. Re-run the steps below against a newer release before relying on them.
 ## What the test did
 
 A small ACP client started `languid acp <handle>`, advertised no file and no terminal methods,
-answered every permission request with `cancelled`, and logged every message.
+refused every permission request, and logged every message.
 
 1. **`initialize`.** Protocol version 1. The agent offers `loadSession`, image and embedded
    context prompts, and session listing. Its one auth method is `languid-login`: run
@@ -51,8 +51,13 @@ answered every permission request with `cancelled`, and logged every message.
 4. **A prompt asking for `ls`.** The agent sent a `tool_call` (kind `execute`, raw input
    `{"command": "ls"}`, no folder, no locations), then a `session/request_permission` with three
    options: `allow` (`allow_once`), `always` (`allow_always`) and `deny` (`reject_once`). The
-   client answered `cancelled`, and nothing ran. The agent then sent nothing more and did not end
-   its turn; the client stopped it after 150 seconds.
+   Nothing ran. How the turn ended depended on the answer:
+   - **`deny` picked** (`reject_once`): the call was marked `failed` ("the owner denied this tool
+     call"), the agent said so, and the turn ended with `end_turn` within two seconds.
+   - **`cancelled` answered, with no `session/cancel`:** the agent waited. Once the client sent
+     `session/cancel`, the call was marked `failed` and the turn ended with `cancelled`. This is
+     what the ACP spec asks: `cancelled` is the answer to a permission request only when the
+     client has cancelled the turn.
 
 ## Against the shim's rules
 
@@ -66,9 +71,8 @@ answered every permission request with `cancelled`, and logged every message.
 | The model is the door's, no key in the cell | **Does not fit.** The model is Languid's, and the relay needs a Languid sign-in. |
 | The door is asked before every tool | Only in `ask` mode. `auto` and `allow` skip asking, so the client would have to keep the session in `ask` and refuse a mode switch. |
 
-One behaviour to handle: after a `cancelled` answer the agent went quiet without ending the
-turn. A client should end the turn itself with `session/cancel` after a refusal. Picking the
-offered `reject_once` option may behave better; not tested.
+A refusal should pick the offered `reject_once` option, which the shim already does. A client
+that answers `cancelled` must also send `session/cancel`, or the turn waits.
 
 ## Ways to join the two
 
