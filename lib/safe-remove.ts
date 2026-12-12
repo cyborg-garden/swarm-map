@@ -31,9 +31,14 @@ import path from 'node:path'
 export type RemoveAllowed = { within: string } | { agentDataDir: string }
 
 export class UnsafeRemoveError extends Error {
-  constructor(readonly target: string, reason: string) {
+  // A plain field, not a constructor parameter property: this file is loaded by code
+  // that runs under plain Node, which only strips types and can't run parameter properties.
+  readonly target: string
+
+  constructor(target: string, reason: string) {
     super(`Refused to delete ${JSON.stringify(target)}: ${reason}`)
     this.name = 'UnsafeRemoveError'
+    this.target = target
   }
 }
 
