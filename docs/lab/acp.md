@@ -34,6 +34,13 @@ the first agent behind it (`lib/runtimes/opencode/`). The contracts are in
   a call to one with "method not found". Those methods would put the door in charge of real
   work, which is only worth having if the door then holds every path and command. Until it
   does, they are not advertised.
+- **A pinned mode stays pinned.** For an agent with session modes, an adapter can name the one
+  mode it must be in (`pinMode`), such as a mode that asks before every tool. A session that opens
+  in another mode is sent no prompt, a switch away during a turn is a breach, and the shim never
+  asks for a mode change itself.
+- **Where a call runs is said.** A harness whose tools run on its owner's computer rather than in a
+  cell declares `toolsRunOn: 'owner-computer'`, and every request to approve one of its calls says
+  so in the room.
 - **The model is the door's.** OpenCode's only provider is the door's model route, with a
   placeholder where a key would go. Nothing in the cell holds a key.
 

@@ -53,6 +53,8 @@ export interface AcpShimOptions {
   startMs?: number
   /** Told of each breach, for tests and the cell's log. */
   onBreach?: (why: string) => void
+  /** The session mode the agent must stay in, for an agent with modes (client.ts). */
+  pinMode?: string
 }
 
 export interface AcpShim { close(): void }
@@ -80,7 +82,7 @@ export async function startAcpShim(opts: AcpShimOptions): Promise<AcpShim> {
       onExit: (cb) => { child.on('exit', cb); child.on('error', () => cb(null)) },
       kill: () => { child.kill() },
     }, {
-      workDir: opts.workDir, kinds: opts.kinds, expect: opts.expect, vetoTimeoutMs: opts.vetoTimeoutMs, inputWaitMs: opts.inputWaitMs, startMs: opts.startMs,
+      workDir: opts.workDir, kinds: opts.kinds, expect: opts.expect, vetoTimeoutMs: opts.vetoTimeoutMs, inputWaitMs: opts.inputWaitMs, startMs: opts.startMs, pinMode: opts.pinMode,
       // The agent asks; the door answers. No live turn is a no, and so is a tool this turn was never offered.
       gate: async (call) => {
         const turnId = live.turnId
