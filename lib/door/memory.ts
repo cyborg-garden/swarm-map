@@ -17,7 +17,7 @@
 // and the door only ever reads the folder of the room a message came from.
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { emptyDir, removeTree } from '../safe-remove.ts'
+import { removeTree } from '../safe-remove.ts'
 import path from 'node:path'
 import type { Sanitizer } from './sanitizer.ts'
 
@@ -309,8 +309,8 @@ export function createMemoryStore(o: {
     },
 
     wipe(room) {
-      // Through the guarded delete: every room's folder, or one, and never a path outside o.dir.
-      if (room === undefined) emptyDir(o.dir)
+      // Through the guarded delete: the whole memory folder, or one room's, and never anything else.
+      if (room === undefined) removeTree(o.dir, { within: path.dirname(o.dir) })
       else removeTree(folder(room), { within: o.dir })
     },
   }

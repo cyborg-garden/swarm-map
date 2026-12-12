@@ -12,8 +12,8 @@
  *
  *  - `{ within: root }`: strictly inside `root` (never `root` itself).
  *  - `{ agentDataDir: home }`: a `.hermes-<name>` folder directly in `home`.
- *    Never `~/.hermes` (the personal agent) and never Swarm Map's own data
- *    folder `~/.hermes-swarm-map`.
+ *    Never `~/.hermes` (the personal agent) and never Swarm Map's own
+ *    data folder (see lib/services/data-dir.ts).
  *
  * Whatever `allowed` says, it never deletes `/`, a home folder (the one HOME
  * names and the account's real one), or a folder that holds any of them. A
@@ -27,6 +27,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { DEFAULT_DIR_NAME } from './services/data-dir.ts'
 
 export type RemoveAllowed = { within: string } | { agentDataDir: string }
 
@@ -42,8 +43,8 @@ export class UnsafeRemoveError extends Error {
   }
 }
 
-/** The folder name of Swarm Map's own data folder (lib/services/data-dir.ts). Never an agent's. */
-const SWARM_MAP_DIR_NAME = '.hermes-swarm-map'
+/** The folder name of Swarm Map's own data folder. Never an agent's. */
+const SWARM_MAP_DIR_NAME = DEFAULT_DIR_NAME
 const AGENT_DIR_NAME = /^\.hermes-[A-Za-z0-9][A-Za-z0-9._-]*$/
 
 function real(p: string): string {
