@@ -9,7 +9,7 @@ You deploy agents, give them keys and models, connect them to chat rooms, and de
 It is for people who run more than one agent for more than one person, and want the rules in one place.
 
 It was called Hermes Swarm Map (HSM). Some file names and environment variables still use the old name.
-It is a commons project of [Cyborg Garden](https://www.cyborg.garden/), licensed AGPL v3.
+It is a commons project of [Cyborg Garden](https://www.cyborg.garden/), licensed MIT.
 
 <img width="1352" height="763" alt="The Swarm Map dashboard showing agents and their settings" src="https://github.com/user-attachments/assets/4b94f0d1-d9b8-4a81-8b47-b2dae1940741" />
 
@@ -190,4 +190,4 @@ Next.js 16 (App Router) and TypeScript, Tailwind CSS v4 with shadcn/ui, the Dock
 
 Swarm Map — Copyright (C) 2025-2026 Juniper Bevensee and contributors. See [NOTICE](NOTICE).
 
-Licensed under [AGPL v3](LICENSE). You can use, modify, and deploy this software freely. If you modify it and expose it over a network (e.g., as a hosted service), you must make your modified source code available under the same license. Self-hosting for your own agents requires no source disclosure.
+Licensed under the [MIT License](LICENSE). You can use, modify, deploy and redistribute this software freely, including in closed-source and hosted products, as long as you keep the copyright and license notice.
