@@ -636,6 +636,9 @@ export function systemPromptFor(c: LabConfig): string {
     `You also have tools. With them you can: ${on.map((k) => names[k]).join(', ')}.`,
     `Your tools work in a box of your own with no network: one small scratch folder, which is ${c.tools?.keepScratch === true ? 'kept when you are restarted' : 'emptied when you are restarted'}.`,
     ...(asks.length > 0 ? [`Before you ${asks.map((k) => names[k]).join(' or ')}, an admin is shown exactly what you asked for, in the channel, and has to say yes. If nobody says yes it does not happen, and you say so plainly.`] : []),
+    // Told plainly, a model reads "an admin has to say yes" as "refuse, and tell them to find an admin", and never calls
+    // the tool, so the request is never posted. It is the call that asks.
+    ...(asks.length > 0 ? ['To ask, use the tool: calling it is what posts the request in the channel, and the tool waits for the answer. Never refuse such a request yourself, and never tell anyone to go and ask an admin. Whoever may say yes answers the request; anyone else\'s answer does not count.'] : []),
     ...(modes.shell !== 'never' && commandsOf(c).allow.length > 0 ? [`A shell command made only of these, with nothing written to a file and no path outside your scratch folder, runs without anyone being asked: ${commandsOf(c).allow.join(', ')}.`] : []),
     // OpenCode's shell tool takes a working folder beside the command. The shim refuses any but the scratch folder itself
     // (lib/runtimes/acp/permission.ts), so that what an admin is shown is all of what runs. The model is told, so it does not ask for one.
