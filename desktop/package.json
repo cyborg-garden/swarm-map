@@ -5,7 +5,7 @@
   "private": true,
   "description": "Desktop app for Swarm Map: the control plane for agent swarms.",
   "author": "Swarm Map contributors",
-  "license": "AGPL-3.0-only",
+  "license": "MIT",
   "homepage": "https://github.com/cyborg-garden/swarm-map",
   "main": "main.cjs",
   "scripts": {
