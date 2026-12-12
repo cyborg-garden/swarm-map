@@ -208,4 +208,4 @@ curl http://localhost:3000/api/harnesses/h_myagent/logs?lines=50
 
 Swarm Map —— Copyright (C) 2025-2026 Juniper Bevensee 及貢獻者。見 [NOTICE](NOTICE)。
 
-採用 [MIT 授權](LICENSE)。你可以自由使用、修改、部署和再散布本軟體，包括用於閉源和託管產品，只需保留版權聲明和授權聲明。
+採用 [AGPL v3](LICENSE) 授權。你可以自由使用、修改和部署本軟體。如果你修改了它並透過網路對外提供（例如作為託管服務），必須以相同授權條款公開修改後的原始碼。為自己的代理自託管無需公開原始碼。
