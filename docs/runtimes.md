@@ -78,6 +78,7 @@ Read more:
 [the design](lab/primitives.md),
 [Pi](lab/pi-slice.md), [Letta Code](lab/letta-code.md), [Claude Agent SDK](lab/claude-sdk.md),
 [ACP and OpenCode](lab/acp.md),
+[Languid](lab/languid.md),
 [running one in Discord](lab/pi-discord.md),
 [in the dashboard](lab/dashboard-slice.md),
 [tools](lab/tools-slice.md),
