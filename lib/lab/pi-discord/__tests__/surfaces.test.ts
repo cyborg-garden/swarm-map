@@ -49,8 +49,8 @@ const hearsAnyone = (): Record<string, unknown> => ({ ...example(), discord: { .
 describe('a Discord config is what it was before the launcher had surface seams', () => {
   it.each([
     ['the example file, filled in', example, '1fea5852f5580923afa5ba3fb55340104af56f3f9a35b11a43a18e031a841bb4', '5d788de3c8ca12f4ba7425d0d922ed74084a0392ae64195ceec5e07c748cd9d9'],
-    ['a record made on the dashboard', fixture, '98e9f28f4b82231662edd4c20169b4a07ab462bc06a414a35f8f7706ad092c0b', '06f8753bcb3de2df4c149bd32120b14cadfc04a52e6ad4627d8df8c60552ebdb'],
-    ['a config with every setting', wide, 'dab41ac3f87de7127122cfd184d3f62a5ae729d794ac4a0c3fe534d67e2a96fb', 'c790f1547c75d1228385847e40eed6f11aa35a78463ade2153085b7fc37c6431'],
+    ['a record made on the dashboard', fixture, '98e9f28f4b82231662edd4c20169b4a07ab462bc06a414a35f8f7706ad092c0b', 'e759e88362e0830a3b0452e8c6d3b0e3c081e536131e942d4e6720d6f068f8b3'],
+    ['a config with every setting', wide, 'dab41ac3f87de7127122cfd184d3f62a5ae729d794ac4a0c3fe534d67e2a96fb', 'd6497ab2f78981f7f0116b4095d6ed0edf6ac8aec86d32aa357d8be12f013a40'],
     ['an agent that hears anyone', hearsAnyone, '6e00d0a3a42fc57f8483174219debe3175694ddeb2fa26ffea8fbd7b777b8789', 'bf84afe601b9a9a1129d0161db54089cdc4523e4c051af3ba30d1e4ff602a17b'],
   ])('[U:surface-seams] %s: the same policy and the same words, byte for byte', (_name, raw, policy, told) => {
     const config = parse(raw())
