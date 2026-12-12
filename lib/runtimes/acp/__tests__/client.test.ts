@@ -17,12 +17,12 @@ afterEach(() => { for (const c of open.splice(0)) c.close() })
 
 interface Run { client: AcpClient; asked: GateCall[]; breaches: string[]; work: string; log(): Record<string, unknown>[] }
 
-function start(steps: unknown[], o: { turns?: unknown[][]; allow?: (call: GateCall) => boolean | Promise<boolean>; agentInfo?: unknown; expect?: { name: string; version: string }; vetoTimeoutMs?: number; inputWaitMs?: number } = {}): Run {
+function start(steps: unknown[], o: { turns?: unknown[][]; allow?: (call: GateCall) => boolean | Promise<boolean>; agentInfo?: unknown; expect?: { name: string; version: string }; vetoTimeoutMs?: number; inputWaitMs?: number; holdOnCancelled?: boolean } = {}): Run {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'acp-client-'))
   const work = path.join(dir, 'work')
   const log = path.join(dir, 'agent.log')
   const scriptFile = path.join(dir, 'script.json')
-  writeFileSync(scriptFile, JSON.stringify({ steps, log, ...(o.turns ? { turns: o.turns } : {}), ...(o.agentInfo ? { agentInfo: o.agentInfo } : {}) }))
+  writeFileSync(scriptFile, JSON.stringify({ steps, log, ...(o.turns ? { turns: o.turns } : {}), ...(o.agentInfo ? { agentInfo: o.agentInfo } : {}), ...(o.holdOnCancelled ? { holdOnCancelled: true } : {}) }))
   const child = spawn(process.execPath, [AGENT, scriptFile], { stdio: ['pipe', 'pipe', 'inherit'] })
   const asked: GateCall[] = []
   const breaches: string[] = []
@@ -87,6 +87,22 @@ describe('ACP client: permission requests', () => {
     await r.client.open()
     await r.client.prompt('go')
     expect(answers(r)).toEqual([{ outcome: 'cancelled' }])
+  })
+
+  it('[U:acp-once-only] a cancelled answer cancels the turn too, so an agent that waits for session/cancel still stops', async () => {
+    const always = [{ optionId: 'aa', kind: 'allow_always' }, { optionId: 'ra', kind: 'reject_always' }]
+    const r = start([{ ask: { toolCall: shell('a', 'ls'), options: always } }, { say: 'should not be heard' }], { allow: () => true, holdOnCancelled: true })
+    await r.client.open()
+    expect(await r.client.prompt('go')).toEqual({ text: '', stopReason: 'cancelled' })
+    expect(answers(r)).toEqual([{ outcome: 'cancelled' }])
+    expect(r.log().filter((e) => 'cancel' in e)).toEqual([{ cancel: 'ses-1' }])
+  })
+
+  it('[U:acp-once-only] a no that can be answered reject_once does not cancel the turn', async () => {
+    const r = start([{ ask: { toolCall: shell('a', 'rm x') } }, { say: 'told no' }], { holdOnCancelled: true })
+    await r.client.open()
+    expect(await r.client.prompt('go')).toEqual({ text: 'told no', stopReason: 'end_turn' })
+    expect(r.log().filter((e) => 'cancel' in e)).toEqual([])
   })
 
   it('[U:acp-unclassified] a tool kind the adapter does not map is refused without asking the door', async () => {
