@@ -46,6 +46,7 @@ import { resolveUseStateVolume } from './state-volume'
 import { generateStandaloneCompose, setComposeImage, readComposeImage, readComposeBuildContext, stateVolumeName, MIGRATED_DB_FILES } from './harness-compose'
 import { isStateDbMigrated } from './db-path'
 import { resolveComposeRoot } from './data-dir'
+import { removeTree, UnsafeRemoveError } from '@/lib/safe-remove'
 import { RegistryService, parseImageRef } from './registry'
 import {
   UnsupportedRuntimeError, isDoorRuntime, markRuntimeDrivable, unmanagedRowNote,
@@ -2149,17 +2150,26 @@ export class HarnessService {
       // the root install, not a disposable overlay. Guard is explicit rather
       // than relying on the old accidental ~/.hermes-personal miss.
       const personalBase = personalDataDir()
-      if (dataDir !== personalBase && fs.existsSync(dataDir)) {
-        fs.rmSync(dataDir, { recursive: true, force: true })
-        filesDeleted = true
+      // Every delete below goes through removeTree (lib/safe-remove.ts): it
+      // refuses anything but `~/.hermes-<name>` and a folder inside Swarm Map's
+      // compose base, with symlinks followed. A refused delete is logged and the
+      // removal goes on: the row is already gone and the files stay.
+      const tryRemove = (what: string, run: () => boolean): void => {
+        try {
+          if (run()) filesDeleted = true
+        } catch (err) {
+          if (!(err instanceof UnsafeRemoveError)) throw err
+          console.error(`[harness] delete ${name}: ${what} kept. ${err.message}`)
+        }
       }
-      // Remove compose directory
+      if (dataDir !== personalBase) {
+        tryRemove('data folder', () => removeTree(dataDir, { agentDataDir: os.homedir() }))
+      }
+      // Remove compose directory: only one Swarm Map generated, inside its compose base.
       if (overlay.composeFile) {
         const composeDir = path.dirname(overlay.composeFile)
-        if (fs.existsSync(composeDir)) {
-          fs.rmSync(composeDir, { recursive: true, force: true })
-          filesDeleted = true
-        }
+        const composeBaseDir = path.join(resolveComposeRoot(this.config?.getSettings()), 'compose')
+        tryRemove('compose folder', () => removeTree(composeDir, { within: composeBaseDir }))
       }
       // Remove the named state volume (#204 PR2). For a migrated harness the
       // real DBs live here, NOT in the data dir — without this, "delete files"

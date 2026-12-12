@@ -32,7 +32,7 @@ const ROWAN: Identity = { id: 'acct_bbbbbbbbbbbb', name: 'Rowan', role: 'admin',
 
 class StubHarness extends HarnessService {
   get(id: string): Harness {
-    return { id, name: id.replace(/^h_/, ''), runtime: 'hermes', serviceName: `hermes-${id.replace(/^h_/, '')}`, composeFile: '/c.yml' } as Harness
+    return { id, name: id.replace(/^h_/, ''), runtime: 'hermes', serviceName: `hermes-${id.replace(/^h_/, '')}`, composeFile: path.join(dir, 'compose', id.replace(/^h_/, ''), 'docker-compose.yml') } as Harness
   }
 }
 

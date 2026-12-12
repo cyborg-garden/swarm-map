@@ -32,7 +32,7 @@ describe('restart busy guard in HarnessService', () => {
   }
 
   function harness(name: string, extra: Partial<Harness> = {}): Harness {
-    return { id: `h_${name}`, name, runtime: 'hermes', status: 'running', composeFile: '/c.yml', serviceName: `hermes-${name}`, ...extra } as Harness
+    return { id: `h_${name}`, name, runtime: 'hermes', status: 'running', composeFile: path.join(tmpDir, 'compose', name, 'docker-compose.yml'), serviceName: `hermes-${name}`, ...extra } as Harness
   }
 
   beforeEach(() => {
@@ -165,7 +165,7 @@ describe('restart busy guard in HarnessService', () => {
       const result = service.restartRunning()
       expect(result).toEqual({ restarted: ['h_idle'], skipped: ['h_busy'], errors: {} })
       expect(docker.restart).toHaveBeenCalledTimes(1)
-      expect(docker.restart).toHaveBeenCalledWith('/c.yml', 'hermes-idle', 'quick')
+      expect(docker.restart).toHaveBeenCalledWith(path.join(tmpDir, 'compose', 'idle', 'docker-compose.yml'), 'hermes-idle', 'quick')
     })
 
     it('drops held Docker answers before it decides which agents are running', () => {

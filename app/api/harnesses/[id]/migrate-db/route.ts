@@ -24,6 +24,7 @@ import { execFileSync } from 'child_process'
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
+import { removeTree } from '@/lib/safe-remove'
 import { services } from '@/lib/services'
 import { agentDataDirForName } from '@/lib/services/harness'
 import { addStateMigrationToCompose, stateVolumeName } from '@/lib/services/harness-compose'
@@ -118,7 +119,7 @@ export async function POST(
       steps.push({ step: 'validate-compose', ok: false, detail })
       return fail(500, `transformed compose failed validation: ${detail}`)
     } finally {
-      fs.rmSync(path.dirname(tmp), { recursive: true, force: true })
+      removeTree(path.dirname(tmp), { within: os.tmpdir() })
     }
   }
 

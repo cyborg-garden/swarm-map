@@ -17,7 +17,8 @@
 //   downloads and the package install it does at start are switched off, and
 //   nothing is inherited from the shim's env.
 import { randomBytes } from 'node:crypto'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { emptyDir, removeTree } from '../../safe-remove.ts'
 import path from 'node:path'
 import type { Capabilities } from '../../door/protocol.ts'
 import { startAcpShim, type AcpLaunch, type AcpShim } from '../acp/shim.ts'
@@ -163,7 +164,7 @@ export function prepareOpenCodeLaunch(opts: OpenCodeShimOptions, tools: string[]
   writeFileSync(configFile, JSON.stringify(config, null, 2))
   return {
     dir,
-    dispose: () => rmSync(dir, { recursive: true, force: true }),
+    dispose: () => { removeTree(dir, { within: openCodeLaunchRoot(opts.homeDir) }) },
     command: [...opts.command, ...openCodeArgs(opts.workDir)],
     env: openCodeEnv(opts, { configFile, permission: JSON.stringify(config.permission), configDir }),
   }
@@ -173,7 +174,7 @@ export async function startOpenCodeShim(opts: OpenCodeShimOptions): Promise<AcpS
   const promptProblem = opts.systemPrompt === undefined ? undefined : openCodeSystemPromptProblem(opts.systemPrompt)
   if (promptProblem) throw new Error(promptProblem)
   // No process of this shim is running yet, so every launch folder there is one left behind.
-  rmSync(openCodeLaunchRoot(opts.homeDir), { recursive: true, force: true })
+  emptyDir(openCodeLaunchRoot(opts.homeDir))
   return startAcpShim({
     host: opts.host, port: opts.port, token: opts.token,
     caps: { ...OPENCODE_CAPS, ...opts.rigCaps },

@@ -16,7 +16,8 @@
 // A room's notes never go to another room: the folder is named by the room,
 // and the door only ever reads the folder of the room a message came from.
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { removeTree } from '../safe-remove.ts'
 import path from 'node:path'
 import type { Sanitizer } from './sanitizer.ts'
 
@@ -308,8 +309,9 @@ export function createMemoryStore(o: {
     },
 
     wipe(room) {
-      if (room === undefined) rmSync(o.dir, { recursive: true, force: true })
-      else rmSync(folder(room), { recursive: true, force: true })
+      // Through the guarded delete: the whole memory folder, or one room's, and never anything else.
+      if (room === undefined) removeTree(o.dir, { within: path.dirname(o.dir) })
+      else removeTree(folder(room), { within: o.dir })
     },
   }
 }
