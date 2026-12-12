@@ -180,13 +180,42 @@ export function removeTree(target: string, allowed: RemoveAllowed): boolean {
   return true
 }
 
-/** Empty `dir` (every entry in it, through `removeTree`), keeping `dir` itself. */
+/**
+ * Empty `dir` (every entry in it, through `removeTree`), keeping `dir` itself.
+ *
+ * Symbolic links are removed, never followed: if `dir` itself is a link (an
+ * agent can write where some of these folders live, and could plant one), only
+ * the link goes, as `rmSync` did before, and an empty folder takes its place.
+ * A link inside `dir` is unlinked too, rather than refused, so one planted link
+ * can't stop the caller for good.
+ */
 export function emptyDir(dir: string): void {
+  let st: fs.Stats
+  try {
+    st = fs.lstatSync(dir)
+  } catch {
+    return
+  }
+  if (st.isSymbolicLink()) {
+    fs.unlinkSync(dir)
+    fs.mkdirSync(dir)
+    return
+  }
   let names: string[]
   try {
     names = fs.readdirSync(dir)
   } catch {
     return
   }
-  for (const name of names) removeTree(path.join(dir, name), { within: dir })
+  for (const name of names) {
+    const entry = path.join(dir, name)
+    let entrySt: fs.Stats
+    try {
+      entrySt = fs.lstatSync(entry)
+    } catch {
+      continue
+    }
+    if (entrySt.isSymbolicLink()) fs.unlinkSync(entry)
+    else removeTree(entry, { within: dir })
+  }
 }

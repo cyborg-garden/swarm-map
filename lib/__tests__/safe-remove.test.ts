@@ -93,6 +93,29 @@ describe('{ within: root }', () => {
     emptyDir(root)
     expect(fs.readdirSync(root)).toEqual([])
   })
+
+  it('emptyDir of a folder that is a symlink removes only the link, not what it points at', () => {
+    const victim = path.join(tmp, 'victim')
+    fs.mkdirSync(path.join(victim, 'keep'), { recursive: true })
+    fs.writeFileSync(path.join(victim, 'keep.txt'), 'x')
+    const planted = path.join(root, '.swarm-door')
+    fs.symlinkSync(victim, planted)
+    emptyDir(planted)
+    expect(fs.readdirSync(victim).sort()).toEqual(['keep', 'keep.txt'])
+    expect(fs.lstatSync(planted).isSymbolicLink()).toBe(false)
+    expect(fs.readdirSync(planted)).toEqual([])
+  })
+
+  it('emptyDir unlinks a symlink inside the folder without following it, and carries on', () => {
+    const victim = path.join(tmp, 'victim2')
+    fs.mkdirSync(path.join(victim, 'keep'), { recursive: true })
+    fs.symlinkSync(victim, path.join(root, 'a-link'))
+    fs.symlinkSync('/', path.join(root, 'b-root-link'))
+    fs.mkdirSync(path.join(root, 'c-real'))
+    emptyDir(root)
+    expect(fs.readdirSync(root)).toEqual([])
+    expect(fs.existsSync(path.join(victim, 'keep'))).toBe(true)
+  })
 })
 
 describe('{ agentDataDir: home }', () => {
