@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import { removeTree } from '@/lib/safe-remove'
 import crypto from 'crypto'
 import {
   ArtifactsManifest,
@@ -166,8 +167,9 @@ export interface SyncResult extends SyncPlanItem {
   error?: string
 }
 
-function rmrf(p: string) {
-  fs.rmSync(p, { recursive: true, force: true })
+/** Delete `p`, which must be inside `root` (lib/safe-remove.ts). */
+function rmrf(p: string, root: string) {
+  removeTree(path.resolve(p), { within: path.resolve(root) })
 }
 function copyTree(src: string, dest: string) {
   fs.mkdirSync(path.dirname(dest), { recursive: true })
@@ -194,7 +196,7 @@ export function applyArtifactSync(
     const src = srcDirFor(repoRoot, item.type, item.name)
     const dest = destDirFor(agentDataDir, item.type, item.name)
     try {
-      if (item.action === 'update') rmrf(dest) // pristine/forced → safe to replace wholesale
+      if (item.action === 'update') rmrf(dest, agentDataDir) // pristine/forced → safe to replace wholesale
       copyTree(src, dest)
       results.push({ ...item, applied: true })
     } catch (e) {

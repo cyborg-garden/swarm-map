@@ -9,7 +9,9 @@ export default defineConfig({
     globals: true,
     // A scratch home directory for every test file (vitest.setup.ts), and a
     // check after the run that the real one gained no agent folder.
-    setupFiles: ['./vitest.setup.ts'],
+    // vitest.delete-guard.ts first: no recursive delete outside the temp
+    // folder or this checkout, whatever lib/ does (the 11 Dec 2026 wipe).
+    setupFiles: ['./vitest.delete-guard.ts', './vitest.setup.ts'],
     globalSetup: ['./vitest.global-setup.ts'],
     // Nested git worktrees (`.wt-<topic>/`) are full checkouts of this repo
     // living inside it. Vitest's default include globs scoop up their test

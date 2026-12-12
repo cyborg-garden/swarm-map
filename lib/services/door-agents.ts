@@ -29,6 +29,7 @@
  */
 import fs from 'fs'
 import path from 'path'
+import { removeTree } from '@/lib/safe-remove'
 import { createMemoryStore, MEMORY_FILES, MEMORY_HEADINGS, MEMORY_LIMITS, type MemoryFile, type MemoryStore, type RoomNotes } from '@/lib/door/memory'
 import type { Receipt } from '@/lib/door/receipts'
 import { createSanitizer } from '@/lib/door/sanitizer'
@@ -220,6 +221,11 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     return row
   }
 
+  /** Delete one door agent's folder: only ever a folder inside `<data>/door-agents` (lib/safe-remove.ts). */
+  private removeAgentDir(id: string): void {
+    removeTree(path.resolve(doorAgentPaths(this.dataDir, id).dir), { within: path.resolve(this.dataDir, 'door-agents') })
+  }
+
   private readRecord(id: string): StoredDoorRecord | undefined {
     try {
       const record = JSON.parse(fs.readFileSync(doorAgentPaths(this.dataDir, id).record, 'utf8')) as DoorRulesRecord
@@ -353,7 +359,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
     this.writeRecord(record)
     const misplaced = prepareColibriSecrets(this.signInFiles(record.id), this.repoRoot)
     if (misplaced.length > 0) {
-      fs.rmSync(doorAgentPaths(this.dataDir, record.id).dir, { recursive: true, force: true })
+      this.removeAgentDir(record.id)
       throw new DoorError(422, 'Not created. The sign-in files of an agent on Colibri cannot be kept where Swarm Map keeps its data', misplaced)
     }
     this.storage.write(HARNESSES_FILE, [...(Array.isArray(stored) ? stored : []), { id: record.id, name: record.name, runtime: record.runtime }])
@@ -376,7 +382,7 @@ export class DoorAgentService implements DoorRuntimeAdapter {
         throw new DoorError(409, 'Not removed. A sign-in as the bot is still stored for this agent, and removing it here would leave it good at the account\'s server with nothing to end it. Sign the bot out first, then remove the agent')
       }
       if (record && rulesProblems(record).length === 0) await this.stopDoor(record)
-      fs.rmSync(doorAgentPaths(this.dataDir, id).dir, { recursive: true, force: true })
+      this.removeAgentDir(id)
       // What is remembered of its last sign-in goes with it: an agent made again under this name has none.
       this.consents.delete(id)
       this.storage.write(HARNESSES_FILE, this.storage.read<Row[]>(HARNESSES_FILE, []).filter((r) => r?.id !== id))

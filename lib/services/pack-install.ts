@@ -19,6 +19,7 @@
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { removeTree } from '@/lib/safe-remove'
 import { installArtifacts, type ArtifactType, type InstallOpts, type InstallResult } from './artifacts-manifest'
 import { ensurePluginsEnabled } from './artifacts-sync'
 import { loadBasePackage, readStamp, STAMP_FILE, validateSelection } from './base-package'
@@ -99,12 +100,12 @@ export async function installPackToDir(
       for (const r of staged) {
         const dest = path.join(agentDir, r.type, r.name)
         const existed = fs.existsSync(dest)
-        if (existed) fs.rmSync(dest, { recursive: true, force: true })
+        if (existed) removeTree(path.resolve(dest), { within: path.resolve(agentDir) })
         else added.push(dest)
         fs.cpSync(path.join(staging, r.type, r.name), dest, { recursive: true })
       }
     } catch (e) {
-      for (const d of added) fs.rmSync(d, { recursive: true, force: true })
+      for (const d of added) removeTree(path.resolve(d), { within: path.resolve(agentDir) })
       return {
         pack,
         installed: false,
@@ -115,7 +116,7 @@ export async function installPackToDir(
     }
     results.push(...staged)
   } finally {
-    fs.rmSync(work, { recursive: true, force: true })
+    removeTree(work, { within: os.tmpdir() })
   }
 
   const configPath = path.join(agentDir, 'config.yaml')

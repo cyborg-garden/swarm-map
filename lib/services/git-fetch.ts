@@ -2,6 +2,7 @@ import { execFileSync } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { removeTree } from '@/lib/safe-remove'
 import type { GitSource } from './artifacts-manifest'
 
 export interface FetchOpts {
@@ -122,7 +123,7 @@ export function fetchGitArtifact(src: GitSource, opts: FetchOpts): string {
         /* head stays empty and is refused below */
       }
       if (head.toLowerCase() !== src.commit.toLowerCase()) {
-        fs.rmSync(dest, { recursive: true, force: true })
+        removeTree(path.resolve(dest), { within: path.resolve(opts.cacheRoot) })
         throw new Error(
           `git ref '${src.ref}' of ${src.org}/${src.repo} is at ${head || 'an unreadable commit'}, not the recorded ${src.commit}. Not installed.`,
         )

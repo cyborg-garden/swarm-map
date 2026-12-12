@@ -13,6 +13,13 @@ import { readStoreAsAbsentUnderFsStub } from '@/lib/services/__tests__/store-und
 beforeEach(readStoreAsAbsentUnderFsStub)
 import fs from 'fs'
 import os from 'os'
+import path from 'path'
+
+// Compose files on record sit in this file's own scratch folder, which is never
+// created (fs is stubbed here). Never at the top of the disk or straight in
+// /tmp: `path.dirname` of one is what deleting an agent removes (lib/safe-remove.ts).
+const FIXTURES = path.join(os.tmpdir(), `sm-settings-route-${process.pid}`)
+const composeAt = (name: string): string => path.join(FIXTURES, 'compose', name, 'docker-compose.yml')
 
 vi.mock('@/lib/services', () => ({
   services: {
@@ -250,7 +257,7 @@ describe('Settings API — PUT reports the steps that failed', () => {
     vi.spyOn(fs, 'writeFileSync').mockImplementation(() => {})
     // A discoverable agent: its compose file is on record and on disk.
     vi.mocked(services.harness.get).mockReturnValue(
-      { id: 'h_test', name: 'test', runtime: 'hermes', composeFile: '/tmp/test.yml' } as never)
+      { id: 'h_test', name: 'test', runtime: 'hermes', composeFile: composeAt('test') } as never)
   })
   afterEach(() => {
     vi.restoreAllMocks()
@@ -403,8 +410,8 @@ describe('Settings API — PUT reports the steps that failed', () => {
 
   it('warns when a compose file on record is gone from disk', async () => {
     vi.mocked(services.harness.get).mockReturnValue(
-      { id: 'h_test', name: 'test', runtime: 'hermes', composeFile: '/tmp/gone.yml' } as never)
-    vi.mocked(fs.existsSync).mockImplementation((file) => String(file) !== '/tmp/gone.yml')
+      { id: 'h_test', name: 'test', runtime: 'hermes', composeFile: composeAt('gone') } as never)
+    vi.mocked(fs.existsSync).mockImplementation((file) => String(file) !== composeAt('gone'))
     const { data } = await save({ ...BASE, resources: { cpus: '2' } })
     expect(data.success).toBe(true)
     expect(data.warnings).toEqual([expect.stringMatching(/compose file was not found/)])
@@ -413,7 +420,7 @@ describe('Settings API — PUT reports the steps that failed', () => {
 
   it('a VPN or resource change that regenerates the compose has no warnings key', async () => {
     vi.mocked(services.harness.get).mockReturnValue(
-      { id: 'h_test', name: 'test', runtime: 'hermes', composeFile: '/tmp/test.yml' } as never)
+      { id: 'h_test', name: 'test', runtime: 'hermes', composeFile: composeAt('test') } as never)
     const { data } = await save({ ...BASE, vpnEnabled: true, resources: { memory: '2g' } })
     expect(data.success).toBe(true)
     expect(generateStandaloneCompose).toHaveBeenCalledTimes(1)
@@ -1338,7 +1345,7 @@ describe('Settings API — restart arms beyond .env changes', () => {
     // Regression pin for the restart condition's resourcesChanged arm: collapsing
     // it to !envUnchanged would silently stop applying resource-limit edits.
     vi.mocked(services.harness.get).mockReturnValue(
-      { resources: { memory: '1G', cpus: '1.0' }, composeFile: '/tmp/none.yml' } as never,
+      { resources: { memory: '1G', cpus: '1.0' }, composeFile: composeAt('none') } as never,
     )
     const body = {
       dmPolicy: 'approved-only',
@@ -1360,7 +1367,7 @@ describe('Settings API — restart arms beyond .env changes', () => {
     // silently strip read_only/tmpfs/google-MCP hardening.
     vi.mocked(isDeployBornCompose).mockReturnValueOnce(true)
     vi.mocked(services.harness.get).mockReturnValue(
-      { resources: { memory: '1G', cpus: '1.0' }, composeFile: '/tmp/deploy-born.yml' } as never,
+      { resources: { memory: '1G', cpus: '1.0' }, composeFile: composeAt('deploy-born') } as never,
     )
     const body = {
       dmPolicy: 'approved-only',
@@ -1403,7 +1410,7 @@ describe('Settings API — extraMounts/extraEnv survive compose regeneration (#2
       name: 'heron',
       runtime: 'hermes',
       resources: { memory: '1G', cpus: '1.0' },
-      composeFile: '/tmp/heron.yml',
+      composeFile: composeAt('heron'),
       extraMounts: [SPOOL],
       extraEnv: { HERON_INTAKE_DIR: '/opt/heron-intake' },
     } as never)
@@ -1429,7 +1436,7 @@ describe('Settings API — extraMounts/extraEnv survive compose regeneration (#2
       name: 'heron',
       runtime: 'hermes',
       resources: { memory: '1G', cpus: '1.0' },
-      composeFile: '/tmp/heron.yml',
+      composeFile: composeAt('heron'),
     } as never)
 
     const res = await PUT(makeRequest({
@@ -1453,7 +1460,7 @@ describe('Settings API — extraMounts/extraEnv survive compose regeneration (#2
       name: 'heron',
       runtime: 'hermes',
       resources: { memory: '1G', cpus: '1.0' },
-      composeFile: '/tmp/heron.yml',
+      composeFile: composeAt('heron'),
       extraMounts: [{ hostPath: 'relative/spool', containerPath: '/opt/heron-intake' }],
     } as never)
 
@@ -1476,7 +1483,7 @@ describe('Settings API — extraMounts/extraEnv survive compose regeneration (#2
       name: 'public-bot',
       runtime: 'hermes',
       resources: { memory: '1G', cpus: '1.0' },
-      composeFile: '/tmp/public-bot.yml',
+      composeFile: composeAt('public-bot'),
       extraAptPackages: ['libreoffice-writer-nogui', 'pandoc'],
     } as never)
 
@@ -1493,7 +1500,7 @@ describe('Settings API — extraMounts/extraEnv survive compose regeneration (#2
     vi.mocked(services.harness.get).mockReturnValue({
       name: 'public-bot',
       runtime: 'hermes',
-      composeFile: '/tmp/public-bot.yml',
+      composeFile: composeAt('public-bot'),
       extraAptPackages: ['--allow-unauthenticated'],
     } as never)
 
@@ -1508,7 +1515,7 @@ describe('Settings API — extraMounts/extraEnv survive compose regeneration (#2
     vi.mocked(services.harness.get).mockReturnValue({
       name: 'heron',
       runtime: 'hermes',
-      composeFile: '/tmp/heron.yml',
+      composeFile: composeAt('heron'),
       extraEnv: { DISCORD_ALLOWED_USERS: '999' },
     } as never)
 
@@ -1523,7 +1530,7 @@ describe('Settings API — extraMounts/extraEnv survive compose regeneration (#2
     vi.mocked(services.harness.get).mockReturnValue({
       name: 'heron',
       runtime: 'hermes',
-      composeFile: '/tmp/heron.yml',
+      composeFile: composeAt('heron'),
       extraEnv: { GH_TOKEN: 'x' },
     } as never)
     vi.spyOn(fs, 'existsSync').mockImplementation(((p: string) => String(p).endsWith('.hsm-github-broker') || String(p).endsWith('.env')) as never)
@@ -1540,7 +1547,7 @@ describe('Settings API — extraMounts/extraEnv survive compose regeneration (#2
       name: 'heron',
       runtime: 'hermes',
       resources: { memory: '1G', cpus: '1.0' },
-      composeFile: '/tmp/heron.yml',
+      composeFile: composeAt('heron'),
       extraMounts: [{ hostPath: '~/.heron/harbor/intake', containerPath: '/opt/heron-intake', mode: 'rw' }],
     } as never)
 

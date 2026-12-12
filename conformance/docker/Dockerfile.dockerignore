@@ -3,6 +3,7 @@
 !lib/core
 !lib/door
 !lib/runtimes
+!lib/safe-remove.ts
 !conformance
 **/__tests__
 **/node_modules
