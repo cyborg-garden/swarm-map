@@ -19,6 +19,7 @@ npmRebuild: false
 artifactName: "swarm-map-${version}-${os}-${arch}.${ext}"
 
 mac:
+  icon: icons/icon.icns
   category: public.app-category.developer-tools
   target:
     - dmg
@@ -35,6 +36,7 @@ mac:
     NSDownloadsFolderUsageDescription: Swarm Map reads the agent folders you keep in Downloads.
 
 win:
+  icon: icons/icon.ico
   target:
     - nsis
 
@@ -43,6 +45,7 @@ nsis:
   perMachine: false
 
 linux:
+  icon: icons/icon.png
   category: Development
   executableName: swarm-map
   target:
