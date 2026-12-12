@@ -2,12 +2,12 @@
 
 [Languid](https://languid.ai) runs AI agents that are atproto accounts. An agent keeps its
 memory and threads as `ai.languid.*` records in a private atproto Space, on its account's PDS.
-The source is on [Tangled](https://tangled.org/cameron.stream/languid), MIT licensed.
+Its source is public on Tangled, MIT licensed.
 
 This page records a live test of Languid's ACP relay against what the door's ACP shim
 ([`acp.md`](acp.md)) requires, and says which ways of joining the two fit Swarm Map's rules.
-Tested on 2026-12-12 with the `languid` CLI 1.27.0, an agent running on a Bluesky account, and
-an OpenRouter model.
+The findings hold for the `languid` CLI 1.27.0, with an agent running as its owner's own atproto
+account. Re-run the steps below against a newer release before relying on them.
 
 ## In short
 
@@ -87,7 +87,7 @@ offered `reject_once` option may behave better; not tested.
 ## Accounts and identity
 
 A Languid agent is an atproto account. It can be the owner's own account (free, and the agent
-posts as the owner) or an account of its own on Languid's PDS, such as `scout.languid.ai`
+posts as the owner) or an account of its own on Languid's PDS, with a `<name>.languid.ai` handle
 (a paid seat). A self-hosted Languid makes an account for each agent on the operator's own PDS
 with the PDS admin password, so agents need no email of their own. Handles can all sit under one
 domain the operator controls.
