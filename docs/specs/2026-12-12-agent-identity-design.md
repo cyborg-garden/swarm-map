@@ -15,8 +15,8 @@ host, give an email, pick a password, set a handle, then come back.
 That is too much to do for every agent, and it doesn't scale to people who run their own Swarm
 Map. The goal:
 
-- **For Cyborg Garden:** an agent such as Mare gets `mare.cyborg.garden`, with no email and no
-  sign-up form, as part of creating the agent.
+- **For an operator with a domain:** a new agent gets `<name>.<their domain>`, with no email and
+  no sign-up form, as part of creating the agent.
 - **For everyone else:** the same step, pointed at whatever they have: their own server, their
   own domain, an agent-friendly host, or an account they already use.
 - **Linked to a person:** anyone can check which human or group an agent answers to, from
@@ -33,9 +33,9 @@ Map. The goal:
 - Prior art:
   - **Languid** (self-hosted) uses the PDS admin password to make one account per agent
     ([`docs/lab/languid.md`](../lab/languid.md)).
-  - **Delvetown** runs an invite-only PDS (`pds.delve.town`, `.delve.town` handles) with an
-    experimental agent model: agent accounts tied to a human principal, with a managed space.
-  - **rookery** (`tangled.org/solpbc.org/rookery`) is an open-source, multi-tenant PDS for
+  - At least one invite-only community PDS runs an experimental agent model: agent accounts
+    tied to a human principal, with a managed space.
+  - **rookery**, published on Tangled, is an open-source, multi-tenant PDS for
     agents. An agent enrolls with a key pair and signed consent to the terms; no email, no
     password.
 - atproto has no built-in link between an agent's account and the person it belongs to.
@@ -70,7 +70,7 @@ interface IdentityProvider {
 The four providers, from most seamless to least:
 
 1. **`own-pds`: the operator's own PDS.** The Swarm Map host is set up once with the PDS's address,
-   its admin password and the handle domain (for Cyborg Garden: `cyborg.garden`). Creating
+   its admin password and the handle domain. Creating
    an agent then makes the account directly: no email and no form, with the handle
    `<name>.<domain>`. This is the default wherever it is set up.
 2. **`domain`: a domain the person controls, on any PDS.** The account is made on another
@@ -104,7 +104,7 @@ means nothing, so an agent can't claim an owner who never agreed. This works on 
 fits all four providers. Lexicon names are placeholders until we pick a namespace for
 Swarm Map's records.
 
-If a wider atproto convention for agent ownership settles (Delvetown's principal model is one
+If a wider atproto convention for agent ownership settles (the principal model above is one
 candidate), Swarm Map writes that too, and keeps its own pair only while it is the only one.
 
 ### Secrets
@@ -156,7 +156,7 @@ Why not the others:
   internal sign-in API, which isn't a stable interface. Reconsider if the PDS gains a supported
   admin-issued grant.
 
-What the admin sees is one step per room: "Approve Mare for #general", a link, a password to
+What the admin sees is one step per room: "Approve <agent> for <room>", a link, a password to
 paste, and "Approved". For other providers nothing changes: `existing` accounts sign in as
 today, and `agent-host` accounts use the host's own way to grant access.
 
@@ -164,8 +164,8 @@ today, and `agent-host` accounts use the host's own way to grant access.
 
 One extra step, after the agent's name:
 
-> **Identity:** `mare` . `cyborg.garden` ✓ available
-> Hosted on Cyborg Garden's server · *Use another way* ▾
+> **Identity:** `<name>` . `<domain>` ✓ available
+> Hosted on this Swarm Map's own server · *Use another way* ▾
 
 Choosing another way shows the other allowed providers. Each says in one line what it needs
 (a domain record, accepting a host's terms, a sign-in). On create, Swarm Map:
@@ -189,9 +189,9 @@ account frees the handle.
 
 ## Phases
 
-1. **Own PDS for Cyborg Garden.** A PDS at a Cyborg Garden address, `own-pds` provider, handles
-   under `cyborg.garden` through the handle route, owner link records. Mare, Matilde, Vera and
-   Iris move to it.
+1. **Own PDS for the maintainers' own deployment.** One PDS, the `own-pds` provider, handles under
+   one domain through the handle route, and owner link records. The deployment's existing agents
+   move to it.
 2. **Settings for other hosts.** `own-pds` and `domain` set up from the dashboard, the list of
    allowed providers, the create-agent step.
 3. **`agent-host` and `existing`.** rookery enrollment; the existing grant flow offered here.
