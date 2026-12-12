@@ -112,14 +112,53 @@ candidate), Swarm Map writes that too, and keeps its own pair only while it is t
 | Secret | Where it lives | Who reads it |
 | --- | --- | --- |
 | PDS admin password (`own-pds`) | the Swarm Map host's settings, encrypted the same way other host secrets are | the dashboard, only to make or close accounts |
-| Agent account password (`own-pds`) | never kept: random, used once to set the account up and connect it, then thrown away | nobody after setup |
+| Agent account password (`own-pds`) | never kept. A one-time password is set for each sign-in and replaced straight after (below) | the admin, for the few minutes of one sign-in |
 | Agent's signing key (`agent-host`) | the agent's sign-in folder, beside its record, as the Colibri grant is today | the launcher |
 | The agent's sign-in grant and its DPoP key | as today: written by `consent`, never through Swarm Map | the launcher |
 
 An agent never holds a password or the admin password. What it uses to act is the same grant
-and key it uses now. For an `own-pds` account, the account is connected to Swarm Map straight
-after it is made: either by running the grant flow as the new account during setup, or by an
-app password made through the admin API. Which one: see open questions.
+and key it uses now.
+
+### Connecting an `own-pds` account
+
+**Decision: the same browser grant every agent uses, with a one-time password set by the
+admin API.** No app passwords, and no stored account password.
+
+The Colibri grant is not a sign-in to the whole account. It is an OAuth grant for exactly one
+room: read it, post and remove messages and reactions there, read the members list. A person
+approves it on the account's own sign-in page, and the grant then renews itself
+([`docs/lab/colibri.md`](../lab/colibri.md), `lib/door/connectors/colibri-consent.ts`). So a
+browser step comes once per agent per room, not once per agent, and not at every start.
+
+For an `own-pds` account the admin has no password to sign in with, so Swarm Map gives them one
+for that sign-in only:
+
+1. Swarm Map sets a fresh random password on the agent account through the PDS admin API
+   (`com.atproto.admin.updateAccountPassword`).
+2. It starts the consent as today and shows the admin the consent link and that password, once,
+   with a five-minute limit, the same wait the consent already has.
+3. The admin signs in as the agent and approves the room.
+4. As soon as the grant is stored, or the five minutes run out, Swarm Map sets another random
+   password and keeps neither. It also ends the browser session it can see, so the agent's
+   account is not left signed in on the admin's browser.
+
+Why not the others:
+
+- **An app password** gives the whole account, with no scope: every record, every collection.
+  The grant gives one room. Using one would undo the narrow scope Colibri sign-in is built
+  around. Languid's self-host guide also notes app passwords can't open Spaces, which Colibri
+  rooms live in.
+- **A stored account password** would make the Swarm Map host a store of every agent's full
+  key. The admin password already lets the host reset any agent's password, so keeping
+  passwords adds risk and nothing else.
+- **Swarm Map approving the consent itself**, by driving the PDS's sign-in page as the agent,
+  would turn consent into Swarm Map agreeing with itself. It would also lean on the PDS's
+  internal sign-in API, which isn't a stable interface. Reconsider if the PDS gains a supported
+  admin-issued grant.
+
+What the admin sees is one step per room: "Approve Mare for #general", a link, a password to
+paste, and "Approved". For other providers nothing changes: `existing` accounts sign in as
+today, and `agent-host` accounts use the host's own way to grant access.
 
 ### The create-agent flow
 
@@ -135,7 +174,7 @@ Choosing another way shows the other allowed providers. Each says in one line wh
 2. makes or connects the account,
 3. writes the owner link (the agent side at once; the owner side after the owner approves it,
    in the room or by signing in),
-4. connects the agent's sign-in as Colibri does today,
+4. connects the agent to its first room, with the one-time password step above,
 5. shows the handle and DID on the agent's page, with the link's state.
 
 If any step fails, nothing that was made is left half done: an account made in step 2 is closed
@@ -161,9 +200,6 @@ account frees the handle.
 
 ## Open questions
 
-- **Connecting an `own-pds` account:** run the browser grant flow as the new account during setup
-  (the same path as every other agent, but a browser step), or make an app password through
-  the admin API (no browser, but a second kind of secret to keep)?
 - **Namespace:** `garden.cyborg.*` or a Swarm Map one (`ai.swarmmap.*` once the domain is ours)?
 - **Group owners:** is a group's owner an account of its own, or a list of people? Two-sided
   records work either way, but approval differs.
