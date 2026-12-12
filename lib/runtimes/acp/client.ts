@@ -39,7 +39,7 @@
 //   caught, after the fact. The sealed cell is what bounds it before.
 import path from 'node:path'
 import { callHash } from '../../core/tools/call.ts'
-import { ACP_TOOL_KINDS, classifyCall, identityOf, namesPathOutside, outcomeAllows, pickOutcome, runsElsewhere, type AcpToolCall, type AcpToolKind, type Classified } from './permission.ts'
+import { ACP_TOOL_KINDS, classifyCall, identityOf, namesPathOutside, outcomeAllows, pickOutcome, runsElsewhere, type AcpToolCall, type AcpToolKind, type Classified, type PermissionOutcome } from './permission.ts'
 import { createRpcPeer, METHOD_NOT_FOUND, RpcFailure, type AcpProcess, type RpcPeer } from './rpc.ts'
 
 export const ACP_PROTOCOL_VERSION = 1
@@ -88,6 +88,8 @@ interface Live {
   seen: Map<string, AcpToolCall>
   /** Permission requests waiting for the agent's report of their call's input, by call id. */
   awaitingInput: Map<string, () => void>
+  /** Whether `session/cancel` has been sent for this turn. */
+  cancelSent?: boolean
 }
 
 const obj = (v: unknown): Record<string, unknown> => (v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {})
@@ -132,7 +134,20 @@ export function createAcpClient(proc: AcpProcess, opts: AcpClientOptions): AcpCl
     opts.gate(call).then((yes) => { clearTimeout(timer); resolve(yes === true) }, () => { clearTimeout(timer); resolve(false) })
   })
 
+  // ACP reads a `cancelled` answer as part of cancelling the turn: the client sends `session/cancel` and answers every
+  // open request `cancelled`. An agent may wait for the `session/cancel` before it stops. So when the only answer left is
+  // `cancelled` (no once-option was offered), the turn it came in is cancelled too, once, or the agent can wait for ever.
   rpc.onRequest(async (method, params) => {
+    const answer = await answerRequest(method, params)
+    const turn = live
+    if (answer.outcome.outcome === 'cancelled' && turn && !turn.cancelSent && sessionId !== undefined && obj(params).sessionId === sessionId) {
+      turn.cancelSent = true
+      rpc.notify('session/cancel', { sessionId })
+    }
+    return answer
+  })
+
+  async function answerRequest(method: string, params: unknown): Promise<{ outcome: PermissionOutcome }> {
     if (method !== 'session/request_permission') throw new RpcFailure(METHOD_NOT_FOUND, 'Method not found')
     const p = obj(params)
     const call = obj(p.toolCall) as AcpToolCall
@@ -185,7 +200,7 @@ export function createAcpClient(proc: AcpProcess, opts: AcpClientOptions): AcpCl
     turn.refused.add(id)
     decided.set(id, 'refused')
     return { outcome: pickOutcome(p.options, false) }
-  })
+  }
 
   rpc.onNotification((method, params) => {
     if (method !== 'session/update') return

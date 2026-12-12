@@ -16,7 +16,8 @@ the first agent behind it (`lib/runtimes/opencode/`). The contracts are in
   `decide()` answers it, with an admin's yes in the room when the rules say ask.
 - **Once only.** The answer is always `allow_once` or `reject_once`. An "always" option is never
   picked, and the door never offers one in the room. With no once-option to pick, the answer is
-  `cancelled`.
+  `cancelled`, and the shim sends `session/cancel` for the turn with it. ACP pairs the two, and an
+  agent may wait for the cancel before it stops.
 - **A yes is for one call.** The door's yes carries the hash of the call it decided on. The shim
   works out the hash of the call it asked about and answers yes only if the two match. The same
   call asked again, or a changed one, is a new request.

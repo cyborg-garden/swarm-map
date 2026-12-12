@@ -15,10 +15,12 @@
 //   { "call": { method, params } }              sends any other request to the client, waits, logs the answer
 //   { "say": "text" }                           sends an agent_message_chunk
 //   { "late": {...} }                           sends a session/update after the turn has ended
+// With holdOnCancelled, an answer of `cancelled` stops the turn's steps until a `session/cancel` comes, as an agent may
+// do; the turn then ends with `cancelled`. Every `session/cancel` is logged.
 import { appendFileSync, readFileSync } from 'node:fs'
 
 interface Step { late?: Record<string, unknown>; update?: Record<string, unknown>; ask?: { toolCall: Record<string, unknown>; options?: unknown[]; then?: Record<string, unknown>; bare?: boolean }; call?: { method: string; params: unknown }; say?: string }
-const script = JSON.parse(readFileSync(process.argv[2], 'utf8')) as { turns?: Step[][]; agentInfo?: { name: string; version: string }; steps: Step[]; log: string; loadSession?: boolean }
+const script = JSON.parse(readFileSync(process.argv[2], 'utf8')) as { turns?: Step[][]; agentInfo?: { name: string; version: string }; steps: Step[]; log: string; loadSession?: boolean; holdOnCancelled?: boolean }
 
 const ONCE_ALWAYS_REJECT = [
   { optionId: 'once', kind: 'allow_once', name: 'Allow once' },
@@ -39,7 +41,10 @@ const request = (method: string, params: unknown): Promise<{ result?: unknown; e
 
 let sessionId = ''
 let turnNo = 0
-async function play(): Promise<void> {
+let cancelled: () => void = () => {}
+const cancelCame = (): Promise<void> => new Promise((resolve) => { cancelled = resolve })
+/** Plays the turn's steps. Returns 'cancelled' when the turn stopped for a `session/cancel`. */
+async function play(): Promise<'end_turn' | 'cancelled'> {
   // With `turns`, each prompt plays the next list; otherwise every prompt plays `steps`.
   for (const step of script.turns?.[turnNo++] ?? script.steps) {
     if (step.update) send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: step.update } })
@@ -51,11 +56,18 @@ async function play(): Promise<void> {
       }
       const answer = request('session/request_permission', { sessionId, toolCall: step.ask.toolCall, options: step.ask.options ?? ONCE_ALWAYS_REJECT })
       if (step.ask.then) send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: step.ask.then } })
-      log({ ask: step.ask.toolCall.toolCallId, got: await answer })
+      const got = await answer
+      log({ ask: step.ask.toolCall.toolCallId, got })
+      if (script.holdOnCancelled && (got.result as { outcome?: { outcome?: string } } | undefined)?.outcome?.outcome === 'cancelled') {
+        await cancelPending
+        return 'cancelled'
+      }
     }
     if (step.call) log({ call: step.call.method, got: await request(step.call.method, step.call.params) })
   }
+  return 'end_turn'
 }
+let cancelPending: Promise<void> = cancelCame()
 
 let buffered = ''
 process.stdin.on('data', (chunk: Buffer) => {
@@ -68,11 +80,13 @@ process.stdin.on('data', (chunk: Buffer) => {
     if (m.method === undefined && m.id !== undefined) { waiting.get(m.id)?.(m); waiting.delete(m.id); continue }
     if (m.method === 'initialize') { log({ initialize: m.params }); send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: script.loadSession === true }, agentInfo: script.agentInfo ?? { name: 'Scripted', version: '1' } } }) }
     if (m.method === 'session/new') { sessionId = 'ses-1'; send({ jsonrpc: '2.0', id: m.id, result: { sessionId } }) }
+    if (m.method === 'session/cancel') { log({ cancel: m.params?.sessionId }); cancelled(); continue }
     if (m.method === 'session/load') { sessionId = String(m.params?.sessionId); log({ load: sessionId }); send({ jsonrpc: '2.0', id: m.id, result: {} }) }
     if (m.method === 'session/prompt') {
       const id = m.id
-      void play().then(() => {
-        send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } })
+      cancelPending = cancelCame()
+      void play().then((stopReason) => {
+        send({ jsonrpc: '2.0', id, result: { stopReason } })
         for (const step of script.steps) if (step.late) setTimeout(() => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: step.late } }), 50)
       })
     }
