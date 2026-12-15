@@ -32,7 +32,7 @@ export interface FakeConnector {
   /** Every post the door made. This is `answered`. */
   ledger: LedgerEntry[]
   /** Live facts the door will be given, by principal id. `delayMs` makes the lookup slow; `fail` makes it throw. */
-  facts: { rolesOf: Record<string, string[]>; delayMs?: number; fail?: boolean }
+  facts: { rolesOf: Record<string, string[]>; delayMs?: number; fail?: boolean; freshAsked?: number }
 }
 
 export function createFakeConnector(opts: { nonce: string }): FakeConnector {
@@ -57,6 +57,7 @@ export function createFakeConnector(opts: { nonce: string }): FakeConnector {
       return { id: entry.id, ts: entry.ts }
     },
     async facts(q): Promise<Facts> {
+      if (q.fresh === true) facts.freshAsked = (facts.freshAsked ?? 0) + 1
       if (facts.delayMs) await new Promise((resolve) => setTimeout(resolve, facts.delayMs))
       if (facts.fail) throw new Error('fake connector: the facts lookup failed')
       const id = q.principal?.id

@@ -137,7 +137,7 @@ async function answerOf(res: Response): Promise<Record<string, unknown>> {
 const sentence = (body: Record<string, unknown>, fallback: string): string => (typeof body.error === 'string' && body.error !== '' ? body.error : fallback)
 
 /** The fields this page draws itself: what a refused save says of one is said under it. */
-const OWN_FIELDS: readonly string[] = ['Anyone in the channel', 'Bot account', 'Channel', 'Model', 'Model base URL', 'Model key file', 'Monthly budget, USD', 'Named bots', 'Names it answers to', 'Only when mentioned', 'Other bots', 'Other people', 'Roles', 'Say one line at the first start', 'USD per million tokens in', 'USD per million tokens out', 'Who can approve']
+const OWN_FIELDS: readonly string[] = ['Anyone in the channel', 'Bot account', 'Channel', 'Model', 'Model base URL', 'Model key file', 'Monthly budget, USD', 'Named bots', 'Names it answers to', 'Only when mentioned', 'Other bots', 'Other people', 'Roles', 'Roles that can approve', 'Say one line at the first start', 'USD per million tokens in', 'USD per million tokens out', 'Who can approve']
 
 /** What the one card says: what happened, and the one thing to do next. */
 type Notice = { title: string; text: string; details?: string[]; more?: number; clear?: boolean; open?: string; strong?: boolean }
@@ -557,6 +557,9 @@ function Loaded({ id, name, view, refetch, busy, setBusy, asking, setAsking, ref
               </Field>
               <Field label="Roles" hint={why('Roles') ?? "Holders of these roles are heard. A role's key, one word."}>
                 <TagInput values={k.allowedRoleKeys} onChange={(allowedRoleKeys) => colibri({ allowedRoleKeys })} placeholder="role key" />
+              </Field>
+              <Field label="Roles that can approve" hint={why('Roles that can approve') ?? "Holders of these roles can say yes or no when the agent asks to use a tool, as an admin can. Read from the community's member records. A role's key, one word."}>
+                <TagInput values={k.approverRoleKeys ?? []} onChange={(keys) => colibri({ approverRoleKeys: keys.length > 0 ? keys : undefined })} placeholder="role key" />
               </Field>
               <Field label="Names it answers to" hint={why('Names it answers to') ?? "What people write to mention it, with no @ in front."}>
                 <TagInput values={k.mentionNames} onChange={(mentionNames) => colibri({ mentionNames })} placeholder="name" />

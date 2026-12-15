@@ -473,7 +473,7 @@ each gap they name is closed.
 | `invite.policy` | Who may add the agent to a room | Door on `invite` events, one way | Wall | No | D, P |
 | `priv.admins` | Admin list is separate from admission | Record + `decide` | Wall | No | D |
 | `priv.approval` | Risky tools wait for an admin's yes in the room | Gate verdict `ask`; door posts the ask and reads the answer | Guardrail, wall behind | **Yes**: hold the call | C6 |
-| `priv.approver-roles` | Discord role may approve | Door reads live role | Wall for the answer | Same | D, C6 |
+| `priv.approver-roles` | A role holder may approve, as an admin may | Door reads the live role when the answer comes in (`facts`, `fresh`); none read is no role | Wall for the answer | Same | D, C6 |
 | `priv.no-forged-identity` | Message text cannot raise privilege | Privilege comes from the door's turn record | Wall | No | C13 |
 | `tools.posture` | Public agents lose shell, file, code-exec, chat-admin | Start flags + gate; egress and missing keys behind it | Guardrail, wall behind | **Yes**: `toolMap`, veto | C4, C5, C10 |
 | `tools.per-room` | Tool set differs by room | Gate, from the turn's room. With a second cell (pi-discord.md, Two cells): the rooms with fewer tools go to a cell built without shell or file tools | Guardrail; wall with a second cell | **Yes** | C4 |

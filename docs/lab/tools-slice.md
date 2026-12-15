@@ -504,7 +504,8 @@ the hand-back, where every page and every result already passes.
 
 - **Keeping the scratch folder.** Built since, as `tools.keepScratch`, off by default: see
   [`persona-memory.md`](persona-memory.md).
-- **Role-holders as approvers** (`approverRoles`). Still refused by `decide()`.
+- **Role-holders as approvers** (`approverRoles`). Built since, as `discord.approverRoleIds` and
+  `colibri.approverRoleKeys`: the door reads the role when the answer comes in.
 - **Code-exec, browser and MCP tools.** Per-room tool lists were built since, as
   `discord.perChannel.<id>.tools` ([`pi-discord.md`](pi-discord.md)), and so was a memory tool,
   `memory_note` ([`persona-memory.md`](persona-memory.md)).

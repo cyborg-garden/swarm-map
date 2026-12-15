@@ -519,6 +519,7 @@ both. Everything outside the block (`agentId`, `harness`, `persona`, `memory`, `
 | `adminDids` | The accounts that are admins of this agent. At least one. They are heard, and only they answer a request to run a tool. The agent's own account cannot be one. |
 | `allowedDids` | Accounts that are heard, besides the admins. Default none. |
 | `allowedRoleKeys` | Holders of these roles are heard, by role key. A role never makes anyone an admin. Default none. |
+| `approverRoleKeys` | Holders of these roles may answer a request to run a tool, as an admin may, by role key. Read from the member records as last read to their end; while those are not known, nobody answers by role. Default none. |
 | `botRoster` | The accounts known to be agents. With `bots: mentions` these are the only bots heard. An admin cannot be on it. Default none. |
 | `mentionNames` | The names a client writes when it mentions the agent, with no `@` in front. Up to 10. Default none. |
 | `plcUrl` | Where `did:plc` documents are read: an https URL. Left out, the HTTP transport's default, `https://plc.directory`. |
@@ -534,10 +535,11 @@ is read and refused, the policy, the answerers, and what a start asks of this ma
 
 The policy record has one surface, `colibri`, shaped as the Discord one is. Its room is the
 space. Its users are the admins, the allowed accounts and the allowed role keys. Its admins are
-the `adminDids`, each as a user, and `approverRoles` is empty: `decide()` takes an answer to a
-request only from an admin named as a user. `colibriAnswerersOf(policy)`
-(`lib/lab/pi-discord/config.ts`) gives those same accounts in the shape of the connector's
-`answerers` option. Direct messages and invites are closed.
+the `adminDids`, each as a user, and `approverRoles` is `approverRoleKeys` (empty when left out):
+`decide()` takes an answer to a request from an admin named as a user, or from a holder of one of
+those roles by the member records as last read to their end. While roles are not known (`partial`,
+`stale`) nobody answers by role. `colibriAnswerersOf(policy)` (`lib/lab/pi-discord/config.ts`)
+gives those accounts, then those roles, in the shape of the connector's `answerers` option. Direct messages and invites are closed.
 
 ## The sign-in grant
 

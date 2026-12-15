@@ -25,7 +25,12 @@ export interface SurfaceConnector {
   connect(creds: SurfaceCreds): Promise<void>
   onEvent(cb: (e: ConnectorEvent) => void): void
   send(room: RoomRef, msg: OutboundMessage): Promise<SendReceipt>
-  facts(q: { principal?: Principal; room?: RoomRef }): Promise<Facts>
+  /**
+   * Live facts about a principal. `fresh` asks for its roles as they are now, not as a message carried
+   * them: the door sets it when it reads who may answer a request (priv.approver-roles). A connector
+   * that cannot read them leaves `rolesOf` out, and the door takes that as no role.
+   */
+  facts(q: { principal?: Principal; room?: RoomRef; fresh?: boolean }): Promise<Facts>
   /**
    * Put this bot's own reaction on a message (`on`), or take it off. Optional: a surface without
    * reactions leaves it out. Only ever asked for on a message the door delivered (turn-status.ts).

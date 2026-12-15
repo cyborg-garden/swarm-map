@@ -139,11 +139,13 @@ export type Announced = 'off' | { reads: number } | { error: string }
 /**
  * Why the agent may not act in the room as the connector found it, and what to say when it may.
  * `asks` is whether any class of tool waits for an admin's yes; `admins` is how many accounts may
- * give one; `announced` is what the start did where the room did not list the agent. A refusal is
+ * give one by name; `adminIds` names them where the connector is also told of approver roles, so that
+ * an unheard role holder is not counted as an unheard admin; `announced` is what the start did where
+ * the room did not list the agent. A refusal is
  * for a start that would leave the agent asking for a yes nobody can give. A warning names counts only.
  * Each has its word beside it: `code` for the refusal, and `warned` in step with `warn`.
  */
-export function roomGuard(s: Pick<ColibriStatus, 'listed' | 'unheard'>, o: { asks: boolean; admins: number; waitedMs: number; announced?: Announced }): { refuse?: string; code?: StartRefusal; warn: string[]; warned: StartWarning[] } {
+export function roomGuard(s: Pick<ColibriStatus, 'listed' | 'unheard'>, o: { asks: boolean; admins: number; adminIds?: string[]; waitedMs: number; announced?: Announced }): { refuse?: string; code?: StartRefusal; warn: string[]; warned: StartWarning[] } {
   const warn: string[] = []
   const warned: StartWarning[] = []
   if (!s.listed) {
@@ -170,13 +172,16 @@ export function roomGuard(s: Pick<ColibriStatus, 'listed' | 'unheard'>, o: { ask
     warned.push('warn-members-unread')
     return { warn, warned }
   }
-  if (o.admins > 0 && u.mayAnswer >= o.admins) {
+  // How many of the admins cannot be heard. With approver roles the connector counts their holders
+  // too, so the admins are picked out by account. The members list puts those who may answer first.
+  const unheardAdmins = o.adminIds === undefined ? u.mayAnswer : u.members.filter((m) => o.adminIds!.includes(m.did)).length
+  if (o.admins > 0 && unheardAdmins >= o.admins) {
     const why = `none of the ${o.admins} admin(s) can be heard in the room`
     if (o.asks) return { refuse: `${why}, so nobody could say yes to a tool. An admin must post once in the channel, which lists the account as a writer; if one has, that admin's account is on a server the agent cannot read. Start again once an admin can be heard${passing}`, code: 'no-approver-heard', warn, warned }
     warn.push(`${why}. No tool waits for an admin, so the agent is started all the same${passing}`)
     warned.push('warn-no-approver-heard')
-  } else if (u.mayAnswer > 0) {
-    warn.push(`${u.mayAnswer} of the ${o.admins} admin(s) cannot be heard in the room, and cannot say yes to a tool until they have posted once in the channel${passing}`)
+  } else if (unheardAdmins > 0) {
+    warn.push(`${unheardAdmins} of the ${o.admins} admin(s) cannot be heard in the room, and cannot say yes to a tool until they have posted once in the channel${passing}`)
     warned.push('warn-approvers-unheard')
   }
   if (u.partial) { warn.push(`roles are withheld until the member records are read whole; ${u.count} member(s) could not be heard when they were last read to their end`); warned.push('warn-roles-withheld') }
@@ -226,7 +231,10 @@ function colibriSurfaceIn(o: SurfaceOptions & { config: ColibriLabConfig }, stat
   const env = o.env ?? process.env
   const knobs = o.colibri ?? {}
   const policy = policyFor(o.config)
+  // Who may answer: the admins by account, and the holders of any approver role.
   const admins = colibriAnswerersOf(policy)
+  const adminIds = admins.filter((a) => a.kind === 'user').map((a) => a.id)
+  const byRole = admins.length > adminIds.length
   // Every grant this run comes to hold, so that no line this surface writes carries one whatever its text says.
   const held: string[] = []
   const hold = (secret: string): void => {
@@ -372,7 +380,7 @@ function colibriSurfaceIn(o: SurfaceOptions & { config: ColibriLabConfig }, stat
           now = inner.status()
           if (now.state !== 'live') throw new StartRefused('stopped-early', `Colibri: ${now.why ?? 'the connector stopped before the room was read'}`)
         }
-        const judged = roomGuard(now, { asks: approvalSecondsOf(o.config) !== undefined, admins: admins.length, waitedMs: waitMs, announced: tried })
+        const judged = roomGuard(now, { asks: approvalSecondsOf(o.config) !== undefined, admins: adminIds.length, ...(byRole ? { adminIds } : {}), waitedMs: waitMs, announced: tried })
         judged.warn.forEach((line, i) => log(withCode(`colibri: WARNING: ${line}`, judged.warned[i])))
         warned = judged.warned
         if (judged.refuse) throw new StartRefused(judged.code ?? 'failed', `Colibri: ${judged.refuse}`)

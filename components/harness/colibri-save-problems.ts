@@ -41,6 +41,7 @@ const SAVE_PROBLEMS: Record<string, SaveProblem> = {
   'colibri.adminDids': { field: 'Who can approve', area: 'page', say: 'It needs at least one account id, each only once, and none of them the bot account or a named bot.' },
   'colibri.allowedDids': { field: 'Other people', area: 'Who else it hears', say: `Each of the other people ${ACCOUNT_LIST}` },
   'colibri.allowedRoleKeys': { field: 'Roles', area: 'Who else it hears', say: 'Each role needs to be one word of up to 64 characters.' },
+  'colibri.approverRoleKeys': { field: 'Roles that can approve', area: 'Who else it hears', say: 'Each role needs to be one word of up to 64 characters, and named only once.' },
   'colibri.mentionNames': { field: 'Names it answers to', area: 'Who else it hears', say: 'Up to 10 names, each on one line, 1 to 64 characters, with no @ in front.' },
   'colibri.mentionRequired': { field: 'Only when mentioned', area: 'Who else it hears', say: ON_OR_OFF },
   'colibri.anyoneInChannel': { field: 'Anyone in the channel', area: 'Who else it hears', say: ON_OR_OFF },

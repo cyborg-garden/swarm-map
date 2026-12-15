@@ -97,6 +97,12 @@ export interface FakeDiscord {
    * managed role Discord gives a bot when it joins: `managed` set, `tags.bot_id` naming the bot.
    */
   addRole(r: FakeRole): void
+  /** A member of a server, with the roles REST says it holds now (GET /guilds/:guild/members/:user). Unset is 404 Unknown Member. */
+  setMember(m: { id: string; roles: string[]; guild?: string }): void
+  /** Take a member out of a server: REST then answers 404 for it. */
+  removeMember(id: string, guild?: string): void
+  /** The next `count` member look-ups are answered with this status. */
+  failMembers(count: number, status: number): void
   /** Tell every connected bot a role was made, changed or removed, as Discord's GUILD_ROLE_* events do. */
   roleEvent(what: 'create' | 'update' | 'delete', role: FakeRole): void
   /** Send a message to every connected bot. Returns its id. */
@@ -159,6 +165,8 @@ export async function startFakeDiscord(opts: { heartbeatMs?: number } = {}): Pro
   const sessionId = `sess-${nonce}`
   const channels = new Map<string, { id: string; type: number; parent_id?: string; listed: boolean; guild: string }>()
   const roles = new Map<string, FakeRole>()
+  const members = new Map<string, string[]>()
+  const failingMembers = { count: 0, status: 500 }
   const roleBody = (r: FakeRole) => ({ id: r.id, name: r.name, managed: r.managed ?? r.botId !== undefined, ...(r.botId ? { tags: { bot_id: r.botId } } : {}) })
   const conns = new Set<Conn>()
   const sockets = new Set<Duplex>()
@@ -204,6 +212,13 @@ export async function startFakeDiscord(opts: { heartbeatMs?: number } = {}): Pro
       if (req.headers.authorization !== `Bot ${token}`) { fake.unauthorized++; return reply(401, { message: '401: Unauthorized' }) }
       const path = url.pathname.replace(/^\/api\/v10/, '')
       if (req.method === 'GET' && path === '/gateway/bot') return reply(200, { url: gatewayUrl })
+      const mem = path.match(/^\/guilds\/([^/]+)\/members\/([^/]+)$/)
+      if (req.method === 'GET' && mem) {
+        if (failingMembers.count > 0) { failingMembers.count--; return reply(failingMembers.status, { message: 'no' }) }
+        const [guild, user] = [mem[1], mem[2]].map(decodeURIComponent)
+        const held = members.get(`${guild} ${user}`)
+        return held ? reply(200, { user: { id: user, username: user }, roles: held }) : reply(404, { message: 'Unknown Member' })
+      }
       const ch = path.match(/^\/channels\/([^/]+)$/)
       if (req.method === 'GET' && ch) {
         const known = channels.get(decodeURIComponent(ch[1]))
@@ -341,6 +356,9 @@ export async function startFakeDiscord(opts: { heartbeatMs?: number } = {}): Pro
       channels.set(c.id, { id: c.id, type: c.type ?? 0, ...(c.parent ? { parent_id: c.parent } : {}), listed: c.listed ?? true, guild: c.guild ?? FAKE_GUILD })
     },
     addRole(r: FakeRole) { roles.set(r.id, r) },
+    setMember(m: { id: string; roles: string[]; guild?: string }) { members.set(`${m.guild ?? FAKE_GUILD} ${m.id}`, [...m.roles]) },
+    removeMember(id: string, guild?: string) { members.delete(`${guild ?? FAKE_GUILD} ${id}`) },
+    failMembers(count: number, status: number) { failingMembers.count = count; failingMembers.status = status },
     roleEvent(what: 'create' | 'update' | 'delete', r: FakeRole) {
       const guild_id = r.guild ?? FAKE_GUILD
       if (what === 'delete') { roles.delete(r.id); dispatch('GUILD_ROLE_DELETE', { guild_id, role_id: r.id }); return }

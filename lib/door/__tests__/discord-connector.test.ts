@@ -243,6 +243,42 @@ describe('Discord connector: answers to a request', () => {
   })
 })
 
+describe('Discord connector: live roles for who may answer (priv.approver-roles)', () => {
+  const who = (id: string) => ({ principal: { id, display: id, isBot: false, isSelf: false, roles: [] as string[] } })
+
+  it('asked fresh, it reads the member\'s roles from the server now; otherwise it looks nothing up', async () => {
+    const b = await start()
+    b.fake.setMember({ id: IDS.member, roles: [IDS.role] })
+    expect(await b.connector.facts(who(IDS.member))).toEqual({})
+    expect(b.fake.requests.filter((r) => r.includes('/members/'))).toEqual([])
+    expect(await b.connector.facts({ ...who(IDS.member), fresh: true })).toEqual({ rolesOf: { [IDS.member]: [IDS.role] } })
+    expect(b.fake.requests).toContain(`GET /api/v10/guilds/${IDS.guild}/members/${IDS.member}`)
+    // A role taken away shows at the next look-up.
+    b.fake.setMember({ id: IDS.member, roles: [] })
+    expect(await b.connector.facts({ ...who(IDS.member), fresh: true })).toEqual({ rolesOf: { [IDS.member]: [] } })
+  })
+
+  it('fails closed: a member who is not in the server, or a look-up that fails, gives no role', async () => {
+    const b = await start()
+    await expect(b.connector.facts({ ...who(IDS.stranger), fresh: true })).rejects.toThrow(/status 404/)
+    b.fake.setMember({ id: IDS.member, roles: [IDS.role] })
+    b.fake.failMembers(1, 403)
+    await expect(b.connector.facts({ ...who(IDS.member), fresh: true })).rejects.toThrow(/status 403/)
+  })
+
+  it('with no server named, or an id that is not a Discord id, nothing is looked up and no role is given', async () => {
+    const b = await start({ guildId: undefined })
+    b.fake.setMember({ id: IDS.member, roles: [IDS.role] })
+    expect(await b.connector.facts({ ...who(IDS.member), fresh: true })).toEqual({})
+    await b.connector.close()
+    await b.fake.close()
+    const c = await start()
+    expect(await c.connector.facts({ ...who(`webhook:${IDS.member}`), fresh: true })).toEqual({})
+    expect(await c.connector.facts({ ...who('../../channels/1'), fresh: true })).toEqual({})
+    expect(c.fake.requests.filter((r) => r.includes('/members/'))).toEqual([])
+  })
+})
+
 describe('Discord connector: the gateway', () => {
   it('keeps the connection alive with heartbeats', async () => {
     const b = await start({ heartbeatMs: 20 })

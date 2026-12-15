@@ -342,7 +342,11 @@ export async function createDoor(opts: DoorOptions): Promise<Door> {
   // Who sent it is whoever the surface says did, and decide() says whether that account may answer.
   // Returns true when the message was about a request, open or not the door's to answer: such a
   // message is for the door, and is never passed to the harness.
-  function answered(surface: SurfaceId, room: string, requestId: string | undefined, by: Principal, say: Answer | undefined): boolean {
+  // Where the policy names approver roles, whether the account holds one is read from the connector
+  // when the answer comes in (priv.approver-roles). A lookup that fails gives no role.
+  /** Role look-ups under way, by request and account. */
+  const looking = new Set<string>()
+  function answered(connector: SurfaceConnector, surface: SurfaceId, room: string, requestId: string | undefined, by: Principal, say: Answer | undefined): boolean {
     const h = requestId === undefined ? undefined : held.get(requestId)
     if (!h) return false
     const e = h.turn.event
@@ -352,22 +356,53 @@ export async function createDoor(opts: DoorOptions): Promise<Door> {
       receipt(tag, { verdict: 'deny', rule: 'priv.approval', why: 'An answer has to be in the room the request was posted in.' }, note)
       return true
     }
-    const who = decide(policy, { kind: 'approval', surface, room: e.room, approver: by }, {})
-    if (who.verdict !== 'allow') { receipt(tag, who, note); return true }
+    const roles = policy.surfaces[surface]?.approverRoles ?? []
+    // An admin by id, a bot and the agent itself need no lookup: decide() settles them without roles.
+    const byName = (policy.surfaces[surface]?.admins ?? []).some((ref) => ref.kind === 'user' && ref.id === by.id)
+    // Nor does a message that is not an answer: anyone can reply or react, and each look-up is a call to the surface.
+    if (roles.length === 0 || byName || by.isBot || by.isSelf || say === undefined) { answer(h, tag, note, by, say, {}); return true }
+    // One look-up at a time for an account and a request: the answers that come while it runs are not checked.
+    const key = `${h.requestId} ${by.id}`
+    if (looking.has(key)) {
+      receipt(tag, { verdict: 'deny', rule: 'priv.approval', why: 'An answer from this account is already being checked.' }, note)
+      return true
+    }
+    looking.add(key)
+    begin()
+    // Started inside a promise, so a connector that throws at once still ends in the clean-up below.
+    void Promise.resolve().then(() => connector.facts({ principal: by, room: e.room, fresh: true }))
+      .then((looked): Facts => ({ rolesOf: looked.rolesOf?.[by.id] !== undefined ? { [by.id]: looked.rolesOf[by.id] } : {} }), (): Facts => ({}))
+      .then((facts) => {
+        // The request may have been answered, timed out or gone with its turn while the roles were read.
+        if (held.get(h.requestId) !== h) {
+          receipt(tag, { verdict: 'deny', rule: 'priv.approval', why: 'The request was closed before this answer could be checked.' }, note)
+          return
+        }
+        answer(h, tag, note, by, say, facts)
+      })
+      .catch((err) => { receipt(tag, { verdict: 'deny', rule: 'priv.approval', why: `The door could not check this answer: ${(err as Error).name}.` }, note) })
+      .finally(() => { looking.delete(key); end() })
+    return true
+  }
+
+  function answer(h: Held, tag: Receipt['event'], note: string, by: Principal, say: Answer | undefined, facts: Facts): void {
+    const e = h.turn.event
+    const who = decide(policy, { kind: 'approval', surface: e.surface, room: e.room, approver: by }, facts)
+    if (who.verdict !== 'allow') { receipt(tag, who, note); return }
     if (say === undefined) {
       receipt(tag, { verdict: 'deny', rule: 'priv.approval', why: 'That is not an answer. The request is still open.' }, note)
-      return true
+      return
     }
     // From here the request is closed: it is answered once, and never again.
     held.delete(h.requestId)
     clearTimeout(h.timer)
     receipt(tag, who, `answer=${say} ${note}`)
-    if (say === 'deny') { settle(h, false, 'An admin said no, so the call does not run.'); return true }
+    const said = (policy.surfaces[e.surface]?.admins ?? []).some((ref) => ref.kind === 'user' && ref.id === by.id) ? 'An admin' : 'A holder of an approver role'
+    if (say === 'deny') { settle(h, false, `${said} said no, so the call does not run.`); return }
     // The yes is checked against the rules as they are now, not as they were when the door asked.
     const now = decide(policy, { kind: 'tool', surface: e.surface, room: e.room, actor: e.sender, toolClass: h.toolClass, toolName: h.tool, argsDigest: '', ...(h.command !== undefined ? { command: h.command } : {}) }, {})
-    if (now.verdict === 'deny') { settle(h, false, `The rules changed while the call waited: ${now.why}`, now.rule); return true }
-    settle(h, true, 'An admin said yes, so the call runs.')
-    return true
+    if (now.verdict === 'deny') { settle(h, false, `The rules changed while the call waited: ${now.why}`, now.rule); return }
+    settle(h, true, `${said} said yes, so the call runs.`)
   }
 
   /**
@@ -382,7 +417,7 @@ export async function createDoor(opts: DoorOptions): Promise<Door> {
   }
 
   async function inbound(connector: SurfaceConnector, e: ConnectorInbound): Promise<void> {
-    if (answered(e.surface, e.room.id, e.replyTo, e.sender, readAnswer(e.text))) return
+    if (answered(connector, e.surface, e.room.id, e.replyTo, e.sender, readAnswer(e.text))) return
     // The lookup comes first. From the count being read to the count being written nothing waits,
     // so messages that arrive together are counted one by one, not all against the same figure.
     const looked = await connector.facts({ principal: e.sender, room: e.room })
@@ -719,7 +754,7 @@ export async function createDoor(opts: DoorOptions): Promise<Door> {
           // priv.approval: hold the call, show it in the room, and wait for an admin.
           const no = (why: string): void => refuse('priv.approval', why)
           if (caps.approvalRoundTrip !== true) return no('This harness cannot hold a call while an admin answers.')
-          if (!(policy.surfaces[e.surface]?.admins ?? []).some((ref) => ref.kind === 'user')) return no('Nobody is on the admin list, so nobody could say yes.')
+          if (!(policy.surfaces[e.surface]?.admins ?? []).some((ref) => ref.kind === 'user') && (policy.surfaces[e.surface]?.approverRoles ?? []).length === 0) return no('Nobody is on the admin list, so nobody could say yes.')
           const shown = showInput(msg.input)
           if ('problem' in shown) return no(`It cannot be shown for approval: ${shown.problem}.`)
           const text = requestText(toolName, shown.text, hash, approvalMs, { keptScratch: opts.keptScratch, ownerComputer: caps.toolsRunOn === 'owner-computer' })
@@ -901,7 +936,7 @@ export async function createDoor(opts: DoorOptions): Promise<Door> {
     connector.onEvent((e) => {
       if (e.kind === 'notice') return notice(e)
       // A reaction is only ever read as an answer to an open request. On anything else it is nothing.
-      if (e.kind === 'reaction') { answered(e.surface, e.room, e.messageId, e.sender, readReaction(e.emoji)); return }
+      if (e.kind === 'reaction') { answered(connector, e.surface, e.room, e.messageId, e.sender, readReaction(e.emoji)); return }
       if (e.kind !== 'inbound') return // invites are not built in this slice
       begin()
       void inbound(connector, e).catch((err) => {

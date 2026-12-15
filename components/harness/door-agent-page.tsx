@@ -455,6 +455,9 @@ function RulesForm({ view, running, saving, onSave }: {
           </Field>
           <Field label="Other people"><TagInput values={d.allowedUserIds} onChange={(allowedUserIds) => discord({ allowedUserIds })} validate={isId} placeholder="user id" /></Field>
           <Field label="Roles"><TagInput values={d.allowedRoleIds} onChange={(allowedRoleIds) => discord({ allowedRoleIds })} validate={isId} placeholder="role id" /></Field>
+          <Field label="Roles that can approve" hint="Holders of these roles can say yes or no when the agent asks to use a tool, as an admin can. Checked with Discord when they answer.">
+            <TagInput values={d.approverRoleIds ?? []} onChange={(ids) => discord({ approverRoleIds: ids.length > 0 ? ids : undefined })} validate={isId} placeholder="role id" />
+          </Field>
           <Toggle label="Anyone in the channel" checked={d.anyoneInChannel} onChange={(anyoneInChannel) => discord({ anyoneInChannel })} />
         </Card>
         <Card title="When it answers">

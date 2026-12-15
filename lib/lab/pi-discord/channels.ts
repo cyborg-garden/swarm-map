@@ -65,6 +65,11 @@ export function chatOf(c: SurfaceBlock): ChatRules {
   }
 }
 
+/** The roles whose holders may answer a request to run a tool (priv.approver-roles): Discord role ids, or Colibri role keys. */
+export function approverRolesOf(c: SurfaceBlock): string[] {
+  return [...(('colibri' in c ? c.colibri.approverRoleKeys : c.discord.approverRoleIds) ?? [])]
+}
+
 /** Every channel the agent is in, its own first. On Colibri there is the one. */
 export function channelIdsOf(c: SurfaceBlock): string[] {
   if ('colibri' in c) return [c.colibri.space]
