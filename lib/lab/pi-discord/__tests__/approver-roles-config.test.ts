@@ -30,7 +30,7 @@ const colibri = (extra: Record<string, unknown> = {}): Record<string, unknown> =
   tools: { enabled: ['shell'] },
   model: { baseUrl: 'https://model.example/v1', id: 'lab/model', usdPerMTokIn: 1, usdPerMTokOut: 2 },
 })
-const onColibri = { colibri: true }
+const onColibri = { colibri: true } as const
 
 describe('approver roles in a Discord config', () => {
   it('left out, the record has none, and its hash is what it was', () => {
