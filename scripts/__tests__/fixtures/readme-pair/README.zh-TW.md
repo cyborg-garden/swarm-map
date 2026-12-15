@@ -1,208 +1,156 @@
-<!-- 譯自 README.md @ 127071f；如有出入，以英文版為準。 -->
-<!-- Translated from README.md @ 127071f. The English README is authoritative. -->
+<!-- 譯自 README.md @ ea4980d；如有出入，以英文版為準。 -->
+<!-- Translated from README.md @ ea4980d. The English README is authoritative. -->
 
 # Swarm Map
 
 [English](README.md) | [简体中文](README.zh-CN.md) | **繁體中文**
 
-> **Swarm Map (SM)** —— 原名 Hermes Swarm Map / HSM。
+<img src="docs/images/swarm-map-banner.png" alt="Swarm Map: multiplayer AI for the cyborg era" width="1280" />
 
-[Cyborg Garden](https://www.cyborg.garden/) 的公共財（commons）開源專案。
+Swarm Map 是一個自託管的儀表板，用來為團隊執行一整支聊天代理隊伍。
+你可以部署代理、發給它們金鑰和模型、把它們連進聊天室，並決定每個代理要聽誰的話。
+它適合為多人執行多個代理、並希望把規則集中在一處的人。
 
-**專為異質代理執行環境打造的多人協作管理與編排平台。** 一個儀表板，管理一整支 [Hermes](https://github.com/cyborg-garden/hermes-agent-mt) 代理隊伍，每個代理都在自己的容器中。多租戶安全、模型級聯和平台連線都來自同一個控制平面。
+它原名 Hermes Swarm Map（HSM）。部分檔案名稱和環境變數仍沿用舊名。
+它是 [Cyborg Garden](https://www.cyborg.garden/) 的公共財（commons）專案，採 AGPL v3 授權。
 
-*同類首創：一個點選式圖形介面，不僅管理代理管理代理執行環境，還管理「誰能在哪裡做什麼」。解決多租戶代理問題。正視複雜性的全貌，而不迷失其中。共享運算資源。*
+<img width="1352" height="763" alt="The Swarm Map dashboard showing agents and their settings" src="https://github.com/user-attachments/assets/4b94f0d1-d9b8-4a81-8b47-b2dae1940741" />
 
-**目前只提供一種執行環境。** Hermes 是受支援的路徑。先前的 Letta 整合已移除：它針對的是 Letta 的自託管伺服器，而 Letta 已將其退役。哪些已上線、哪些已移除、哪些在計畫中，請看 [Runtimes](docs/runtimes.md)（英文）。我們寧願你讀一頁枯燥的說明，也不願你部署之後才發現缺口。
+## 兩種代理
 
-<img width="1352" height="763" alt="Swarm Map 儀表板截圖" src="https://github.com/user-attachments/assets/4b94f0d1-d9b8-4a81-8b47-b2dae1940741" />
-*平靜的介面，展示跨多種代理執行環境的設定項*
+**Hermes 容器。** 主要路徑，日常使用中。
+每個代理都是一個執行 [hermes-agent-mt](https://github.com/cyborg-garden/hermes-agent-mt) 的 Docker 容器；hermes-agent-mt 是 [Hermes Agent](https://github.com/NousResearch/hermes-agent) 的多租戶分支。
+Swarm Map 負責寫入設定，Hermes 負責執行。
+連線管道：Signal、Telegram、Mattermost、Discord 和 Slack。
 
----
+**Door 代理。** 較新，仍屬實驗室等級。
+一個守衛行程（「door」）執行在代理之外。
+它持有聊天權杖、模型金鑰、規則、收據和預算。
+代理執行在密封的 Docker 隔離艙中，沒有權杖、沒有真正的金鑰，除了 door 之外沒有任何網路路由。
+代理從不被要求執行規則，所以即使 harness 無視某條規則，也改變不了任何事。
 
-## 為什麼需要 Swarm Map？
+- **Harness。** Pi（預設）、Letta Code、OpenCode 和 Claude Agent SDK 都執行同一套 harness 中立的符合性測試套件，並通過每一項實際執行的檢查。部分檢查並非對每種 harness 都會執行；見 `conformance/matrix/`。儀表板可建立 Pi、Letta Code 和 OpenCode 代理。Pi 和 OpenCode 代理可以配置工具；OpenCode 的每個 shell 指令和檔案寫入都要等待管理員核准。Claude Agent SDK 只能從測試台架執行。
+- **Discord 房間。** 一個代理可以同時進駐多個頻道。每個頻道可以有自己的規則：誰的話會被聽見、是否需要提及、允許哪些工具。
+- **房間內審核（Pi 和 OpenCode）。** 設為 `ask` 的工具會把請求貼到頻道中。管理員可回覆核准或拒絕，或用表情符號回應。逾時沒有回覆就視為拒絕。
+- **會真正生效的預算。** 每個代理有每月上限。額度用完後，模型呼叫會被拒絕。
+- **尚未驗證的部分。** 隔離艙的密封只在一台機器和一種 Docker 環境下測試過。Door 代理目前只能在 Discord 執行。Swarm Map 會顯示一條用來監督 door 的 `pm2` 指令，但它自己還不會代為監督。
 
-代理在「隨時在線」時最有用：跑在伺服器上，手機上隨時能找到它，跨對話記住上下文。但要為*多個*使用者、在*多個*平台上執行*多個*代理，事情就難了。
-
-Swarm Map 就是這個控制平面。一個介面即可部署、設定和管理一整支代理隊伍——每個代理都有自己的人格、記憶、平台連線和預算。單個代理能做的一切，現在可以成倍放大，並且多人共用。
-
-當你的代理並非都跑在同一種 harness 上時，事情同樣會變難，因為每種 harness 處理聊天存取、金鑰和記憶的方式都不一樣。目前 Swarm Map 透過單一執行環境介面（`ContainerRuntimeAdapter`）驅動 Hermes。以 Swarm Map 不認識的執行環境儲存的代理資料列，絕不會被當成 Hermes 處理。
-
-## 大家用它做什麼
-
-**獨立開發者**執行 3 個代理：Telegram 上的客服機器人、Signal 上的研究助理，以及透過 API 呼叫的程式設計助手。每個都有自己的模型級聯（複雜任務用 Claude，簡單任務用 Gemini Flash）、自己的預算和自己的人格。SM 在一個儀表板裡管理這三個。
-
-**小團隊**在 Mattermost 上給每位成員配一個專屬 AI 助手。記憶按頻道隔離——工程頻道討論的內容只留在工程頻道。團隊負責人在 SM 裡管理 API 金鑰、監控成本、審核新的群組連線。
-
-**AI 研究者**在 Signal 和 Telegram 上為不同研究方向執行 8 個專用代理。SM 負責整個隊伍的群組審核政策、模型備援鏈和成本追蹤。新代理透過精靈幾分鐘即可部署。
-
-## 你能得到什麼
-
-🧙 **設定精靈** —— 5 次點選部署一個新代理。壓縮、記憶、安全和語音轉文字都有合理的預設值，開箱即用。
-
-🔀 **模型級聯** —— 跨服務供應商的有序備援鏈。先用 Claude，失敗時改用 Gemini，再改用本機 Ollama。可針對每個代理個別設定。
-
-🔐 **多租戶安全** —— 依上下文隔離記憶、群組審核政策、僅管理員可用的指令、加密儲存的 API 金鑰。每個對話執行緒都是一座有圍牆的花園。
-
-📊 **隊伍總覽** —— 一眼看清所有代理：健康狀態、成本、工作階段數、模型用量。可在介面上停止、重啟或重建任意容器。
-
-🔌 **平台連線** —— 將代理連線到 Signal、Telegram、Mattermost，或透過 API 對外提供。在介面上管理各連線管道。
-
-💰 **預算追蹤** —— 為每個 API 金鑰設定每月預算，並查看花費對照。預算目前不會強制執行；硬性上限已列入[路線圖](docs/ROADMAP.md)。
-
-🧩 **單一執行環境介面** —— Hermes（每個代理一個容器）是受支援的執行環境。未來計畫在相同規則下納入更多 harness；最新狀態見 [Runtimes](docs/runtimes.md)。
-
----
-
-## 執行環境
-
-Swarm Map 目前驅動一種代理執行環境。
-
-| | **Hermes** |
-|---|---|
-| 代理是 | 一個容器 |
-| 透過精靈部署 | 支援 |
-| 啟動 / 停止 / 重啟 / 重建 | 支援 |
-| 訊息平台（Signal / Telegram / Mattermost / Discord） | 支援，直連 |
-| 群組審核 + 稽核 | 支援 |
-| 預算追蹤（尚未強制執行） | 支援 |
-
-舊的 Letta 整合（一個針對 Letta 已退役自託管伺服器的用戶端，以及一個向其轉送請求的 Hermes 前端）已移除。標記為已退役或未知執行環境的已儲存資料列會單獨列出，絕不會被當成 Hermes 處理，只能被遺忘（forget）。
-
-哪些已上線、哪些已移除、哪些在計畫中：[docs/runtimes.md](docs/runtimes.md)。
-
----
+細節：[Runtimes](docs/runtimes.md)（英文）和[儀表板中的第一個 door 代理](docs/lab/dashboard-slice.md)（英文）。
 
 ## 快速開始
+
+你需要 Node.js 22.14 或更新版本（door 代理需要 22.18 或更新）、pnpm，以及 Docker（Docker Desktop 或 OrbStack）。Swarm Map 會使用你 `PATH` 中的 `docker` CLI。
 
 ```bash
 git clone https://github.com/cyborg-garden/swarm-map.git
 cd swarm-map
 pnpm install
-pnpm seed         # 首次執行：寫入設定與分層組態
-pnpm dev          # http://localhost:3000
+pnpm seed         # 首次執行：寫入設定與起始資料
+pnpm dev          # http://localhost:3000, 若被占用則改用下一個空閒連接埠
 ```
 
-首次啟動時，設定精靈會自動偵測你的 Hermes compose 目錄。指向你的代理目錄即可開始。
+首次啟動時，Swarm Map 會產生一個操作者權杖並寫入 `.env.local`。
+用這個權杖在 `/login` 登入。
+接著設定精靈會找到你的 Hermes compose 目錄，或用五個步驟部署一個新代理。
 
-**第一次來？** 閱讀 [Getting Started 指南](docs/getting-started.md)（英文）取得完整步驟。
-
-### 系統需求
-
-- **Node.js 18+**
-- 本機執行的 **Docker**——Docker Desktop 或 OrbStack，用於容器管理（Swarm Map 呼叫你 PATH 中的 `docker` CLI）
-- **Hermes Agent** 執行個體——Swarm Map 部署的是多租戶分支 [cyborg-garden/hermes-agent-mt](https://github.com/cyborg-garden/hermes-agent-mt)，它是 [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) 的一個分支
-
----
+[Getting Started 指南](docs/getting-started.md)（英文）會帶你完成第一個代理。
 
 ## 功能
 
-- **自動發現** —— 自動偵測 Hermes 代理容器和 compose 檔案
-- **個別代理設定** —— 編輯環境變數、SOUL.md 人格設定、平台連線
-- **模型級聯** —— 跨服務供應商（Anthropic、OpenAI、Bedrock 等）的有序備援鏈
-- **連線管道管理** —— 將代理連線到 Telegram、Signal、Mattermost
-- **重啟 / 重建 / 清除** —— 透過介面或 API 管理容器生命週期
-- **政策執行** —— 群組存取控制、私訊審核、管理員判定
-- **代理建立精靈** —— 在介面上建立並部署新代理
-- **API 金鑰管理** —— 使用 AES-256-GCM 加密儲存
-- **稽核紀錄** —— 記錄誰在什麼時候改了什麼
+- **設定精靈。** 五個步驟：身分、模型、平台、金鑰、部署。新代理會獲得壓縮、記憶、工作階段重設和語音轉文字的預設設定。
+- **模型級聯。** 每個代理有一份有序的模型清單。某個供應商失敗時，會嘗試下一個。級聯可以儲存並套用到其他代理。
+- **代理聽誰的話。** 群組審核、私訊允許清單、各連線管道管理員、提及門檻。
+- **記憶範圍。** 每個代理各自選擇依頻道或全域。
+- **隊伍總覽。** 健康狀態、CPU、記憶體、成本和工作階段數。可啟動、停止、重啟、重建或清除容器。
+- **金鑰。** 以 AES-256-GCM 加密儲存，加密金鑰保存在本機。
+- **每日上限。** 每個 Hermes 代理可在其「設定」分頁設定每日花費上限和回合數上限，並查看今日用量。任一上限達到時，代理停止回應，直到 UTC 午夜。隊伍表格會顯示每個代理的花費對照其上限，並標記達到上限或用量帳本無法讀取的代理（此時代理會拒絕所有訊息）。代理會在下一個回合採用新值。清除某個值、服務多個設定檔的代理，或已因達到上限而暫停的代理，則需要重新啟動；Swarm Map 會記錄這一點，並在卡片和隊伍表格中標記，直到容器在變更之後重新啟動（清除值的情況為重建）為止。被暫停代理的標記也會在 UTC 午夜解除。
+- **預算。** 每個金鑰可設每月預算，並對照花費顯示。它只是標籤：Hermes 代理實際上由每日上限約束。Door 代理則會在預算用完時停止。
+- **稽核紀錄。** 誰在什麼時候改了什麼。
+- **基礎套件。** 安裝到每個代理中的外掛、技能和鉤子，附漂移報告和只增不減的同步。
 
-<img width="911" height="742" alt="設定介面截圖" src="https://github.com/user-attachments/assets/68a7f594-4e17-419a-8cb6-180b94cac40a" />
+<img width="911" height="742" alt="An agent's detail page" src="https://github.com/user-attachments/assets/68a7f594-4e17-419a-8cb6-180b94cac40a" />
 
-<img width="680" height="686" alt="代理建立精靈" src="https://github.com/user-attachments/assets/62ff24dc-d266-4c18-9542-038ac1b09eaa" />
+<img width="680" height="686" alt="Agent creation wizard" src="https://github.com/user-attachments/assets/62ff24dc-d266-4c18-9542-038ac1b09eaa" />
 
----
+## 安全模型
 
-## 在遠端伺服器上執行
+Swarm Map 假設使用者是一個彼此信任的小團隊。
 
-建置一次，以生產模式執行：
+- **人人都要登入。** 每個寫入操作和大多數讀取操作都需要工作階段。若未設定操作者權杖，這些請求會被拒絕。
+- **操作者權杖是萬用金鑰。** 它以擁有者身分登入，但不指名任何人。請保留它，用於設定和救援。
+- **每個人都有自己的帳號。** 擁有者在「設定」的「儀表板存取」中新增成員，並發給每人一個登入碼。帳號分為擁有者或管理員。管理員可以管理所有代理和金鑰，但不能管理帳號。管理員角色只應交給你願意託付這台機器的人：能管理代理的人就能觸及主機所能觸及的一切，所以這個角色只是用來決定誰能管理帳號，而不是沙箱。帳號的工作階段效期為 30 天。從儀表板登出、變更角色、停用登入、產生新登入碼或刪除帳號，都會立即結束該使用者在所有裝置上的工作階段。變更操作者權杖會將所有帳號登出，但他們的登入碼仍然有效。
+- **代理無需登入即可存取少數路由。** 它們用來詢問是／否問題（這個人是管理員嗎、這個群組被允許嗎），並在被加入群組時請求核准。這些回答不含任何機密。
+- **金鑰加密儲存。** 稽核紀錄會記下所有變更。
+- **Hermes 代理自行執行規則。** 和任何 LLM 代理一樣，它們可能被所讀訊息或文件中的文字操縱。
+- **Door 代理不持有自己的機密。** 提示注入仍能改變代理說的話，但無法讓代理在 door 不允許的地方發文，或使用規則已關閉的工具。
+
+請在私有網路中執行 Swarm Map，或放在具備 HTTPS 的 VPN 或反向代理之後。
+
+## 在伺服器上執行
 
 ```bash
 pnpm build
 npx next start --port 3000 --hostname 0.0.0.0
 ```
 
-在同一網路中的任何機器上存取 `http://<hostname>:3000`。如需 HTTPS 或外部網路存取，請放在 nginx 或 Tailscale 之後。
+然後開啟 `http://<host>:3000`。
+若要在遠端機器上使用開發模式，請將其主機名稱列入 `ALLOWED_DEV_ORIGINS`。
 
-在遠端機器上使用開發模式時，在 `.env` 中設定 `ALLOWED_DEV_ORIGINS`（見「設定」）。
-
----
-
-## 架構
-
-<img width="1023" height="724" alt="架構截圖" src="https://github.com/user-attachments/assets/a2ad3118-81a2-433a-ae02-289546e7e02d" />
-
-- **Next.js 16**（App Router）+ **TypeScript**
-- **Tailwind CSS v4** + **shadcn/ui** + **Lucide Icons**
-- 透過 shell 呼叫 **Docker CLI** 管理容器
-- 使用 **Vitest** 測試
-- 使用 **AES-256-GCM** 加密儲存金鑰
-- 以檔案為基礎的代理設定，位於 `~/.hermes-swarm-map/`
-
----
-
-## 安全模型
-
-SM 假設使用者屬於一個**基本可信的團隊**——所有能存取儀表板的使用者都可以管理全部代理、金鑰和設定。同一部署內沒有按使用者劃分的角色或權限範圍。
-
-**受保護的部分：**
-- API 金鑰使用本機金鑰以 AES-256-GCM 加密儲存
-- 稽核紀錄記錄誰改了什麼
-- 依代理劃分的記憶範圍隔離各對話上下文
-- 群組審核政策控制代理可以加入哪些平台
-
-**未做範圍隔離的部分：**
-- 儀表板存取是全有或全無——任何能開啟介面的人都能管理整個隊伍
-- 技能、工具和代理設定在所有操作者之間共享
-- 底層 Hermes 代理和任何以 LLM 為基礎的系統一樣，仍會受到惡意外部內容（訊息、匯入的文件）的提示注入攻擊
-
-**實際建議：** 將 SM 執行在私有網路中，或放在身分驗證機制之後（Tailscale、nginx basic auth 等），只讓你信得過、可以託付 API 金鑰和代理設定的人存取。
-
----
-
-## API 參考
-
-任何 AI 代理（Claude Code、Hermes 等）都可以透過 REST API 編排整個隊伍，無需圖形介面。完整路由表見[英文 README 的 API Reference 章節](README.md#api-reference)。
-
-```bash
-# 範例
-curl http://localhost:3000/api/harnesses
-curl -X POST http://localhost:3000/api/harnesses/h_myagent/restart \
-  -H "Content-Type: application/json" -d '{"mode":"quick"}'
-curl http://localhost:3000/api/harnesses/h_myagent/logs?lines=50
-```
-
----
+在一台全新的 Ubuntu 24.04 伺服器上，`scripts/install-server.sh` 一條指令即可完成全部設定：套件、系統服務、HTTPS 和防火牆。
+見[在伺服器上安裝](docs/server-install.md)（英文）。
 
 ## 設定
 
-將 `.env.example` 複製為 `.env` 並設定：
+將 `.env.example` 複製為 `.env`。
 
 | 變數 | 預設值 | 說明 |
 |---|---|---|
-| `HERMES_DIR` | — | 現有 Hermes docker-compose 檔案所在路徑 |
-| `DATA_DIR` | `~/.hermes-swarm-map` | 設定、金鑰、稽核紀錄、獨立 compose 檔案 |
-| `PORT` | `3000` | Swarm Map 介面連接埠 |
-| `ALLOWED_DEV_ORIGINS` | — | 允許遠端開發存取的主機名稱，逗號分隔 |
+| `HERMES_DIR` | 無 | 現有 Hermes docker-compose 檔案所在目錄 |
+| `DATA_DIR` | `~/.hermes-swarm-map` | 設定、金鑰、稽核紀金鑰、稽核紀錄、產生的 compose 檔案、door 代理 |
+| `PORT` | `3000` | 儀表板連接埠。若被占用，`pnpm dev` 會改用下一個空閒連接埠。`.env.example` 設為 `3002`，這是生產環境慣例 |
+| `HSM_OPERATOR_TOKEN` | 產生並寫入 `.env.local` | 登入權杖。僅在伺服器端使用 |
+| `ALLOWED_DEV_ORIGINS` | 無 | 允許存取開發伺服器的主機名稱，逗號分隔 |
+| `DISCORD_GUILD_IDS` | 無 | 你的 Discord 伺服器 id，使其不會被誤當成機器人角色 id |
+| `SWARM_MAP_NODE` | Swarm Map 執行所用的 Node | door 代理啟動腳本使用的 Node 執行檔完整路徑 |
+| `SWARM_MAP_COLIBRI` | 關閉 | 設為 `1` 可讓服務在 [Colibri](https://colibri.social)（以 AT Protocol 打造的開源聊天應用，見 `docs/lab/colibri.md`）上持有並啟動 door 代理。其他任何值皆為關閉 |
 
-設定儲存在 `~/.hermes-swarm-map/settings.json`。API 金鑰使用位於 `~/.hermes-swarm-map/.key` 的本機金鑰加密儲存。
+儲存 API 金鑰所用的加密金鑰位於 `<DATA_DIR>/.key`。
 
----
+## API 參考
+
+儀表板中的每個操作也都是一個 REST 呼叫，因此另一個代理也能驅動整個隊伍。呼叫需帶上 `hsm_session` cookie，由 `POST /api/auth/login`（請求內容為 `{ "token": "..." }`）取得；token 為操作者權杖或帳號的登入碼。`POST /api/auth/logout` 會清除 cookie；加上標頭 `X-SM-Sign-Out: everywhere` 可一併結束該帳號在所有裝置上的工作階段。完整路由表見[英文 README 的 API reference 章節](README.md#api-reference)。
+
+```bash
+curl -c jar -X POST http://localhost:3000/api/auth/login \
+  -H "Content-Type: application/json" -d '{"token":"<operator token>"}'
+curl -b jar http://localhost:3000/api/harnesses
+curl -b jar -X POST http://localhost:3000/api/harnesses/h_myagent/restart \
+  -H "Content-Type: application/json" -d '{"mode":"quick"}'
+```
+
+## 技術組成
+
+Next.js 16（App Router）和 TypeScript、Tailwind CSS v4 搭配 shadcn/ui、Docker CLI，以及 Vitest。
+
+<img width="1023" height="724" alt="Architecture diagram" src="https://github.com/user-attachments/assets/a2ad3118-81a2-433a-ae02-289546e7e02d" />
 
 ## 文件（英文）
 
-- [Getting Started](docs/getting-started.md) —— 5 分鐘部署你的第一個代理
-- [Runtimes](docs/runtimes.md) —— 哪些已上線、哪些已移除、哪些在計畫中
-- [Migrating Existing Agents](docs/migrating.md) —— 現有 Hermes 使用者的升級路徑
-- [Platform Setup](docs/platforms.md) —— Signal、Telegram、Mattermost、Google Workspace 指南
-- [Image vs HSM Boundary](docs/architecture/image-vs-hsm-boundary.md) —— 哪些屬於 Docker 映像檔，哪些屬於 HSM 鷹架
-- [Roadmap](docs/ROADMAP.md) —— 已上線和接下來的計畫
-- [Contributing](CONTRIBUTING.md) —— 開發環境和 PR 流程
-- [Architecture](AGENTS.md) —— 服務層、模式與代理開發指南
+- [Getting Started](docs/getting-started.md)：部署你的第一個代理
+- [Install on a server](docs/server-install.md)：在全新的 Ubuntu 伺服器上一條指令完成安裝，含 HTTPS
+- [Desktop app](docs/desktop.md)：macOS、Windows 和 Linux 安裝程式
+- [Runtimes](docs/runtimes.md)：Hermes、door 代理，以及已移除的部分
+- [Migrating Existing Agents](docs/migrating.md)：將現有 Hermes 代理納入 Swarm Map 管理
+- [Platform Setup](docs/platforms.md)：Signal、Telegram、Mattermost、Discord、Slack、Google Workspace
+- [Surface Permissions](docs/surface-permissions.md)：代理在各平台上聽誰的話
+- [Image vs Swarm Map boundary](docs/architecture/image-vs-hsm-boundary.md)：哪些屬於 Docker 映像檔、哪些由 Swarm Map 安裝
+- [Door agents in the lab](docs/lab/primitives.md)：設計，以及 [Pi](docs/lab/pi-slice.md)、[Letta Code](docs/lab/letta-code.md)、[Claude Agent SDK](docs/lab/claude-sdk.md) 和 [OpenCode](docs/lab/acp.md) 的結果
+- [Sanitization gate](docs/sanitization-gate.md)：防止部署細節進入此儲存庫的檢查
+- [Roadmap](docs/ROADMAP.md)
+- [Contributing](CONTRIBUTING.md)
+- [Agent guide](AGENTS.md)：服務層與慣例，寫給程式代理和人類
 
 **歡迎用中文提 issue 和 PR。**
-
----
 
 ## 授權條款
 
