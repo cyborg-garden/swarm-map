@@ -369,7 +369,8 @@ export async function createDoor(opts: DoorOptions): Promise<Door> {
     }
     looking.add(key)
     begin()
-    void connector.facts({ principal: by, room: e.room, fresh: true })
+    // Started inside a promise, so a connector that throws at once still ends in the clean-up below.
+    void Promise.resolve().then(() => connector.facts({ principal: by, room: e.room, fresh: true }))
       .then((looked): Facts => ({ rolesOf: looked.rolesOf?.[by.id] !== undefined ? { [by.id]: looked.rolesOf[by.id] } : {} }), (): Facts => ({}))
       .then((facts) => {
         // The request may have been answered, timed out or gone with its turn while the roles were read.
