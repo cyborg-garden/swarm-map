@@ -30,6 +30,7 @@ import {
 } from './artifacts-manifest'
 import { planArtifactSync, applyArtifactSync, type SyncResult } from './artifacts-sync'
 import { ensureBlockList, readBlockList } from '../yaml-block-list'
+import { TEMPLATE_AUXILIARY_MARKER } from '../templates/config-yaml'
 import { anthropicBlocked, upsertEnvVar } from './keys'
 import type { Key } from '@/lib/types'
 
@@ -306,15 +307,33 @@ export function applyBasePackageToDir(
 
     // Vision (research): only when the agent holds the vision key and has no
     // auxiliary block of its own — an existing block is the owner's choice.
+    // The one exception is the block a new agent's generated config.yaml
+    // carries (marked by TEMPLATE_AUXILIARY_MARKER): vision is added into it
+    // when it has no vision entry yet.
     const v = pkg.research.vision
     const env = readIf(path.join(dataDir, '.env')) ?? ''
     if (v && envValue(env, v.envVar)) {
+      const visionLines = `  vision:\n    provider: ${v.provider}\n    model: "${v.model}"\n`
       if (!/^auxiliary:/m.test(config)) {
         config = config.replace(/\n*$/, '\n') +
           `\n# --- Vision (base package: lets text-only primaries see posted images) ---\n` +
-          `auxiliary:\n  vision:\n    provider: ${v.provider}\n    model: "${v.model}"\n`
+          `auxiliary:\n${visionLines}`
         configChanged = true
         steps.push({ kind: 'vision', target: 'config.yaml auxiliary.vision', detail: `${v.provider} ${v.model}` })
+      } else {
+        const header = `${TEMPLATE_AUXILIARY_MARKER}\nauxiliary:\n`
+        const at = config.indexOf(header)
+        if (at >= 0) {
+          const bodyStart = at + header.length
+          const rest = config.slice(bodyStart)
+          const end = rest.search(/^[^\s#]/m)
+          const body = end < 0 ? rest : rest.slice(0, end)
+          if (!/^  vision:/m.test(body)) {
+            config = config.slice(0, bodyStart) + visionLines + rest
+            configChanged = true
+            steps.push({ kind: 'vision', target: 'config.yaml auxiliary.vision', detail: `${v.provider} ${v.model}` })
+          }
+        }
       }
     }
     if (configChanged) write(configPath, config)

@@ -1,0 +1,22 @@
+{
+  "_about": "config.yaml key paths the generated template writes for base package 1.2.0, each with where hermes-agent reads it. Checked against hermes-agent at 0d8b1f9224. A key the template writes here must be read by the runtime; a key under 'notRead' must never be written.",
+  "read": {
+    "compression.threshold": "hermes_cli/config.py DEFAULT_CONFIG['compression']['threshold']; agent/context_compressor.py raises it to 0.75 below 512K context",
+    "compression.target_ratio": "hermes_cli/config.py DEFAULT_CONFIG['compression']['target_ratio']",
+    "compression.protect_last_n": "hermes_cli/config.py DEFAULT_CONFIG['compression']['protect_last_n']",
+    "auxiliary.compression.provider": "hermes_cli/config.py DEFAULT_CONFIG['auxiliary']['compression']; agent/auxiliary_client.py _resolve_task_provider_model",
+    "auxiliary.compression.model": "hermes_cli/config.py DEFAULT_CONFIG['auxiliary']['compression']; agent/auxiliary_client.py _resolve_task_provider_model",
+    "auxiliary.compression.base_url": "hermes_cli/config.py DEFAULT_CONFIG['auxiliary']['compression']; agent/auxiliary_client.py _resolve_task_provider_model",
+    "auxiliary.vision.provider": "hermes_cli/config.py DEFAULT_CONFIG['auxiliary']['vision']",
+    "auxiliary.vision.model": "hermes_cli/config.py DEFAULT_CONFIG['auxiliary']['vision']",
+    "fallback_providers[].provider": "hermes_cli/fallback_config.py get_fallback_chain / _iter_fallback_entries",
+    "fallback_providers[].model": "hermes_cli/fallback_config.py get_fallback_chain / _iter_fallback_entries",
+    "fallback_providers[].base_url": "hermes_cli/fallback_config.py _iter_fallback_entries",
+    "provider_routing.ignore[]": "gateway/run.py _load_provider_routing, passed as providers_ignored=pr.get('ignore')",
+    "agent.max_turns": "hermes_cli/config.py DEFAULT_CONFIG['agent']['max_turns'] (default 90)"
+  },
+  "notRead": {
+    "compression.summary_model": "legacy: hermes_cli/config.py migration v16->17 pops it and moves it into auxiliary.compression.model",
+    "model.fallback": "not read: hermes_cli/fallback_config.py reads only fallback_providers and fallback_model"
+  }
+}

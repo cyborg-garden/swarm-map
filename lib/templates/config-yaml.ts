@@ -3,9 +3,20 @@
  * Shared across all agent creation paths (overlay + full deploy).
  */
 
-import { MODEL_CATALOG } from '../model-catalog'
+import {
+  MODEL_CATALOG,
+  OPENROUTER_DEFAULT_FALLBACKS,
+  OPENROUTER_DEFAULT_IGNORED_PROVIDERS,
+  DEFAULT_COMPRESSION_MODEL,
+  LOCAL_FALLBACK,
+  yamlPlainScalarError,
+} from '../model-catalog'
 import { isSurfacePlatform } from '../config-yaml-helpers'
 import { chatUpdateYamlLines, DEFAULT_CHAT_UPDATE_LEVEL } from '../chat-update-levels'
+
+/** Comment line directly above the generated `auxiliary:` block. The base
+ *  package adds its vision entry into a block carrying this marker. */
+export const TEMPLATE_AUXILIARY_MARKER = '# --- Auxiliary models ---'
 
 export interface McpServerConfig {
   command?: string
@@ -27,6 +38,8 @@ export function generateDefaultConfig(params: {
   /** web.search_backend. Base package: 'brave-free' when a Brave key is
    *  assigned, the no-key fallback ('ddgs') otherwise. Defaults to brave-free. */
   searchBackend?: string
+  /** The host runs Ollama, so a local model can be the last fallback row. */
+  hostOllama?: boolean
   /** Clock used to read the deploying host's timezone. Tests inject one. */
   now?: Date
 }): string {
@@ -44,29 +57,76 @@ export function generateDefaultConfig(params: {
     throw new Error(`Invalid search backend: ${searchBackend}`)
   }
 
-  // Compression summary_model must be a VALID id served by THIS agent's provider,
-  // emitted in litellm `provider/model` form — never a hardcoded foreign provider.
-  // Local providers ('ollama'/'custom') are declared as `custom` with a base_url
-  // in the model block below, so the summary must use the SAME `custom` prefix and
-  // reuse the primary model (the one actually served by the local endpoint) — a
-  // catalog 'local' id might not be pulled. Cloud providers use a cheaper
-  // 'fallback'/'local' catalog entry, else the caller's fallbackModel, else primary.
-  let summaryModel: string
-  if (provider === 'ollama' || provider === 'custom') {
-    summaryModel = `custom/${primaryModel}`
+  const isLocal = provider === 'ollama' || provider === 'custom'
+  const localBaseUrl = LOCAL_FALLBACK.base_url
+
+  // auxiliary.compression is the key the runtime reads for the summary model
+  // (the older compression.summary_model is migrated into it on first start).
+  // It names a model THIS agent's provider serves — never a foreign provider.
+  // Local providers ('ollama'/'custom') are declared as `custom` with a
+  // base_url in the model block below, so the summary uses the same endpoint
+  // and reuses the primary model (a catalog 'local' id might not be pulled).
+  // Cloud providers use the provider's default compression model, else a
+  // cheaper live 'fallback'/'local' catalog row, else fallbackModel, else primary.
+  let compressionLines: string[]
+  if (isLocal) {
+    compressionLines = [
+      '  compression:',
+      '    provider: custom',
+      `    model: ${primaryModel}`,
+      `    base_url: "${localBaseUrl}"`,
+    ]
   } else {
     // Retired rows are in the catalog for display only — never written into a new config.
     const catalogEntries = (MODEL_CATALOG[provider] ?? []).filter((e) => !e.retired)
     const summaryEntry =
       catalogEntries.find((e) => e.tier === 'fallback') ??
       catalogEntries.find((e) => e.tier === 'local')
-    const summaryModelId = summaryEntry?.id ?? fallbackModel ?? primaryModel
-    summaryModel = `${provider}/${summaryModelId}`
+    const summaryModelId = DEFAULT_COMPRESSION_MODEL[provider] ?? summaryEntry?.id ?? fallbackModel ?? primaryModel
+    compressionLines = ['  compression:', `    provider: ${provider}`, `    model: ${summaryModelId}`]
   }
 
-  const fallbackLine = fallbackModel
-    ? `  fallback: ${fallbackModel}`
-    : `  # fallback: <model>  # uncomment to set a fallback model`
+  // fallback_providers is the chain the runtime walks when the primary fails
+  // (model.fallback is not read). Order: the caller's fallbackModel, then the
+  // provider's default chain, then a local model when the host runs Ollama.
+  // The primary and repeats are skipped.
+  type FallbackRow = { provider: string; model: string; base_url?: string }
+  const rowProvider = provider === 'ollama' ? 'custom' : provider
+  const candidates: FallbackRow[] = []
+  if (fallbackModel) {
+    const bad = yamlPlainScalarError(fallbackModel, 'Fallback model')
+    if (bad) throw new Error(bad)
+    candidates.push(isLocal ? { provider: rowProvider, model: fallbackModel, base_url: localBaseUrl } : { provider, model: fallbackModel })
+  }
+  if (provider === 'openrouter') {
+    for (const model of OPENROUTER_DEFAULT_FALLBACKS) candidates.push({ provider, model })
+  }
+  if (params.hostOllama) candidates.push({ ...LOCAL_FALLBACK })
+  // ollama and custom both mean the local endpoint, so they compare equal.
+  const rowKey = (p: string, m: string) => `${p === 'ollama' ? 'custom' : p}\u0000${m}`
+  const seen = new Set<string>([rowKey(provider, primaryModel)])
+  const fallbackRows: FallbackRow[] = []
+  for (const row of candidates) {
+    const key = rowKey(row.provider, row.model)
+    if (seen.has(key)) continue
+    seen.add(key)
+    fallbackRows.push(row)
+  }
+  let fallbackBlock = ''
+  if (fallbackRows.length > 0) {
+    fallbackBlock = '\nfallback_providers:\n'
+    for (const row of fallbackRows) {
+      fallbackBlock += `  - provider: ${row.provider}\n    model: ${row.model}\n`
+      if (row.base_url) fallbackBlock += `    base_url: ${row.base_url}\n`
+    }
+  }
+
+  // OpenRouter only: route around upstreams that bill more for models other
+  // upstreams also serve. Read by the gateway at start.
+  const providerRoutingBlock = provider === 'openrouter'
+    ? '\n# --- OpenRouter provider routing ---\nprovider_routing:\n  ignore:\n' +
+      OPENROUTER_DEFAULT_IGNORED_PROVIDERS.map((p) => `    - ${p}\n`).join('')
+    : ''
 
   let mcpBlock = ''
   if (mcpServers && Object.keys(mcpServers).length > 0) {
@@ -117,15 +177,20 @@ export function generateDefaultConfig(params: {
 model:
   provider: ${provider === 'ollama' ? 'custom' : provider}
   default: ${primaryModel}
-${provider === 'ollama' || provider === 'custom' ? '  base_url: "http://host.docker.internal:11434/v1"\n' : ''}${fallbackLine}
-
+${isLocal ? `  base_url: "${localBaseUrl}"\n` : ''}${fallbackBlock}${providerRoutingBlock}
 # --- Context compression (prevents OOM on long conversations) ---
+# threshold is the share of the context window that triggers compression.
+# The runtime raises it to 0.75 for models with under 512K context, so 0.20
+# applies to large-context models. Keep it at 0.20 or above.
 compression:
   enabled: true
-  threshold: 0.50
+  threshold: 0.20
   target_ratio: 0.20
   protect_last_n: 20
-  summary_model: "${summaryModel}"
+
+${TEMPLATE_AUXILIARY_MARKER}
+auxiliary:
+${compressionLines.join('\n')}
 
 # --- Persistent memory (carries knowledge across sessions) ---
 memory:
@@ -148,7 +213,7 @@ group_sessions_per_user: false
 
 # --- Agent behavior ---
 agent:
-  max_turns: 60
+  max_turns: 90
   verbose: false
   reasoning_effort: "medium"
 

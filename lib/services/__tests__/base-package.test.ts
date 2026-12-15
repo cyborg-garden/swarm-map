@@ -303,3 +303,36 @@ describe('applyBasePackageToDir — adopting an existing agent (idempotent, no c
     expect(read('.env').match(/DISCORD_ALLOW_ALL_USERS=/g)!.length).toBe(1)
   })
 })
+
+describe('vision auxiliary (base package 1.2.0)', () => {
+  const orEnv = 'HERMES_AGENT_NAME=me\nOPENROUTER_API_KEY=sk-test\n'
+  const vision = '  vision:\n    provider: openrouter\n    model: "google/gemini-3.8-flash"\n'
+
+  it('the package vision model is google/gemini-3.8-flash', () => {
+    expect(pkg.research.vision?.model).toBe('google/gemini-3.8-flash')
+  })
+
+  it('adds vision into the generated auxiliary block of a new agent', () => {
+    seedAgent({ config: generateDefaultConfig({ provider: 'openrouter', primaryModel: 'z-ai/glm-5.3' }), env: orEnv })
+    applyBasePackageToDir(dataDir, pkg, { surface: 'team', packs: [] }, repoRoot)
+    const config = read('config.yaml')
+    expect(config.match(/^auxiliary:/gm)).toHaveLength(1)
+    expect(config).toContain(`auxiliary:\n${vision}  compression:\n    provider: openrouter\n`)
+    // Idempotent: a second apply adds nothing.
+    applyBasePackageToDir(dataDir, pkg, { surface: 'team', packs: [] }, repoRoot)
+    expect(read('config.yaml')).toBe(config)
+  })
+
+  it('leaves an existing agent auxiliary block alone (no template marker)', () => {
+    const own = 'model:\n  provider: openrouter\n  default: z-ai/glm-5.3\n\nauxiliary:\n  compression:\n    provider: openrouter\n    model: x\n'
+    seedAgent({ config: own, env: orEnv })
+    applyBasePackageToDir(dataDir, pkg, { surface: 'team', packs: [] }, repoRoot)
+    expect(read('config.yaml')).not.toContain('vision:')
+  })
+
+  it('adds no vision without the vision key', () => {
+    seedAgent({ config: generateDefaultConfig({ provider: 'openrouter', primaryModel: 'z-ai/glm-5.3' }) })
+    applyBasePackageToDir(dataDir, pkg, { surface: 'team', packs: [] }, repoRoot)
+    expect(read('config.yaml')).not.toContain('vision:')
+  })
+})

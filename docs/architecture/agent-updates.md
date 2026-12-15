@@ -84,6 +84,16 @@ the SOUL orientation block in `infra/base-package/soul-orientation.md`. Code:
   browser guard: navigation only to public http(s) hosts, no page JavaScript,
   no CDP. Hermes skips its own SSRF check for camofox, so this guard is the
   barrier; it does not cover redirects or a page's own requests.
+- **Config defaults (v1.2):** a new agent's `config.yaml` sets
+  `compression.threshold: 0.20` (the runtime raises it to 0.75 for models
+  under 512K context), names its summary model under `auxiliary.compression`,
+  sets `agent.max_turns: 90`, and writes its fallbacks as `fallback_providers`
+  rows. An OpenRouter agent gets a default chain (`kimi-k3.1-pro`, then
+  `deepseek-v4-pro-0813`, then `deepseek-v4.1-flash`, skipping its primary),
+  a local `qwen3:30b` row when the host runs Ollama, and
+  `provider_routing.ignore: [moonshotai, inference-net]`. The vision model is
+  `google/gemini-3.8-flash`, added into the generated `auxiliary` block.
+  Existing agents keep their values: sync never sets these keys.
 - **Engineering pack:** opt-in `engineering` adds three skills (`engineering-process`,
   `engineering-multiplayer`, `property-testing`). Process only: no plugin, tool, key or access. Refused
   on a public surface.

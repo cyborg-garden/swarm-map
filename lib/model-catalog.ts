@@ -86,11 +86,56 @@ export const MODEL_CATALOG: Record<string, ModelEntry[]> = {
     // OpenRouter expiration_date 2026-09-28 (verified 2026-09-22): retired,
     // kept so cascades still pointing at it stay readable. (#136)
     { id: 'deepseek/deepseek-v3.2', name: 'DeepSeek V3.2 (OR, cheap, legacy)', tier: 'fallback', retired: true, deprecates: '2026-09-28' },
+    // Default fallback chain for new OpenRouter agents (OPENROUTER_DEFAULT_FALLBACKS
+    // below), strongest first. Dated slugs are pinned where OpenRouter offers one.
+    { id: 'moonshotai/kimi-k3.1-pro', name: 'Kimi K3.1 Pro (OR)', tier: 'primary' },
+    { id: 'deepseek/deepseek-v4-pro-0813', name: 'DeepSeek V4 Pro 0813 (OR)', tier: 'fallback' },
+    { id: 'deepseek/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash (OR, cheap)', tier: 'fallback' },
+    // Successor to google/gemini-2.5-flash; the base package's vision model.
+    { id: 'google/gemini-3.8-flash', name: 'Gemini 3.8 Flash (OR)', tier: 'fallback' },
   ],
   bedrock: [
     { id: 'us.anthropic.claude-sonnet-4-6-20250527-v1:0', name: 'Claude Sonnet 4.6 (Bedrock)', tier: 'primary' },
   ],
 }
+
+/**
+ * Default fallback_providers chain written into a new OpenRouter agent's
+ * config.yaml, in order. The agent's chosen primary stays the primary; any
+ * entry equal to it is skipped. Every id here must be a live catalog row
+ * (enforced by a test).
+ */
+export const OPENROUTER_DEFAULT_FALLBACKS: readonly string[] = [
+  'moonshotai/kimi-k3.1-pro',
+  'deepseek/deepseek-v4-pro-0813',
+  'deepseek/deepseek-v4.1-flash',
+]
+
+/**
+ * Cheap model a new agent uses for context-compression summaries, per
+ * provider (auxiliary.compression.model). Providers not listed here fall back
+ * to their first live 'fallback'/'local' catalog row.
+ */
+export const DEFAULT_COMPRESSION_MODEL: Readonly<Record<string, string>> = {
+  openrouter: 'deepseek/deepseek-v4.1-flash',
+}
+
+/**
+ * Local model appended as the last fallback row when the host runs Ollama.
+ * Reached at the same endpoint the template uses for local primaries.
+ */
+export const LOCAL_FALLBACK = {
+  provider: 'ollama',
+  model: 'qwen3:30b',
+  base_url: 'http://host.docker.internal:11434/v1',
+} as const
+
+/**
+ * OpenRouter upstream providers a new OpenRouter agent is routed around by
+ * default (provider_routing.ignore). Both serve models also available from
+ * other upstreams at a lower price.
+ */
+export const OPENROUTER_DEFAULT_IGNORED_PROVIDERS: readonly string[] = ['moonshotai', 'inference-net']
 
 /**
  * True when the catalog flags this provider's model id as retired. Such a row
