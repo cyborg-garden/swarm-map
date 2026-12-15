@@ -344,6 +344,8 @@ export async function createDoor(opts: DoorOptions): Promise<Door> {
   // message is for the door, and is never passed to the harness.
   // Where the policy names approver roles, whether the account holds one is read from the connector
   // when the answer comes in (priv.approver-roles). A lookup that fails gives no role.
+  /** Role look-ups under way, by request and account. */
+  const looking = new Set<string>()
   function answered(connector: SurfaceConnector, surface: SurfaceId, room: string, requestId: string | undefined, by: Principal, say: Answer | undefined): boolean {
     const h = requestId === undefined ? undefined : held.get(requestId)
     if (!h) return false
@@ -357,7 +359,15 @@ export async function createDoor(opts: DoorOptions): Promise<Door> {
     const roles = policy.surfaces[surface]?.approverRoles ?? []
     // An admin by id, a bot and the agent itself need no lookup: decide() settles them without roles.
     const byName = (policy.surfaces[surface]?.admins ?? []).some((ref) => ref.kind === 'user' && ref.id === by.id)
-    if (roles.length === 0 || byName || by.isBot || by.isSelf) { answer(h, tag, note, by, say, {}); return true }
+    // Nor does a message that is not an answer: anyone can reply or react, and each look-up is a call to the surface.
+    if (roles.length === 0 || byName || by.isBot || by.isSelf || say === undefined) { answer(h, tag, note, by, say, {}); return true }
+    // One look-up at a time for an account and a request: the answers that come while it runs are not checked.
+    const key = `${h.requestId} ${by.id}`
+    if (looking.has(key)) {
+      receipt(tag, { verdict: 'deny', rule: 'priv.approval', why: 'An answer from this account is already being checked.' }, note)
+      return true
+    }
+    looking.add(key)
     begin()
     void connector.facts({ principal: by, room: e.room, fresh: true })
       .then((looked): Facts => ({ rolesOf: looked.rolesOf?.[by.id] !== undefined ? { [by.id]: looked.rolesOf[by.id] } : {} }), (): Facts => ({}))
@@ -370,7 +380,7 @@ export async function createDoor(opts: DoorOptions): Promise<Door> {
         answer(h, tag, note, by, say, facts)
       })
       .catch((err) => { receipt(tag, { verdict: 'deny', rule: 'priv.approval', why: `The door could not check this answer: ${(err as Error).name}.` }, note) })
-      .finally(end)
+      .finally(() => { looking.delete(key); end() })
     return true
   }
 

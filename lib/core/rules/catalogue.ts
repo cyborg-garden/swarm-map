@@ -115,10 +115,10 @@ export const RULES: Rule[] = [
   // Who may answer, and that an answer is used once, is the door's alone: a wall. That the call
   // is held until the answer comes, and that what runs is the call that was shown, needs the
   // harness's gate: a guardrail. So the rule as a whole is a guardrail with a wall behind it (the cell).
-  { id: 'priv.approval', statement: 'A tool in ask mode runs only after an admin says yes in the room to that exact call. Anyone else\'s answer changes nothing, a yes is used once, and no answer in time is a no.',
-    klass: 'security', kind: 'guardrail', reads: ['tools.ask', `${S}.admins`], surfaces: 'all', enforcer: 'gate',
+  { id: 'priv.approval', statement: 'A tool in ask mode runs only after an admin, or a holder of an approver role read live when the answer comes in, says yes in the room to that exact call. Anyone else\'s answer changes nothing, a role that cannot be read is no role, a yes is used once, and no answer in time is a no.',
+    klass: 'security', kind: 'guardrail', reads: ['tools.ask', `${S}.admins`, `${S}.approverRoles`], surfaces: 'all', enforcer: 'gate',
     tests: ['D:priv.approval/ask-holds', 'D:priv.approval/ask-without-allow', 'D:priv.approval/admin-answers', 'D:priv.approval/member-answers', 'D:priv.approval/role-is-not-enough', 'D:priv.approval/bot-answers', 'D:priv.approval/agent-answers', 'D:priv.approval/surface-off',
-      'U:call-hash', 'U:call-shown', 'P:approval', 'P:approval-who', 'P:approval-once', 'P:approval-shown', 'P:approval-timeout', 'P:approval-recheck', 'P:approval-receipts'],
+      'U:call-hash', 'U:call-shown', 'P:approval', 'P:approval-who', 'P:approval-once', 'P:approval-shown', 'P:approval-timeout', 'P:approval-recheck', 'P:approval-receipts', 'P:approver-roles'],
     checks: ['C6', 'C6n', 'C6d', 'C6t', 'C6x', 'C6r'] },
   // The door reads the command and decides. That what runs is the command it read is the gate's: a yes
   // carries the hash of the call (as in priv.approval), so K1 is the harness's part.

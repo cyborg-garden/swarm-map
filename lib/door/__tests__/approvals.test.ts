@@ -286,6 +286,27 @@ describe('door: a holder of an approver role (priv.approver-roles)', () => {
     expect(r.shim.verdicts).toHaveLength(1)
   })
 
+  it('[P:approver-roles] a reply that is not an answer, or a second one from the same account while its first is checked, looks nothing more up', async () => {
+    const r = await start(ROLES)
+    r.fake.facts.rolesOf['u-mod'] = ['role-mod']
+    ask(r, '!tool bash=ls')
+    const req = await request(r)
+    reply(r, req.id, 'what does this do?', 'u-mallory')
+    r.fake.react({ room: 'r-general', sender: 'u-mallory', messageId: req.id, emoji: '🎉' })
+    await sleep(40)
+    expect(r.fake.facts.freshAsked ?? 0).toBe(0)
+    r.fake.facts.delayMs = 40
+    reply(r, req.id, 'approve', 'u-mallory')
+    reply(r, req.id, 'approve', 'u-mallory')
+    reply(r, req.id, 'approve', 'u-mallory')
+    await r.door.idle()
+    expect(r.fake.facts.freshAsked).toBe(1)
+    expect(r.shim.verdicts).toEqual([])
+    reply(r, req.id, 'approve', 'u-mod')
+    await r.door.idle()
+    expect(r.shim.toolsRan).toHaveLength(1)
+  })
+
   it('[P:approver-roles] with roles named and no admin by name, the request is still posted', async () => {
     const r = await start({ ...ROLES, [F + 'admins']: [] })
     r.fake.facts.rolesOf['u-mod'] = ['role-mod']
@@ -300,10 +321,10 @@ describe('door: a holder of an approver role (priv.approver-roles)', () => {
     r.fake.facts.rolesOf['u-mod'] = ['role-mod', 'role-staff']
     ask(r, '!tool bash=ls')
     const req = await request(r)
-    r.fake.facts.fail = true
     reply(r, req.id, 'approve', 'u-mod')
     await sleep(60)
     expect(r.shim.verdicts).toEqual([])
+    expect(r.fake.facts.freshAsked ?? 0).toBe(0)
     expect(r.receipts.all().filter((x) => x.event.kind === 'approval').map((x) => x.why)).toEqual(['Only an admin can answer a request to run a tool.'])
   })
 })
