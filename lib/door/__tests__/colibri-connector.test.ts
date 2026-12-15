@@ -824,7 +824,8 @@ describe('Colibri connector: members it cannot hear', () => {
     const u = b.connector.status().unheard
     expect(u).toMatchObject({ count: 57, mayAnswer: 2 })
     expect(u?.members).toHaveLength(50)
-    expect(u?.members.slice(0, 3).map((m) => m.did)).toEqual([boss, named, 'did:plc:fakem00'])
+    // The account named by the door comes before the role holder, so a capped list never leaves a named one out.
+    expect(u?.members.slice(0, 3).map((m) => m.did)).toEqual([named, boss, 'did:plc:fakem00'])
     expect(unheardLines(b)[0]).toContain('; 2 of them may answer a request by the door\'s rules)')
   })
 

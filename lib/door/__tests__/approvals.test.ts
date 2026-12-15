@@ -299,9 +299,11 @@ describe('door: a holder of an approver role (priv.approver-roles)', () => {
     reply(r, req.id, 'approve', 'u-mallory')
     reply(r, req.id, 'approve', 'u-mallory')
     reply(r, req.id, 'approve', 'u-mallory')
-    await r.door.idle()
+    // idle() would wait for the turn, which waits for an answer: wait for the look-up instead.
+    await expect.poll(() => r.receipts.all().filter((x) => x.event.kind === 'approval').length, { timeout: 2000 }).toBe(5)
     expect(r.fake.facts.freshAsked).toBe(1)
     expect(r.shim.verdicts).toEqual([])
+    r.fake.facts.delayMs = 0
     reply(r, req.id, 'approve', 'u-mod')
     await r.door.idle()
     expect(r.shim.toolsRan).toHaveLength(1)
