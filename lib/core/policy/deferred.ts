@@ -26,7 +26,6 @@ export const DEFERRED_FIELDS: DeferredField[] = [
   { path: 'surfaces.*.dm.mode', rule: 'dm.pairing', atRest: (v) => v !== 'pairing' },
   { path: 'surfaces.*.bots.roles', rule: 'bots.roles', atRest: empty },
   { path: 'surfaces.*.invites.mode', rule: 'invite.policy', atRest: is('closed') },
-  { path: 'surfaces.*.approverRoles', rule: 'priv.approver-roles', atRest: empty },
   { path: 'tools.browserGuard', rule: 'tools.browser-guard', atRest: is('off') },
   { path: 'keys', rule: 'keys.not-in-cell', atRest: empty },
   { path: 'egress.blockPrivateRanges', rule: 'sub.g1', atRest: is(true) },
@@ -42,7 +41,7 @@ export const DEFERRED_FIELDS: DeferredField[] = [
 ]
 
 /** Committed count. May only go down. */
-export const DEFERRED_COUNT_CEILING = 18
+export const DEFERRED_COUNT_CEILING = 17
 
 export class UnrenderedError extends Error {
   readonly path: string

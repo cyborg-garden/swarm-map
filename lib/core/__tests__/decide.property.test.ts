@@ -110,7 +110,6 @@ describe('decide() properties', () => {
       'surfaces.*.dm.mode': 'pairing',
       'surfaces.*.bots.roles': ['role-bots'],
       'surfaces.*.invites.mode': 'open',
-      'surfaces.*.approverRoles': ['role-mod'],
       'tools.browserGuard': 'public-hosts-only',
       'keys': [{ ref: 'k-1', kind: 'model', hosts: [] }],
       'egress.blockPrivateRanges': false,

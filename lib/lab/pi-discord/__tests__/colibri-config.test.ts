@@ -250,14 +250,17 @@ describe('what a Colibri config becomes', () => {
     expect(answer(ADMIN, { isBot: true })).toBe('deny')
   })
 
-  it('[U:colibri-config] the connector\'s answerers are the admin accounts of the colibri surface, and nobody else', () => {
+  it('[U:colibri-config] the connector\'s answerers are the admin accounts of the colibri surface, then its approver roles', () => {
     expect(colibriAnswerersOf(policyFor(full()))).toEqual([{ kind: 'user', id: ADMIN }])
     const two = parse({ adminDids: [ADMIN, MEMBER], allowedRoleKeys: ['moderator'] })
     expect(colibriAnswerersOf(policyFor(two))).toEqual([{ kind: 'user', id: ADMIN }, { kind: 'user', id: MEMBER }])
     // A role among the admins of a record made some other way answers nothing in decide(), so it is not handed on.
     const policy = policyFor(full())
-    const withRole = { ...policy, surfaces: { colibri: { ...policy.surfaces.colibri!, admins: [...policy.surfaces.colibri!.admins, { kind: 'role' as const, id: 'moderator' }], approverRoles: ['moderator'] } } }
-    expect(colibriAnswerersOf(withRole)).toEqual([{ kind: 'user', id: ADMIN }])
+    const roleAdmin = { ...policy, surfaces: { colibri: { ...policy.surfaces.colibri!, admins: [...policy.surfaces.colibri!.admins, { kind: 'role' as const, id: 'moderator' }] } } }
+    expect(colibriAnswerersOf(roleAdmin)).toEqual([{ kind: 'user', id: ADMIN }])
+    // An approver role does answer (priv.approver-roles), so it is.
+    const withRole = { ...policy, surfaces: { colibri: { ...policy.surfaces.colibri!, approverRoles: ['moderator'] } } }
+    expect(colibriAnswerersOf(withRole)).toEqual([{ kind: 'user', id: ADMIN }, { kind: 'role', id: 'moderator' }])
     // A policy with no colibri surface names nobody.
     const discord = onDiscord()
     expect(colibriAnswerersOf(policyFor(discord))).toEqual([])

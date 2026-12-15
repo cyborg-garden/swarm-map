@@ -205,6 +205,109 @@ describe('door: who may answer a request', () => {
   })
 })
 
+describe('door: a holder of an approver role (priv.approver-roles)', () => {
+  const ROLES = { [F + 'approverRoles']: ['role-mod'] }
+
+  it('[P:approver-roles] a role holder, by the roles the connector reads when the answer comes in, may say yes', async () => {
+    const r = await start(ROLES)
+    r.fake.facts.rolesOf['u-mod'] = ['role-mod']
+    ask(r, '!tool bash=ls')
+    reply(r, (await request(r)).id, 'approve', 'u-mod')
+    await r.door.idle()
+    expect(r.shim.toolsRan).toHaveLength(1)
+    expect(r.receipts.all().filter((x) => x.event.kind === 'approval')).toEqual([expect.objectContaining({ verdict: 'allow', rule: 'priv.approval', why: 'A holder of an approver role answered.' })])
+  })
+
+  it('[P:approver-roles] a role holder may say no, by reaction too', async () => {
+    const r = await start(ROLES)
+    r.fake.facts.rolesOf['u-mod'] = ['role-mod']
+    ask(r, '!tool bash=ls')
+    r.fake.react({ room: 'r-general', sender: 'u-mod', messageId: (await request(r)).id, emoji: '❌' })
+    await r.door.idle()
+    expect(r.shim.toolsRan).toEqual([])
+    expect(r.shim.verdicts[0]).toMatchObject({ allow: false })
+  })
+
+  it('[P:approver-roles] a non-admin without the role never counts, whatever role its own message carried', async () => {
+    const r = await start(ROLES)
+    r.fake.facts.rolesOf['u-alice'] = ['role-staff']
+    ask(r, '!tool bash=ls')
+    const req = await request(r)
+    // The event says u-bob holds the role; the live lookup does not.
+    reply(r, req.id, 'approve', { id: 'u-bob', roles: ['role-mod'] })
+    reply(r, req.id, 'approve', 'u-alice')
+    r.fake.react({ room: 'r-general', sender: { id: 'u-bob', roles: ['role-mod'] }, messageId: req.id, emoji: '✅' })
+    await sleep(80)
+    expect(r.shim.verdicts).toEqual([])
+    expect(r.receipts.all().filter((x) => x.event.kind === 'approval').map((x) => x.verdict)).toEqual(['deny', 'deny', 'deny'])
+    reply(r, req.id, 'approve')
+    await r.door.idle()
+    expect(r.shim.toolsRan).toHaveLength(1)
+  })
+
+  it('[P:approver-roles] fails closed: a role lookup that throws counts as no role, and the request stays open', async () => {
+    const r = await start(ROLES)
+    ask(r, '!tool bash=ls')
+    const req = await request(r)
+    r.fake.facts.rolesOf['u-mod'] = ['role-mod']
+    r.fake.facts.fail = true
+    reply(r, req.id, 'approve', 'u-mod')
+    await sleep(80)
+    expect(r.shim.verdicts).toEqual([])
+    expect(r.receipts.all().filter((x) => x.event.kind === 'approval')).toEqual([expect.objectContaining({ verdict: 'deny', rule: 'priv.approval' })])
+    r.fake.facts.fail = false
+    reply(r, req.id, 'approve', 'u-mod')
+    await r.door.idle()
+    expect(r.shim.toolsRan).toHaveLength(1)
+  })
+
+  it('[P:approver-roles] the role is read at answer time: a role taken away while the call waits no longer counts', async () => {
+    const r = await start(ROLES)
+    r.fake.facts.rolesOf['u-mod'] = ['role-mod']
+    ask(r, '!tool bash=ls')
+    const req = await request(r)
+    r.fake.facts.rolesOf['u-mod'] = []
+    reply(r, req.id, 'approve', 'u-mod')
+    await sleep(80)
+    expect(r.shim.verdicts).toEqual([])
+  })
+
+  it('[P:approver-roles] two answers while the lookup is slow: the request is closed once', async () => {
+    const r = await start(ROLES)
+    r.fake.facts.rolesOf['u-mod'] = ['role-mod']
+    r.fake.facts.rolesOf['u-mod2'] = ['role-mod']
+    ask(r, '!tool bash=ls')
+    const req = await request(r)
+    r.fake.facts.delayMs = 40
+    reply(r, req.id, 'approve', 'u-mod')
+    reply(r, req.id, 'deny', 'u-mod2')
+    await r.door.idle()
+    await sleep(100)
+    expect(r.shim.verdicts).toHaveLength(1)
+  })
+
+  it('[P:approver-roles] with roles named and no admin by name, the request is still posted', async () => {
+    const r = await start({ ...ROLES, [F + 'admins']: [] })
+    r.fake.facts.rolesOf['u-mod'] = ['role-mod']
+    ask(r, '!tool bash=ls')
+    reply(r, (await request(r)).id, 'approve', 'u-mod')
+    await r.door.idle()
+    expect(r.shim.toolsRan).toHaveLength(1)
+  })
+
+  it('[P:approver-roles] with no roles named, the connector is not asked, and a role holder does not count', async () => {
+    const r = await start()
+    r.fake.facts.rolesOf['u-mod'] = ['role-mod', 'role-staff']
+    ask(r, '!tool bash=ls')
+    const req = await request(r)
+    r.fake.facts.fail = true
+    reply(r, req.id, 'approve', 'u-mod')
+    await sleep(60)
+    expect(r.shim.verdicts).toEqual([])
+    expect(r.receipts.all().filter((x) => x.event.kind === 'approval').map((x) => x.why)).toEqual(['Only an admin can answer a request to run a tool.'])
+  })
+})
+
 describe('door: a yes is for one call, once', () => {
   it('[P:approval-once] the same call asked again needs its own yes, and answering the first request again does nothing', async () => {
     const r = await start({}, { approvalTimeoutMs: 400 })

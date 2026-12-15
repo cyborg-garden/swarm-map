@@ -22,7 +22,7 @@ const FULL = {
   persona: { name: 'col-one', description: 'Answers questions.', document: 'You answer questions.' },
   memory: { notes: true },
   colibri: {
-    space: 'at:space/did:plc:orgoorgoorgoorgoorgoorgo/social.colibri.beta.channel.text/general', did: BOT, adminDids: [ADMIN], allowedDids: [OTHER], allowedRoleKeys: ['helper'],
+    space: 'at:space/did:plc:orgoorgoorgoorgoorgoorgo/social.colibri.beta.channel.text/general', did: BOT, adminDids: [ADMIN], allowedDids: [OTHER], allowedRoleKeys: ['helper'], approverRoleKeys: ['steward'],
     botRoster: ['did:plc:robotrobotrobotrobotrobo'], mentionNames: ['col'], plcUrl: 'https://plc.example.com/', anyoneInChannel: false, mentionRequired: true, bots: 'mentions', botLoopLimit: 4, announce: true,
   },
   budget: { monthlyUsd: 5 },

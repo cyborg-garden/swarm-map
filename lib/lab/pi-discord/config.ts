@@ -14,9 +14,9 @@ import { commandListsProblems, DEFAULT_COMMANDS, type CommandLists } from '../..
 import { egressHostsFor, MAX_WEB_ENTRIES, parseWebEntry, type WebEntry } from '../../core/tools/web.ts'
 import { DEFAULT_HARNESS, harnessFacts, harnessPolicyProblems, hasCellTools, isLauncherHarness, LAUNCHER_HARNESSES, toolSupport, type LauncherHarness } from './harnesses.ts'
 import { normalisePersona, personaDocumentProblem } from './persona.ts'
-import { CHANNEL_DEFAULTS, CHANNEL_TOOLS, channelIdsOf, channelRulesOf, chatOf, COLIBRI_ACCOUNT, COLIBRI_SPACE, MAX_CHANNELS, type ChannelRules, type ChannelTools, type SurfaceBlock } from './channels.ts'
+import { approverRolesOf, CHANNEL_DEFAULTS, CHANNEL_TOOLS, channelIdsOf, channelRulesOf, chatOf, COLIBRI_ACCOUNT, COLIBRI_SPACE, MAX_CHANNELS, type ChannelRules, type ChannelTools, type SurfaceBlock } from './channels.ts'
 
-export { CHANNEL_TOOLS, channelIdsOf, channelRulesOf, chatOf, MAX_CHANNELS, withChannels, type ChannelRules, type ChannelTools, type ChatRules, type SurfaceBlock } from './channels.ts'
+export { approverRolesOf, CHANNEL_TOOLS, channelIdsOf, channelRulesOf, chatOf, MAX_CHANNELS, withChannels, type ChannelRules, type ChannelTools, type ChatRules, type SurfaceBlock } from './channels.ts'
 
 /** A config names one surface: a `discord` block or a `colibri` block, never both. */
 export type LabConfig = DiscordLabConfig | ColibriLabConfig
@@ -37,6 +37,12 @@ export type ColibriLabConfig = Omit<DiscordLabConfig, 'discord'> & {
     allowedDids: string[]
     /** Holders of these roles, by role key, are heard. A role never makes anyone an admin. */
     allowedRoleKeys: string[]
+    /**
+     * Holders of these roles, by role key, may answer a request to run a tool, as an admin may
+     * (priv.approver-roles). Read from the community's member records as last read to their end;
+     * while they are not known, nobody answers by role. Left out: none.
+     */
+    approverRoleKeys?: string[]
     /**
      * The accounts known to be agents. One on this list is a bot whatever it says of itself. With `bots: 'mentions'`
      * these are the only bots that are heard: an account that only calls itself a bot is not.
@@ -111,6 +117,11 @@ export interface DiscordLabConfig {
     allowedUserIds: string[]
     /** Holders of these roles are heard. */
     allowedRoleIds: string[]
+    /**
+     * Holders of these roles may answer a request to run a tool, as an admin may (priv.approver-roles).
+     * Whether someone holds one is read from Discord when their answer comes in. Left out: none.
+     */
+    approverRoleIds?: string[]
     /** Hear anyone who can post in the channel. */
     anyoneInChannel: boolean
     /** Only answer when the bot is mentioned. */
@@ -307,6 +318,13 @@ function colibriProblems(k: Record<string, unknown>, errors: string[]): void {
   if (Array.isArray(k.adminDids) && Array.isArray(k.botRoster)) k.adminDids.forEach((x, i) => { if ((k.botRoster as unknown[]).includes(x)) errors.push(`colibri.adminDids[${i}]: an account on botRoster is a bot, and a bot cannot answer a request. Take it off one of the two lists`) })
   if (!Array.isArray(k.allowedRoleKeys)) errors.push('colibri.allowedRoleKeys: must be a list')
   else k.allowedRoleKeys.forEach((x, i) => { if (typeof x !== 'string' || !ROLE_KEY.test(x)) errors.push(`colibri.allowedRoleKeys[${i}]: must be a role's key, one word of up to 64 characters`) })
+  if (k.approverRoleKeys !== undefined) {
+    if (!Array.isArray(k.approverRoleKeys)) errors.push('colibri.approverRoleKeys: must be a list')
+    else {
+      k.approverRoleKeys.forEach((x, i) => { if (typeof x !== 'string' || !ROLE_KEY.test(x)) errors.push(`colibri.approverRoleKeys[${i}]: must be a role's key, one word of up to 64 characters`) })
+      if (new Set(k.approverRoleKeys).size !== k.approverRoleKeys.length) errors.push('colibri.approverRoleKeys: each role at most once')
+    }
+  }
   if (!Array.isArray(k.mentionNames) || k.mentionNames.length > MAX_MENTION_NAMES) errors.push(`colibri.mentionNames: a list of up to ${MAX_MENTION_NAMES} names`)
   else k.mentionNames.forEach((x, i) => { if (typeof x !== 'string' || x.trim() === '' || x.length > 64 || !ONE_LINE.test(x) || x.startsWith('@')) errors.push(`colibri.mentionNames[${i}]: one line, 1 to 64 characters, with no @ in front`) })
   if (k.plcUrl !== undefined) {
@@ -351,8 +369,8 @@ export function parseConfig(raw: unknown, opts: { allowLoopbackModel?: boolean; 
   // With no persona the agent is named for its id and says nothing more about itself.
   const p: Record<string, unknown> = { name: root.agentId, description: '', ...(root.persona === undefined ? {} : obj(root.persona, 'persona', ['name', 'description', 'document'])) }
   const mem = root.memory === undefined ? undefined : obj(root.memory, 'memory', ['notes'])
-  const d: Record<string, unknown> = onColibri ? {} : { ...DEFAULTS, ...obj(root.discord, 'discord', ['guildId', 'channelId', 'channelIds', 'perChannel', 'adminUserIds', 'allowedUserIds', 'allowedRoleIds', 'anyoneInChannel', 'mentionRequired', 'bots', 'allowedBotIds', 'botLoopLimit', 'readAllMessages', 'statusReactions', 'typing']) }
-  const k: Record<string, unknown> = !onColibri ? {} : { ...COLIBRI_DEFAULTS, ...obj(root.colibri, 'colibri', ['space', 'did', 'adminDids', 'allowedDids', 'allowedRoleKeys', 'botRoster', 'mentionNames', 'plcUrl', 'anyoneInChannel', 'mentionRequired', 'bots', 'botLoopLimit', 'announce']) }
+  const d: Record<string, unknown> = onColibri ? {} : { ...DEFAULTS, ...obj(root.discord, 'discord', ['guildId', 'channelId', 'channelIds', 'perChannel', 'adminUserIds', 'allowedUserIds', 'allowedRoleIds', 'approverRoleIds', 'anyoneInChannel', 'mentionRequired', 'bots', 'allowedBotIds', 'botLoopLimit', 'readAllMessages', 'statusReactions', 'typing']) }
+  const k: Record<string, unknown> = !onColibri ? {} : { ...COLIBRI_DEFAULTS, ...obj(root.colibri, 'colibri', ['space', 'did', 'adminDids', 'allowedDids', 'allowedRoleKeys', 'approverRoleKeys', 'botRoster', 'mentionNames', 'plcUrl', 'anyoneInChannel', 'mentionRequired', 'bots', 'botLoopLimit', 'announce']) }
   const hearsAnyone = (onColibri ? k : d).anyoneInChannel === true
   const b = obj(root.budget, 'budget', ['monthlyUsd'])
   const t: Record<string, unknown> = { ...NO_TOOLS, ...(root.tools === undefined ? {} : obj(root.tools, 'tools', ['enabled', 'mode', 'approvalSeconds', 'keepScratch', 'web', 'commands'])) }
@@ -415,6 +433,14 @@ export function parseConfig(raw: unknown, opts: { allowLoopbackModel?: boolean; 
     if (Array.isArray(d.adminUserIds) && d.adminUserIds.length === 0) errors.push('discord.adminUserIds: name at least one admin')
     ids(d.allowedUserIds, 'discord.allowedUserIds')
     ids(d.allowedRoleIds, 'discord.allowedRoleIds')
+    if (d.approverRoleIds !== undefined) {
+      ids(d.approverRoleIds, 'discord.approverRoleIds')
+      if (Array.isArray(d.approverRoleIds)) {
+        if (new Set(d.approverRoleIds).size !== d.approverRoleIds.length) errors.push('discord.approverRoleIds: each role at most once')
+        // The @everyone role has the server's own id, and every member holds it.
+        d.approverRoleIds.forEach((x, i) => { if (x === d.guildId) errors.push(`discord.approverRoleIds[${i}]: that is the server's @everyone role, which every member holds. Name a role only some people hold`) })
+      }
+    }
     ids(d.allowedBotIds, 'discord.allowedBotIds')
     flag(d.anyoneInChannel, 'discord.anyoneInChannel')
     flag(d.mentionRequired, 'discord.mentionRequired')
@@ -487,6 +513,8 @@ export function parseConfig(raw: unknown, opts: { allowLoopbackModel?: boolean; 
     : { ...discordRest, channelId: channels[0], channelIds: channels, ...(Object.keys(kept).length > 0 ? { perChannel: kept } : {}) }
   const colibri = {
     space: k.space, did: k.did, adminDids: k.adminDids, allowedDids: k.allowedDids, allowedRoleKeys: k.allowedRoleKeys, botRoster: k.botRoster, mentionNames: k.mentionNames,
+    // Left out, or empty, the config is written as it always was.
+    ...(Array.isArray(k.approverRoleKeys) && k.approverRoleKeys.length > 0 ? { approverRoleKeys: k.approverRoleKeys } : {}),
     ...(k.plcUrl === undefined ? {} : { plcUrl: k.plcUrl }),
     anyoneInChannel: k.anyoneInChannel, mentionRequired: k.mentionRequired, bots: k.bots, botLoopLimit: k.botLoopLimit, announce: k.announce,
   }
@@ -789,9 +817,10 @@ export function policyFor(c: LabConfig): PolicyRecord {
         invites: { mode: 'closed' },
         threadsRequireMention: chat.mentionRequired,
         observeUnmentioned: false,
-        // Only an admin named here, as a user, answers a request to run a tool (decideApproval). No role does.
+        // An admin named here, as a user, answers a request to run a tool (decideApproval), and so does a holder
+        // of an approver role, read live by the door. A role among the admins does not.
         admins,
-        approverRoles: [],
+        approverRoles: approverRolesOf(c),
       },
     },
     // With no class switched on this is a chat-only agent, and the harness is started with no tools at all.
@@ -823,9 +852,14 @@ export function policyFor(c: LabConfig): PolicyRecord {
 
 /**
  * Who the Colibri connector is told may answer a request to run a tool (its `answerers`): the admins
- * of the policy's colibri surface that are accounts. Those are the only ones decide() takes an answer
- * from, so a role among the admins of a record made some other way is left out. Empty with no such surface.
+ * of the policy's colibri surface that are accounts, then its approver roles. Those are the only ones
+ * decide() takes an answer from, so a role among the admins of a record made some other way is left
+ * out. Empty with no such surface.
  */
 export function colibriAnswerersOf(policy: PolicyRecord): PrincipalRef[] {
-  return (policy.surfaces.colibri?.admins ?? []).filter((ref) => ref.kind === 'user').map((ref) => ({ kind: ref.kind, id: ref.id }))
+  const surface = policy.surfaces.colibri
+  return [
+    ...(surface?.admins ?? []).filter((ref) => ref.kind === 'user').map((ref): PrincipalRef => ({ kind: 'user', id: ref.id })),
+    ...(surface?.approverRoles ?? []).map((id): PrincipalRef => ({ kind: 'role', id })),
+  ]
 }

@@ -214,11 +214,14 @@ function decideTool(policy: PolicyRecord, e: Extract<Event, { kind: 'tool' }>, f
 }
 
 /**
- * May this account answer a request to approve a tool call? Only a person on
- * the admin list, by the id the surface reported. A role is not enough, a bot
- * is never enough (a named one too), and the agent cannot answer for itself.
+ * May this account answer a request to approve a tool call? A person on the admin list, by the id
+ * the surface reported, or a holder of a role named in `approverRoles` (priv.approver-roles). The
+ * role is read only from the live facts the door fetched when the answer came in, never from the
+ * roles the answer's own event carried: with no facts for the account, the answer does not count.
+ * A role among the admins is not enough, a bot is never enough (a named one too), and the agent
+ * cannot answer for itself.
  */
-function decideApproval(policy: PolicyRecord, e: Extract<Event, { kind: 'approval' }>): Partial_ {
+function decideApproval(policy: PolicyRecord, e: Extract<Event, { kind: 'approval' }>, facts: Facts): Partial_ {
   const surface = policy.surfaces[e.surface]
   const end = (verdict: 'allow' | 'deny', why: string): Partial_ => ({
     verdict, rule: 'priv.approval', why, privilege: verdict === 'allow' ? 'admin' : 'guest',
@@ -228,7 +231,14 @@ function decideApproval(policy: PolicyRecord, e: Extract<Event, { kind: 'approva
   if (e.approver.isSelf) return end('deny', 'The agent cannot approve its own tool call.')
   if (e.approver.isBot) return end('deny', 'A bot cannot approve a tool call.')
   const listed = surface.admins.some((ref) => ref.kind === 'user' && ref.id === e.approver.id)
-  return listed ? end('allow', 'An admin answered.') : end('deny', 'Only an admin can answer a request to run a tool.')
+  if (listed) return end('allow', 'An admin answered.')
+  const wanted = surface.approverRoles
+  if (wanted.length === 0) return end('deny', 'Only an admin can answer a request to run a tool.')
+  const live = facts.rolesOf?.[e.approver.id]
+  if (!Array.isArray(live)) return end('deny', 'Whether this account holds an approver role could not be read, so its answer does not count.')
+  return live.some((role) => wanted.includes(role))
+    ? end('allow', 'A holder of an approver role answered.')
+    : end('deny', 'Only an admin, or a holder of an approver role, can answer a request to run a tool.')
 }
 
 function decideModel(policy: PolicyRecord, facts: Facts): Partial_ {
@@ -326,7 +336,7 @@ export function decide(policy: PolicyRecord, event: Event, facts: Facts): Decisi
   switch (event.kind) {
     case 'inbound': return done(decideInbound(policy, event, facts))
     case 'tool': return done(decideTool(policy, event, facts))
-    case 'approval': return done(decideApproval(policy, event))
+    case 'approval': return done(decideApproval(policy, event, facts))
     case 'model': return done(decideModel(policy, facts))
     case 'outbound': return done(decideOutbound(policy, event, facts))
     case 'egress': return done(decideEgress(policy, event))

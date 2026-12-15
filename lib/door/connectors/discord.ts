@@ -495,8 +495,17 @@ export function createDiscordConnector(opts: DiscordOptions): SurfaceConnector {
       if (refused) throw refused
       await rest('POST', `/channels/${encodeURIComponent(room.id)}/typing`, undefined, { maxWait: 0 })
     },
-    // Roles ride on each message as Discord sent it, so there is nothing more to look up.
-    async facts(): Promise<Facts> { return {} },
+    // Roles ride on each message as Discord sent it, so for a message there is nothing more to look up.
+    // Asked for them `fresh` (who may answer a request: priv.approver-roles), the member is read from
+    // the server now. Only in this bot's own server, and only for an account Discord says is that member.
+    // With no server named, or a member that cannot be read, no role is given: the door takes none.
+    async facts(q): Promise<Facts> {
+      const id = q.principal?.id
+      if (q.fresh !== true || id === undefined || opts.guildId === undefined || !/^\d{1,20}$/.test(id)) return {}
+      const { json } = await rest('GET', `/guilds/${encodeURIComponent(opts.guildId)}/members/${encodeURIComponent(id)}`, undefined, { maxWait: 5_000 })
+      if (str(json?.user?.id) !== id || !Array.isArray(json.roles)) return {}
+      return { rolesOf: { [id]: json.roles.filter((r: unknown): r is string => typeof r === 'string') } }
+    },
     async close() {
       closed = true
       ready = false

@@ -126,6 +126,7 @@ server, the channel or a person and choose **Copy ID**.
 | `discord.adminUserIds` | none | Admins of this agent. At least one. They are also heard |
 | `discord.allowedUserIds` | `[]` | Other people who are heard |
 | `discord.allowedRoleIds` | `[]` | Holders of these roles are heard |
+| `discord.approverRoleIds` | none | Holders of these roles may answer a request to run a tool, as an admin may. The door asks Discord for the member's roles when the answer comes in; a member it cannot read holds none. The server's @everyone role (its id is the server's) is refused |
 | `discord.anyoneInChannel` | `false` | Hear anyone who can post in the channel |
 | `discord.mentionRequired` | `true` | Answer only when the bot is mentioned |
 | `discord.bots` | `"none"` | Other bots when none is named: `"none"`, or `"mentions"` to hear any bot or webhook in the channel that writes the bot's mention. The lists of people do not apply to bots |

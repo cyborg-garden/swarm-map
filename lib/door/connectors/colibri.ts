@@ -2114,6 +2114,8 @@ export function createColibriConnector(opts: ColibriOptions): ColibriConnector {
         }
       })
     },
+    // Roles come from the member records as last read to their end, so a `fresh` ask (who may answer a
+    // request) gets the same: there is nothing newer to read. While roles are not known, none is given.
     async facts(q): Promise<Facts> {
       const id = q.principal?.id
       const held = id === undefined || !rolesKnown() ? undefined : roles.get(id)
