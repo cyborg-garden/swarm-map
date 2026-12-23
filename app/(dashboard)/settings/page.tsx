@@ -1,20 +1,27 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, type FormEvent } from 'react'
 import { useApi } from '@/lib/hooks/use-api'
 import { Switch } from '@/components/ui/switch'
+import { Input } from '@/components/ui/input'
+import { Button } from '@/components/ui/button'
 import { ModelAutoUpdateControls, useModelAutoUpdate } from '@/components/fleet/model-auto-update-controls'
 import { DashboardAccess } from '@/components/auth/dashboard-access'
 import { toast } from 'sonner'
 import { Shield, Loader2 } from 'lucide-react'
 import type { Settings } from '@/lib/types'
+import { DEFAULT_DEPLOY_MAX_TURNS, isValidMaxTurns, MAX_MAX_TURNS, MIN_MAX_TURNS } from '@/lib/agent-turn-limits'
 
 export default function SettingsPage() {
   const { data: settings, loading: sLoading, error: settingsError, refetch } = useApi<Settings>('/api/settings')
   const modelAutoUpdate = useModelAutoUpdate()
   const [saving, setSaving] = useState(false)
+  const [maxTurnsDraft, setMaxTurnsDraft] = useState<string | null>(null)
+  const maxTurnsInput = maxTurnsDraft ?? String(settings?.defaultMaxTurns ?? '')
+  const maxTurns = maxTurnsInput === '' ? null : Number(maxTurnsInput)
+  const maxTurnsValid = maxTurns === null || isValidMaxTurns(maxTurns)
 
-  async function updateSetting(partial: Partial<Settings>) {
+  async function updateSetting(partial: Omit<Partial<Settings>, 'defaultMaxTurns'> & { defaultMaxTurns?: number | null }) {
     setSaving(true)
     try {
       const res = await fetch('/api/settings', {
@@ -24,6 +31,7 @@ export default function SettingsPage() {
       })
       if (res.ok) {
         await refetch()
+        return true
       } else {
         toast.error('Failed to update setting')
       }
@@ -31,6 +39,16 @@ export default function SettingsPage() {
       toast.error('Failed to update setting')
     } finally {
       setSaving(false)
+    }
+    return false
+  }
+
+  async function saveMaxTurns(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (saving || !maxTurnsValid) return
+    if (await updateSetting({ defaultMaxTurns: maxTurns })) {
+      setMaxTurnsDraft(null)
+      toast.success('Default max turns updated')
     }
   }
 
@@ -130,6 +148,39 @@ export default function SettingsPage() {
               />
             </div>
           </div>
+        </section>
+      )}
+
+      {!sLoading && settings && (
+        <section>
+          <h3 className="mb-3 text-base font-medium">Deployment defaults</h3>
+          <form onSubmit={saveMaxTurns} className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm">
+            <div>
+              <label htmlFor="default-max-turns" className="font-medium">Max turns for new agents</label>
+              <p id="default-max-turns-help" className="mt-0.5 text-xs text-muted-foreground">
+                Caps model and tool steps per response for newly deployed Hermes agents. Higher limits can make responses longer and more expensive. Clear the field and save to restore {DEFAULT_DEPLOY_MAX_TURNS}.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Input
+                id="default-max-turns"
+                aria-describedby="default-max-turns-help"
+                aria-invalid={!maxTurnsValid || undefined}
+                className="w-28 font-mono"
+                type="number"
+                min={MIN_MAX_TURNS}
+                max={MAX_MAX_TURNS}
+                step={1}
+                placeholder={String(DEFAULT_DEPLOY_MAX_TURNS)}
+                value={maxTurnsInput}
+                onChange={(event) => setMaxTurnsDraft(event.target.value)}
+                disabled={saving}
+              />
+              <Button type="submit" size="sm" disabled={saving || !maxTurnsValid || maxTurns === (settings.defaultMaxTurns ?? null)}>
+                Save
+              </Button>
+            </div>
+          </form>
         </section>
       )}
 

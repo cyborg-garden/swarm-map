@@ -197,6 +197,7 @@ export type Settings = {
   composeFiles: string[]  // explicit list of compose files; empty = auto-scan hermesDir
   onboarded?: boolean
   defaultImage?: string  // Default Docker image for new agents (default: nousresearch/hermes-agent:latest)
+  defaultMaxTurns?: number  // Initial agent.max_turns for fresh Hermes configs. Unset uses 60.
   useLocalBuild?: boolean  // Build from hermesDir instead of pulling upstream image
   useStateVolume?: boolean  // Override for the state-volume layout (agent state DBs on a Docker named volume via a state-init service, #204 PR2). Unset = automatic: on when the Docker engine runs in a VM (macOS, Docker Desktop) or cannot be identified, off on native Linux where it is unnecessary. true/false forces it for newly generated compose files. An agent whose DBs are already on the volume keeps the layout either way. See lib/services/state-volume.ts.
   vncBindHost?: string  // Host interface for the VPN-mode VNC port (default '127.0.0.1'); set to a Tailscale address for remote human CAPTCHA escalation

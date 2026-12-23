@@ -117,6 +117,21 @@ describe('HarnessService.duplicate — identity reset', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   })
 
+  it('preserves copied turn limits and uses the fleet default when scaffolding', async () => {
+    storage.write('settings.json', { dataDir: tmpDir, defaultMaxTurns: 120 })
+    const srcDir = path.join(homeDir, '.hermes-srcagent')
+    const sourceConfig = 'agent:\n  max_turns: 42\n'
+    fs.writeFileSync(path.join(srcDir, 'config.yaml'), sourceConfig)
+    await service.duplicateOverlay('h_srcagent', 'copied')
+    expect(fs.readFileSync(path.join(homeDir, '.hermes-copied', 'config.yaml'), 'utf-8')).toContain(sourceConfig)
+    expect(fs.readFileSync(path.join(srcDir, 'config.yaml'), 'utf-8')).toBe(sourceConfig)
+
+    fs.rmSync(srcDir, { recursive: true })
+    await service.duplicateOverlay('h_srcagent', 'scaffolded')
+    expect(fs.readFileSync(path.join(homeDir, '.hermes-scaffolded', 'config.yaml'), 'utf-8'))
+      .toContain('\nagent:\n  max_turns: 120\n')
+  })
+
   it('resets HERMES_AGENT_NAME to the new name', async () => {
     await service.duplicateOverlay('h_srcagent', 'dupagent')
     const env = fs.readFileSync(path.join(homeDir, '.hermes-dupagent', '.env'), 'utf-8')

@@ -61,6 +61,20 @@ describe('HarnessService.createOverlay', () => {
     await expect(service.createOverlay({ name: 'existing' })).rejects.toThrow()
   })
 
+  it('uses the fleet turn limit for fresh configs and preserves an existing config', async () => {
+    storage.write('settings.json', { defaultMaxTurns: 120 })
+    await service.createOverlay({ name: 'fresh-config' })
+    expect(fs.readFileSync(path.join(tmpDir, '.hermes-fresh-config', 'config.yaml'), 'utf-8'))
+      .toContain('\nagent:\n  max_turns: 120\n')
+
+    const existingDir = path.join(tmpDir, '.hermes-existing-config')
+    const existingConfig = 'agent:\n  max_turns: 42\n'
+    fs.mkdirSync(existingDir)
+    fs.writeFileSync(path.join(existingDir, 'config.yaml'), existingConfig)
+    await service.createOverlay({ name: 'existing-config' })
+    expect(fs.readFileSync(path.join(existingDir, 'config.yaml'), 'utf-8')).toBe(existingConfig)
+  })
+
   it('uses sensible defaults', async () => {
     storage.write('harnesses.json', [])
     const result = await service.createOverlay({ name: 'minimal' })

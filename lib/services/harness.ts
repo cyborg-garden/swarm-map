@@ -54,7 +54,7 @@ import {
 } from './runtime-adapter'
 
 export { unsupportedRowReason, unsupportedRuntimeReason }
-import type { ContainerRuntimeAdapter, RetiredHarnessRow } from './runtime-adapter'
+import type { ContainerRuntimeAdapter, RetiredHarnessRow, ScaffoldOptions } from './runtime-adapter'
 
 const DEFAULT_IMAGE_REPO = 'cyborg-garden/hermes-agent-mt'
 import { hsmBaseUrl } from './hsm-url'
@@ -321,13 +321,6 @@ function copyDirRecursive(src: string, dest: string): void {
 
 // Write scaffold files for a brand-new agent data directory.
 // SOUL content comes from lib/templates/soul.ts (shared with duplicate + deploy).
-export interface ScaffoldOptions {
-  /** Base-package selection (surface + packs). Defaults to team, no packs. */
-  selection?: Selection
-  /** web.search_backend — 'brave-free' when a Brave key will be assigned, else the no-key fallback. */
-  searchBackend?: string
-}
-
 async function scaffoldAgentDir(dataDir: string, name: string, port: number, opts: ScaffoldOptions = {}): Promise<void> {
   fs.mkdirSync(dataDir, { recursive: true })
 
@@ -374,6 +367,7 @@ SIGNAL_GROUP_INVITE_POLICY=approved-only
     primaryModel: 'claude-sonnet-4-6',
     enabledPlugins: defaultEnabledPlugins(),
     searchBackend: opts.searchBackend,
+    maxTurns: opts.maxTurns,
   })
   const configPath = path.join(dataDir, 'config.yaml')
   if (!fs.existsSync(configPath)) {
@@ -1954,7 +1948,7 @@ export class HarnessService {
       // DBs — replace them with real copies of the source's data (see helper).
       await this.hydrateMigratedDbCopies(sourceName, sourceDataDir, newDataDir, source, opts)
     } else if (!fs.existsSync(newDataDir)) {
-      await dupAdapter.scaffold(newDataDir, newName, port)
+      await dupAdapter.scaffold(newDataDir, newName, port, { maxTurns: settings?.defaultMaxTurns })
     }
 
     // Generate standalone compose for the duplicate
@@ -2269,7 +2263,11 @@ export class HarnessService {
 
     // Scaffold agent data directory if it doesn't exist
     if (!fs.existsSync(agentDir)) {
-      await adapter.scaffold(agentDir, input.name, port, { selection: input.selection, searchBackend: input.searchBackend })
+      await adapter.scaffold(agentDir, input.name, port, {
+        selection: input.selection,
+        searchBackend: input.searchBackend,
+        maxTurns: settings?.defaultMaxTurns,
+      })
     }
 
     // Git auth is provisioned by the agent runtime at container boot (a

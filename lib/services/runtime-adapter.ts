@@ -19,7 +19,17 @@
  */
 
 import type { Harness } from '@/lib/types'
+import type { Selection } from './base-package'
 import type { ComposeOptions } from './harness-compose'
+
+export interface ScaffoldOptions {
+  /** Base-package selection (surface + packs). Defaults to team, no packs. */
+  selection?: Selection
+  /** Search backend selected for the new agent. */
+  searchBackend?: string
+  /** Initial turn limit for a fresh Hermes config. */
+  maxTurns?: number
+}
 
 export interface ContainerRuntimeAdapter {
   /** The `runtime` value stamped on harnesses this adapter discovers. */
@@ -53,7 +63,7 @@ export interface ContainerRuntimeAdapter {
     dataDir: string,
     name: string,
     port: number,
-    opts?: { selection?: { surface: 'private' | 'team' | 'public'; packs: string[] }; searchBackend?: string },
+    opts?: ScaffoldOptions,
   ): Promise<void>
 
   // --- CD image-ref rewrite (Phase 2) ---
