@@ -107,6 +107,16 @@ describe('POST /api/setup/deploy — Phase 1 wiring', () => {
     if (h.hermesDir) fs.rmSync(h.hermesDir, { recursive: true, force: true })
   })
 
+  it.each([[undefined, 60], [120, 120]])('writes the fleet turn limit when the setting is %s', async (defaultMaxTurns, expected) => {
+    h.settings.defaultMaxTurns = defaultMaxTurns
+    const result = await deploy({
+      name: 'turn-limit', provider: 'anthropic', primaryModel: 'claude-opus-4-6', existingKeyId: 'k_known',
+    })
+    expect((await result.json()).ok).toBe(true)
+    const config = fs.readFileSync(path.join(h.tmpHome, '.hermes-turn-limit', 'config.yaml'), 'utf-8')
+    expect(config).toContain(`\nagent:\n  max_turns: ${expected}\n`)
+  })
+
   it('local-build: builds the image as a separate step (build-appropriate timeout) before up -d', async () => {
     // useLocalBuild on, pointing at a source dir that has a Dockerfile.
     h.hermesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-src-'))

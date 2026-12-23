@@ -4,6 +4,7 @@ import { services } from '@/lib/services'
 import { guessDataDir, yamlScalar } from '@/lib/services/harness'
 import { sectionBodyEnd } from '@/lib/services/cascade-writer'
 import { dataDirKeyForRow } from '@/lib/agent-identity'
+import { MAX_MAX_TURNS, MIN_MAX_TURNS } from '@/lib/agent-turn-limits'
 
 /**
  * Tuning writer — the guarded path for the few numeric runtime knobs HSM
@@ -44,7 +45,7 @@ export const TUNING_SPEC: TuningSpec[] = [
   // ~2.75 chars/token: 2200 chars ≈ 800 tokens of always-loaded memory.
   { id: 'memoryCharLimit', section: 'memory', key: 'memory_char_limit', integer: true, min: 500, max: 20000, runtimeDefault: 2200 },
   { id: 'userCharLimit', section: 'memory', key: 'user_char_limit', integer: true, min: 200, max: 10000, runtimeDefault: 1375 },
-  { id: 'maxTurns', section: 'agent', key: 'max_turns', integer: true, min: 1, max: 500, runtimeDefault: 90 },
+  { id: 'maxTurns', section: 'agent', key: 'max_turns', integer: true, min: MIN_MAX_TURNS, max: MAX_MAX_TURNS, runtimeDefault: 90 },
   { id: 'compressionThreshold', section: 'compression', key: 'threshold', integer: false, min: 0.1, max: 0.95, runtimeDefault: 0.5 },
   { id: 'protectLastN', section: 'compression', key: 'protect_last_n', integer: true, min: 1, max: 200, runtimeDefault: 20 },
 ]

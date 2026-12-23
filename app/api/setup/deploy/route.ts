@@ -42,11 +42,6 @@ function expandPath(p: string): string {
 // before the first one has written anything, and both would write one agent.
 const deploying = new Set<string>()
 
-function generateConfigYaml(provider: string, primaryModel: string, fallbackModel?: string, browserEnabled?: boolean, mcpServers?: Record<string, McpServerConfig>, extraEnabledPlugins: string[] = [], enabledPlatforms: string[] = [], searchBackend?: string): string {
-  const enabledPlugins = Array.from(new Set([...defaultEnabledPlugins(), ...extraEnabledPlugins]))
-  return generateDefaultConfig({ provider, primaryModel, fallbackModel, browserEnabled, mcpServers, enabledPlugins, enabledPlatforms, searchBackend })
-}
-
 /**
  * Take back the agent folder this request scaffolded, after a failed deploy.
  * Only ever `~/.hermes-<name>` (lib/safe-remove.ts). A refusal is logged, not
@@ -441,7 +436,17 @@ export async function POST(request: Request) {
     // fleet key from the store), the no-key fallback otherwise — never a
     // backend that silently returns nothing.
     const hasBrave = !!braveKey || storeHasProvider(services.keys, 'brave')
-    const configContent = generateConfigYaml(provider, primaryModel, fallbackModel, true /* browser is base research */, Object.keys(mcpServers).length > 0 ? mcpServers : undefined, extraEnabledPlugins, enabledPlatforms, searchBackendFor(basePackage, hasBrave))
+    const configContent = generateDefaultConfig({
+      provider,
+      primaryModel,
+      fallbackModel,
+      browserEnabled: true, // Browser is base research.
+      mcpServers,
+      enabledPlugins: [...new Set([...defaultEnabledPlugins(), ...extraEnabledPlugins])],
+      enabledPlatforms,
+      searchBackend: searchBackendFor(basePackage, hasBrave),
+      maxTurns: settings.defaultMaxTurns,
+    })
     fs.writeFileSync(path.join(agentDataDir, 'config.yaml'), configContent, 'utf-8')
 
     // Write the Google permission config the MCP server reads via --config.

@@ -8,13 +8,14 @@ import { DashboardAccess } from '@/components/auth/dashboard-access'
 import { toast } from 'sonner'
 import { Shield, Loader2 } from 'lucide-react'
 import type { Settings } from '@/lib/types'
+import { DeploymentDefaults } from './deployment-defaults'
 
 export default function SettingsPage() {
   const { data: settings, loading: sLoading, error: settingsError, refetch } = useApi<Settings>('/api/settings')
   const modelAutoUpdate = useModelAutoUpdate()
   const [saving, setSaving] = useState(false)
 
-  async function updateSetting(partial: Partial<Settings>) {
+  async function updateSetting(partial: Omit<Partial<Settings>, 'defaultMaxTurns'> & { defaultMaxTurns?: number | null }) {
     setSaving(true)
     try {
       const res = await fetch('/api/settings', {
@@ -24,6 +25,7 @@ export default function SettingsPage() {
       })
       if (res.ok) {
         await refetch()
+        return true
       } else {
         toast.error('Failed to update setting')
       }
@@ -32,6 +34,7 @@ export default function SettingsPage() {
     } finally {
       setSaving(false)
     }
+    return false
   }
 
   async function toggleLocalBuild() {
@@ -131,6 +134,14 @@ export default function SettingsPage() {
             </div>
           </div>
         </section>
+      )}
+
+      {!sLoading && settings && (
+        <DeploymentDefaults
+          defaultMaxTurns={settings.defaultMaxTurns}
+          saving={saving}
+          onSave={(defaultMaxTurns) => updateSetting({ defaultMaxTurns })}
+        />
       )}
 
       {/* Model updates — same block as the dashboard card */}

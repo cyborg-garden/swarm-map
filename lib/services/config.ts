@@ -5,6 +5,7 @@ import type { Settings, Surface, ModelAutoUpdateSettings } from '@/lib/types'
 import type { Storage } from './storage'
 import { assertNoNewline } from '@/lib/env-helpers'
 import { defaultHarnessNames } from './default-harness-names'
+import { isValidMaxTurns, MAX_MAX_TURNS, MIN_MAX_TURNS } from '@/lib/agent-turn-limits'
 import { defaultDataDirSetting } from './data-dir'
 import { agentDataDir, idFromName } from '@/lib/agent-identity'
 
@@ -86,6 +87,15 @@ export function validateSettingsPatch(input: unknown): Partial<Settings> {
         // over the stored settings and JSON drops an undefined value.
         if (value !== null && typeof value !== 'boolean') throw new Error('useStateVolume must be true, false, or null for automatic')
         out.useStateVolume = value === null ? undefined : value
+        break
+      case 'defaultMaxTurns':
+        if (value == null) {
+          out.defaultMaxTurns = undefined
+        } else if (isValidMaxTurns(value)) {
+          out.defaultMaxTurns = value
+        } else {
+          throw new Error(`defaultMaxTurns must be an integer between ${MIN_MAX_TURNS} and ${MAX_MAX_TURNS}, or null for the default`)
+        }
         break
       case 'modelAutoUpdate':
         out.modelAutoUpdate = validateModelAutoUpdate(value)

@@ -6,6 +6,7 @@
 import { MODEL_CATALOG } from '../model-catalog'
 import { isSurfacePlatform } from '../config-yaml-helpers'
 import { chatUpdateYamlLines, DEFAULT_CHAT_UPDATE_LEVEL } from '../chat-update-levels'
+import { DEFAULT_DEPLOY_MAX_TURNS, isValidMaxTurns } from '../agent-turn-limits'
 
 export interface McpServerConfig {
   command?: string
@@ -18,6 +19,7 @@ export function generateDefaultConfig(params: {
   provider: string
   primaryModel: string
   fallbackModel?: string
+  maxTurns?: number
   browserEnabled?: boolean
   mcpServers?: Record<string, McpServerConfig>
   enabledPlugins?: string[]
@@ -40,6 +42,8 @@ export function generateDefaultConfig(params: {
   const resetHourUtc = (((Math.floor((4 * 60 + offsetMinutes) / 60)) % 24) + 24) % 24
   const { provider, primaryModel, fallbackModel, browserEnabled, mcpServers, enabledPlugins, enabledPlatforms } = params
   const searchBackend = params.searchBackend ?? 'brave-free'
+  // Stored settings may have been edited outside the settings API.
+  const maxTurns = isValidMaxTurns(params.maxTurns) ? params.maxTurns : DEFAULT_DEPLOY_MAX_TURNS
   if (!/^[a-z][a-z0-9-]*$/.test(searchBackend)) {
     throw new Error(`Invalid search backend: ${searchBackend}`)
   }
@@ -148,7 +152,7 @@ group_sessions_per_user: false
 
 # --- Agent behavior ---
 agent:
-  max_turns: 60
+  max_turns: ${maxTurns}
   verbose: false
   reasoning_effort: "medium"
 

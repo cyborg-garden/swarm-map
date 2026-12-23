@@ -5,6 +5,17 @@ import { MODEL_CATALOG } from '../model-catalog'
 describe('generateDefaultConfig', () => {
   const baseParams = { provider: 'anthropic', primaryModel: 'claude-sonnet-4-5' }
 
+  it.each([1, 120, 500])('renders %s as the agent turn limit', (maxTurns) => {
+    expect(generateDefaultConfig({ ...baseParams, maxTurns })).toContain(`\nagent:\n  max_turns: ${maxTurns}\n`)
+  })
+
+  it('uses 60 for missing or invalid persisted turn limits', () => {
+    for (const maxTurns of [undefined, 0, 501, 1.5, NaN, '60\nother: true']) {
+      expect(generateDefaultConfig({ ...baseParams, maxTurns: maxTurns as number | undefined }))
+        .toContain('\nagent:\n  max_turns: 60\n')
+    }
+  })
+
   it('interpolates provider and primaryModel', () => {
     const result = generateDefaultConfig(baseParams)
     expect(result).toContain('provider: anthropic')

@@ -137,6 +137,36 @@ describe('validateSettingsPatch — discordApproverRoles', () => {
   })
 })
 
+describe('defaultMaxTurns', () => {
+  it.each([1, 120, 500])('accepts %s', (value) => {
+    expect(validateSettingsPatch({ defaultMaxTurns: value })).toEqual({ defaultMaxTurns: value })
+  })
+
+  it.each([0, -1, 501, 1.5, NaN, Infinity, '60', true, '60\nother: true'])('rejects %s', (value) => {
+    expect(() => validateSettingsPatch({ defaultMaxTurns: value })).toThrow(/defaultMaxTurns/)
+  })
+
+  it('persists an integer and clears it without losing other settings', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-max-turns-'))
+    try {
+      const config = new ConfigService(new Storage(dir))
+      expect(config.getSettings()).not.toHaveProperty('defaultMaxTurns')
+      for (const clear of [null, undefined]) {
+        config.updateSettings({ defaultMaxTurns: 120, theme: 'light' })
+        config.updateSettings({ useLocalBuild: true })
+        expect(config.getSettings().defaultMaxTurns).toBe(120)
+        expect(() => config.updateSettings({ defaultMaxTurns: 501 })).toThrow(/defaultMaxTurns/)
+        expect(config.getSettings().defaultMaxTurns).toBe(120)
+        config.updateSettings(validateSettingsPatch({ defaultMaxTurns: clear }))
+        expect(config.getSettings()).not.toHaveProperty('defaultMaxTurns')
+        expect(config.getSettings()).toMatchObject({ theme: 'light', useLocalBuild: true })
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('ConfigService: useStateVolume is automatic unless set', () => {
   it('a fresh install has no value, and null removes a stored one', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-state-volume-'))
