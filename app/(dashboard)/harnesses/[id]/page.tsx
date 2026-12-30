@@ -1083,7 +1083,8 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
                                 <> Usernames are resolved to IDs automatically. Roles and pairing
                                 can also grant access. If channel-scoped access is enabled on the
                                 agent, people in Approved Channels can talk to the bot as well.
-                                DMs require a separate list (DISCORD_DM_ALLOWED_USERS).</>
+                                Adding someone here does not let them DM. DMs also require the
+                                separate DISCORD_DM_ALLOWED_USERS list.</>
                               )}
                               {platform === 'telegram' && (
                                 <> Entries may be numeric Telegram user IDs or @usernames — @usernames are resolved to IDs automatically.</>
