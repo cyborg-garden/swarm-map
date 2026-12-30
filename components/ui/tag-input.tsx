@@ -4,6 +4,8 @@ import { useState, KeyboardEvent } from 'react'
 import { X } from 'lucide-react'
 
 type Props = {
+  id?: string
+  disabled?: boolean
   values: string[]
   onChange: (values: string[]) => void
   placeholder?: string
@@ -13,13 +15,13 @@ type Props = {
   onInputChange?: (value: string) => void
 }
 
-export function TagInput({ values, onChange, placeholder = 'Add...', validate, renderTag, onInputChange }: Props) {
+export function TagInput({ id, disabled, values, onChange, placeholder = 'Add...', validate, renderTag, onInputChange }: Props) {
   const [input, setInputValue] = useState('')
   const setInput = (value: string) => { setInputValue(value); onInputChange?.(value) }
 
   function addTag() {
     const trimmed = input.trim()
-    if (!trimmed) return
+    if (disabled || !trimmed) return
     if (validate && !validate(trimmed)) return
     if (values.includes(trimmed)) return
     onChange([...values, trimmed])
@@ -50,6 +52,7 @@ export function TagInput({ values, onChange, placeholder = 'Add...', validate, r
           {renderTag ? renderTag(tag) : tag}
           <button
             onClick={() => removeTag(i)}
+            disabled={disabled}
             className="text-muted-foreground hover:text-foreground"
           >
             <X className="h-3 w-3" />
@@ -57,6 +60,8 @@ export function TagInput({ values, onChange, placeholder = 'Add...', validate, r
         </span>
       ))}
       <input
+        id={id}
+        disabled={disabled}
         type="text"
         value={input}
         onChange={(e) => setInput(e.target.value)}

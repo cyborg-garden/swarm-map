@@ -221,3 +221,10 @@ export function isSurfaceSlug(value: string): value is SurfaceSlug {
 export function surfaceSpec(platform: string): SurfaceSpec | undefined {
   return isSurfaceSlug(platform) ? SURFACES[platform] : undefined
 }
+
+// Value written to DISCORD_ALLOWED_CHANNELS to mean "no channel is approved".
+// The Discord adapter treats an EMPTY allowlist as "no channel gate at all"
+// (`if allowed_channels_raw:`), so empty cannot express a deny. A snowflake can
+// never be "0", so this matches nothing and fails closed. Mapped back to an
+// empty list on read so the console still shows "no channels approved".
+export const DISCORD_DENY_ALL_CHANNELS_SENTINEL = '0'

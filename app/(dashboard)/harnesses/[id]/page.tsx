@@ -14,6 +14,7 @@ import { providerOptions } from '@/lib/key-providers'
 import { SignalSetupDialog } from '@/components/surfaces/signal-setup-dialog'
 import { TelegramSetupDialog } from '@/components/surfaces/telegram-setup-dialog'
 import { MattermostSetupDialog } from '@/components/surfaces/mattermost-setup-dialog'
+import { DiscordAdmissionFields } from '@/components/surfaces/discord-admission-fields'
 import { DiscordSetupDialog } from '@/components/surfaces/discord-setup-dialog'
 import { SlackSetupDialog } from '@/components/surfaces/slack-setup-dialog'
 import { EditSurfaceDialog } from '@/components/surfaces/edit-surface-dialog'
@@ -44,6 +45,9 @@ type SurfaceSettings = {
   allowedUsers: string[]
   allowedGroups: string[]
   allowAllGroups?: boolean
+  allowedRoles?: string[]
+  ignoredGroups?: string[]
+  groupsUnscoped?: boolean
   adminUsers: string[]
   allowAll: boolean
 }
@@ -338,7 +342,11 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
       ...surfaceSettings,
       surfaces: {
         ...surfaceSettings.surfaces,
-        [platform]: { ...surfaceSettings.surfaces[platform], [field]: value },
+        [platform]: {
+          ...surfaceSettings.surfaces[platform],
+          ...(platform === 'discord' && field === 'allowedGroups' ? { allowAllGroups: false } : {}),
+          [field]: value,
+        },
       },
     })
     setSettingsDirty(true)
@@ -1072,12 +1080,10 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
                               surface&apos;s admins ({platform !== 'discord' && 'DM, '}add to groups,
                               approve commands, global memory).
                               {platform === 'discord' && (
-                                <> Everyone else is only answered in Approved Channels, and only
-                                when channel-scoped access (DISCORD_CHANNEL_SCOPED_ACCESS) is
-                                enabled on the agent. Usernames are resolved to IDs
-                                automatically. Adding someone here does not let them DM: DMs are limited
-                                to the agent&apos;s DM list (DISCORD_DM_ALLOWED_USERS), and those
-                                users must also be allowed here or hold an allowed role.</>
+                                <> Usernames are resolved to IDs automatically. Roles and pairing
+                                can also grant access. If channel-scoped access is enabled on the
+                                agent, people in Approved Channels can talk to the bot as well.
+                                DMs require a separate list (DISCORD_DM_ALLOWED_USERS).</>
                               )}
                               {platform === 'telegram' && (
                                 <> Entries may be numeric Telegram user IDs or @usernames — @usernames are resolved to IDs automatically.</>
@@ -1085,43 +1091,53 @@ function HermesHarnessDetailPage({ id }: { id: string }) {
                             </p>
                           </div>
 
-                          <div className="space-y-1">
-                            <label className="text-xs font-medium text-muted-foreground">Approved {labels.groups}</label>
-                            <TagInput
-                              values={surf.allowedGroups}
-                              onChange={(v) => updateSurfaceSetting(platform, 'allowedGroups', v)}
-                              placeholder={`Add ${labels.groups.toLowerCase()}...`}
+                          {platform === 'discord' ? (
+                            <DiscordAdmissionFields
+                              key={`${id}:${s.id}`}
+                              harnessId={id}
+                              saving={settingsSaving}
+                              surf={surf}
+                              onChange={(field, value) => updateSurfaceSetting('discord', field, value)}
                             />
-                            <p className="text-xs text-muted-foreground">Leave empty + use * for all groups</p>
-                            {(platform === 'signal' || platform === 'mattermost') && (
-                              <div className="space-y-2 pt-1">
-                                <button
-                                  onClick={() => discoverGroups(platform, connectedSurfaces)}
-                                  disabled={discovering === platform}
-                                  className="text-xs text-[var(--accent)] hover:underline disabled:opacity-50"
-                                >
-                                  {discovering === platform ? 'Discovering...' : 'Discover existing groups \u2192'}
-                                </button>
-                                {discoveredGroups.length > 0 && discovering === null && (
-                                  <div className="flex flex-wrap gap-1">
-                                    {addableDiscoveredGroups(discoveredGroups, surf)
-                                      .map(g => (
-                                        <button
-                                          key={g.id}
-                                          onClick={() => {
-                                            updateSurfaceSetting(platform, 'allowedGroups', [...surf.allowedGroups, g.id])
-                                            setDiscoveredGroups(prev => prev.filter(x => x.id !== g.id))
-                                          }}
-                                          className="text-xs px-2 py-0.5 rounded bg-[var(--accent)]/10 text-[var(--accent)] hover:bg-[var(--accent)]/20"
-                                        >
-                                          + {g.name}
-                                        </button>
-                                      ))}
-                                  </div>
-                                )}
-                              </div>
-                            )}
-                          </div>
+                          ) : (
+                            <div className="space-y-1">
+                              <label className="text-xs font-medium text-muted-foreground">Approved {labels.groups}</label>
+                              <TagInput
+                                values={surf.allowedGroups}
+                                onChange={(v) => updateSurfaceSetting(platform, 'allowedGroups', v)}
+                                placeholder={`Add ${labels.groups.toLowerCase()}...`}
+                              />
+                              <p className="text-xs text-muted-foreground">Leave empty + use * for all groups</p>
+                              {(platform === 'signal' || platform === 'mattermost') && (
+                                <div className="space-y-2 pt-1">
+                                  <button
+                                    onClick={() => discoverGroups(platform, connectedSurfaces)}
+                                    disabled={discovering === platform}
+                                    className="text-xs text-[var(--accent)] hover:underline disabled:opacity-50"
+                                  >
+                                    {discovering === platform ? 'Discovering...' : 'Discover existing groups \u2192'}
+                                  </button>
+                                  {discoveredGroups.length > 0 && discovering === null && (
+                                    <div className="flex flex-wrap gap-1">
+                                      {addableDiscoveredGroups(discoveredGroups, surf)
+                                        .map(g => (
+                                          <button
+                                            key={g.id}
+                                            onClick={() => {
+                                              updateSurfaceSetting(platform, 'allowedGroups', [...surf.allowedGroups, g.id])
+                                              setDiscoveredGroups(prev => prev.filter(x => x.id !== g.id))
+                                            }}
+                                            className="text-xs px-2 py-0.5 rounded bg-[var(--accent)]/10 text-[var(--accent)] hover:bg-[var(--accent)]/20"
+                                          >
+                                            + {g.name}
+                                          </button>
+                                        ))}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
 
                           {/* Paired users (dynamic approvals) */}
                           {platformPairedUsers.length > 0 && (

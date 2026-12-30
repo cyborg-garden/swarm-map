@@ -49,12 +49,7 @@ import {
 import { invalidHarnessId, refuseDoorAgent, requireHarness } from '@/lib/harness-ref'
 import { agentDataDirForId } from '@/lib/agent-identity'
 
-// Value written to DISCORD_ALLOWED_CHANNELS to mean "no channel is approved".
-// The Discord adapter treats an EMPTY allowlist as "no channel gate at all"
-// (`if allowed_channels_raw:`), so empty cannot express a deny. A snowflake can
-// never be "0", so this matches nothing and fails closed. Mapped back to an
-// empty list on read so the console still shows "no channels approved".
-const DISCORD_DENY_ALL_CHANNELS_SENTINEL = '0'
+import { DISCORD_DENY_ALL_CHANNELS_SENTINEL } from '@/lib/surfaces/registry'
 
 // Env var names that map to permission settings, per platform.
 //

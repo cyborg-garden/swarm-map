@@ -7,6 +7,7 @@
  * The sweep enumerates every app/api route file. Each one must be classified:
  *
  *   - under harnesses/[id]/  → the id is a URL segment (found automatically);
+ *   - QUERY_ID               → the id arrives in the query string;
  *   - BODY_ID                → the id arrives in the request body, under the
  *                              fields the entry names;
  *   - NEW_NAME               → the route creates an agent from a name (covered
@@ -91,6 +92,7 @@ const ALL_ROUTES = Object.keys(modules).sort()
 
 const URL_ID_PREFIX = './harnesses/[id]/'
 const SERVICE_RESOLVED_PREFIX = './harnesses/[id]/surfaces/[platform]/'
+const QUERY_ID: Record<string, string> = { './surfaces/discord/channels/route.ts': 'harnessId' }
 
 // Routes that take an agent id in the request body. `fields` are the body
 // fields that carry one (`list` marks those that carry an array of them);
@@ -358,6 +360,7 @@ describe('every API route file is classified', () => {
     const kinds = [
       file.startsWith(URL_ID_PREFIX),
       file in BODY_ID,
+      file in QUERY_ID,
       file in NEW_NAME,
       NO_AGENT_ID.has(file),
     ].filter(Boolean)
@@ -365,7 +368,7 @@ describe('every API route file is classified', () => {
   })
 
   it('lists no route file that does not exist', () => {
-    for (const file of [...Object.keys(BODY_ID), ...Object.keys(NEW_NAME), ...NO_AGENT_ID]) {
+    for (const file of [...Object.keys(BODY_ID), ...Object.keys(QUERY_ID), ...Object.keys(NEW_NAME), ...NO_AGENT_ID]) {
       expect(ALL_ROUTES, file).toContain(file)
     }
     for (const test of Object.values(NEW_NAME)) {
@@ -382,6 +385,26 @@ describe('every API route file is classified', () => {
       const src = fs.readFileSync(path.resolve(__dirname, file), 'utf-8')
       expect(/\bharnessId\b|\bassignedTo\b|requireHarness|agentDataDir/.test(src), file).toBe(false)
     }
+  })
+})
+
+describe('routes with the agent id in the query string', () => {
+  it.each(Object.entries(QUERY_ID))('%s resolves the queried agent before accessing its files', async (file, field) => {
+    const handler = (await modules[file]()).GET!
+    const get = (id: string) => handler(
+      new Request(`http://localhost/api/sweep?${field}=${encodeURIComponent(id)}`),
+      { params: Promise.resolve({}) },
+    )
+    expect((await get('../invalid')).status).toBe(400)
+    expect(state.calls).toEqual([])
+    expect((await get(UNKNOWN)).status).toBe(404)
+    expect(state.calls).toEqual(['harness.get'])
+    state.calls.length = 0
+    storeRows([DOOR])
+    expect((await get(DOOR.id)).status).toBe(409)
+    expect(state.calls).toEqual([])
+    expect(fsWrites).toEqual([])
+    expect(fetch).not.toHaveBeenCalled()
   })
 })
 
@@ -573,8 +596,9 @@ describe('the body fields each route reads are all declared', () => {
 
   it.each(ALL_ROUTES)('%s', (file) => {
     const src = sourceOf(file)
-    const declared = [...(BODY_ID[file]?.fields ?? []), ...(OTHER_FIELDS[file] ?? '').split(' ').filter(Boolean)].sort()
-    expect(bodyFields(src), `${file}: declare each field in BODY_ID (it carries an agent id) or OTHER_FIELDS (it does not)`).toEqual(declared)
+    const query = file in QUERY_ID ? ['?' + QUERY_ID[file]] : []
+    const declared = [...query, ...(BODY_ID[file]?.fields ?? []), ...(OTHER_FIELDS[file] ?? '').split(' ').filter(Boolean)].sort()
+    expect(bodyFields(src), `${file}: declare each field in QUERY_ID, BODY_ID, or OTHER_FIELDS`).toEqual(declared)
     expect(passesWholeBody(src), `${file}: passes the parsed body on whole — list it in WHOLE_BODY, or pick the fields out`).toBe(file in WHOLE_BODY)
   })
 
