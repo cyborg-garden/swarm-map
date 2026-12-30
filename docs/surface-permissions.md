@@ -48,6 +48,35 @@ Every surface has two separate concepts. Keep them apart: an allowlist labeled
   empty as open mode. Admin changes do not rewrite it, because it can hold DM
   users who are not admins.
 
+## Discord precedence and defaults
+
+These rules describe which messages can get through each gate. A denial still
+wins when the adapter checks another gate first.
+
+1. `DISCORD_IGNORED_CHANNELS` vetoes guild messages even in an approved
+   channel. A channel ID, category ID, channel name, or `#name` can match.
+   `*` mutes all guild channels.
+2. `DISCORD_ALLOW_BOTS` defaults to `none`. It can admit bots on mentions or
+   allow bot authors generally, subject to any bot-specific user, role, and
+   mention gates. Admitted bots skip the human allowlist and still face channel
+   restrictions.
+3. `DISCORD_ALLOWED_CHANNELS` restricts guild messages to approved channels
+   and categories. New agents write `0` to start closed. An unset or empty
+   environment value leaves the channel gate unscoped and can defer to the
+   runtime's YAML settings. The Surfaces tab shows that state and lets an
+   operator explicitly lock an empty list. A literal `*` approves all
+   channels.
+4. Human admission can come from `DISCORD_ALLOWED_USERS` **or**
+   `DISCORD_ALLOWED_ROLES` **or** pairing **or** opt-in
+   `DISCORD_CHANNEL_SCOPED_ACCESS` in an approved channel. DMs also require
+   `DISCORD_DM_ALLOWED_USERS`. An unset or empty DM list admits nobody.
+   Mention requirements still apply independently.
+
+On a connected Discord surface, operators can discover channels visible to
+the bot and selectable roles. The picker labels categories separately and
+excludes ignored channels. Discovery proposes IDs without changing a policy
+until the operator saves.
+
 ## The three var classes (lifecycle is decided by class, not per var)
 
 | Class | Examples | On disconnect | On duplicate |

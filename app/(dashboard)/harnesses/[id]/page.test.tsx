@@ -34,6 +34,9 @@ let restartStatus: number
 let restarts: unknown
 let surfaceList: unknown[]
 let settingsPutReply: unknown
+let settingsSnapshot: unknown
+let discordDiscoveryReply: unknown
+let discordDiscoveryStatus: number
 let settingsPuts: Array<{ surfaces?: Record<string, { allowedUsers: string[] }> }>
 
 beforeEach(() => {
@@ -43,6 +46,9 @@ beforeEach(() => {
   surfaceList = []
   settingsPutReply = { success: true, restarted: true, unchanged: false, version: 'v2' }
   settingsPuts = []
+  settingsSnapshot = SURFACE_SETTINGS
+  discordDiscoveryReply = {}
+  discordDiscoveryStatus = 200
   for (const fn of [toast.success, toast.error, toast.warning]) vi.mocked(fn).mockClear()
   HTMLDialogElement.prototype.showModal = vi.fn()
   HTMLDialogElement.prototype.close = vi.fn()
@@ -57,7 +63,11 @@ beforeEach(() => {
     else if (url === '/api/surfaces') body = surfaceList
     else if (url === '/api/harnesses/h_alpha/settings' && surfaceList.length > 0) {
       if (method === 'PUT') { settingsPuts.push(JSON.parse(String(init?.body))); body = settingsPutReply }
-      else body = SURFACE_SETTINGS
+      else body = settingsSnapshot
+    }
+    else if (url === '/api/surfaces/discord/channels?harnessId=h_alpha') {
+      status = discordDiscoveryStatus
+      body = discordDiscoveryReply
     }
     else if (['/api/tools', '/api/memory-scopes'].includes(url)) body = []
     // Everything else on the page (usage, models, settings…) stays unloaded.
@@ -99,8 +109,7 @@ describe('agent page keys', () => {
   })
 })
 
-async function saveSurfacesTab() {
-  surfaceList = [TELEGRAM]
+async function openSurfaceSettings() {
   const params = Promise.resolve({ id: 'h_alpha' })
   await act(async () => {
     render(<Suspense fallback={null}><HarnessDetailPage params={params} /></Suspense>)
@@ -110,6 +119,11 @@ async function saveSurfacesTab() {
   fireEvent.mouseDown(tab)
   fireEvent.click(tab)
   fireEvent.click(await screen.findByTitle('Surface settings'))
+}
+
+async function saveSurfacesTab() {
+  surfaceList = [TELEGRAM]
+  await openSurfaceSettings()
   const input = await screen.findByPlaceholderText(/^add user ids/i)
   fireEvent.change(input, { target: { value: '@alice' } })
   fireEvent.keyDown(input, { key: 'Enter' })
@@ -136,5 +150,86 @@ describe('agent page surfaces save', () => {
   it('shows no warning for a clean save', async () => {
     await saveSurfacesTab()
     expect(toast.warning).not.toHaveBeenCalled()
+  })
+})
+
+describe('Discord admission on the Surfaces tab', () => {
+  const channelId = '100000000000000007'
+  const roleId = '100000000000000003'
+  const ignoredId = '100000000000000008'
+  const categoryId = '100000000000000006'
+
+  beforeEach(() => {
+    surfaceList = [{ ...TELEGRAM, id: 's_discord', platform: 'Discord', name: 'Discord bot' }]
+    settingsSnapshot = {
+      ...SURFACE_SETTINGS,
+      surfaces: {
+        discord: {
+          allowedUsers: [], adminUsers: [], allowedGroups: [], allowAll: false,
+          groupsUnscoped: true, allowedRoles: [], ignoredGroups: [ignoredId],
+        },
+      },
+    }
+    discordDiscoveryReply = {
+      channels: [
+        { id: ignoredId, name: 'Example guild / #muted', ignored: true },
+        { id: channelId, name: 'Example guild / #general', parentId: categoryId },
+      ],
+      roles: [{ id: roleId, name: 'Example guild / @ops-role' }],
+    }
+  })
+
+  it('shows friendly labels, then saves the selected channel, role, and ignored IDs', async () => {
+    await openSurfaceSettings()
+    expect(await screen.findByText(/channel list is unset/i)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /discover existing channels/i }))
+    const add = await screen.findByRole('button', { name: '+ Example guild / #general' })
+    expect(screen.queryByRole('button', { name: /#muted/ })).toBeNull()
+
+    const ignored = screen.getByLabelText('Ignored Channel IDs')
+    fireEvent.change(ignored, { target: { value: categoryId } })
+    fireEvent.keyDown(ignored, { key: 'Enter' })
+    expect(screen.queryByRole('button', { name: '+ Example guild / #general' })).toBeNull()
+    fireEvent.keyDown(ignored, { key: 'Backspace' })
+    expect(await screen.findByRole('button', { name: '+ Example guild / #general' })).toBeTruthy()
+    expect(add.isConnected).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: '+ Example guild / #general' }))
+
+    fireEvent.click(screen.getByRole('button', { name: /discover existing roles/i }))
+    fireEvent.click(await screen.findByRole('button', { name: '+ Example guild / @ops-role' }))
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/discord/channels'))).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: /save settings/i }))
+    await waitFor(() => expect(settingsPuts).toHaveLength(1))
+    expect(settingsPuts[0]).toMatchObject({
+      version: 'v1',
+      surfaces: { discord: { allowedGroups: [channelId], allowedRoles: [roleId], ignoredGroups: [ignoredId] } },
+    })
+  })
+
+  it('preserves an unscoped channel list when saving only a role', async () => {
+    await openSurfaceSettings()
+    fireEvent.click(await screen.findByRole('button', { name: /discover existing roles/i }))
+    fireEvent.click(await screen.findByRole('button', { name: '+ Example guild / @ops-role' }))
+    fireEvent.click(screen.getByRole('button', { name: /save settings/i }))
+    await waitFor(() => expect(settingsPuts).toHaveLength(1))
+    expect(settingsPuts[0]).toMatchObject({ surfaces: { discord: { allowedGroups: [], allowedRoles: [roleId] } } })
+  })
+
+  it('explicitly locks an unscoped agent with the fail-closed sentinel', async () => {
+    await openSurfaceSettings()
+    fireEvent.click(await screen.findByRole('button', { name: 'Lock to no channels' }))
+    fireEvent.click(screen.getByRole('button', { name: /save settings/i }))
+    await waitFor(() => expect(settingsPuts).toHaveLength(1))
+    expect(settingsPuts[0]).toMatchObject({ surfaces: { discord: { allowedGroups: ['0'] } } })
+    expect(screen.getByLabelText('Approved Channel IDs')).toHaveValue('')
+  })
+
+  it('reports discovery errors without adding or saving a channel', async () => {
+    discordDiscoveryStatus = 429
+    discordDiscoveryReply = { error: 'Discord is rate limiting discovery. Try again shortly.' }
+    await openSurfaceSettings()
+    fireEvent.click(await screen.findByRole('button', { name: /discover existing channels/i }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Discord is rate limiting discovery. Try again shortly.'))
+    expect(settingsPuts).toEqual([])
   })
 })

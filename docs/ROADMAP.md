@@ -23,7 +23,7 @@ V1 is complete. Items that were "should ship" moved to V2 on 2026-05-28.
 - [x] Settings API (`GET`/`PUT /api/harnesses/[id]/settings`)
 - [x] Restart with rebuild when settings are saved, from both the Settings and Surfaces tabs
 - [x] Connect and disconnect flows for Signal, Telegram and Mattermost
-- [x] Discover existing groups (Signal, Mattermost)
+- [x] Discover existing groups (Signal, Mattermost, Discord)
 - [x] Pairing store: see and revoke pairings
 - [x] Model cascade with fallback providers (`fallback_providers` in `config.yaml`)
 - [x] A generated compose file per agent, managed by Swarm Map
